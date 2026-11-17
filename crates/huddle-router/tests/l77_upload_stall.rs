@@ -1,8 +1,9 @@
 //! L77: a request body that stops moving for the idle limit ends the request, in either
 //! direction: the client stops sending to the router, or the upstream stops accepting. The
 //! client gets a 504 and the router log names the upload phase and the side that stalled. An
-//! upload that keeps moving, however slowly, is never cut. L81 adds what a stall leaves behind
-//! (nothing open) and the paths that log it: a provider lane and the plain forward handler.
+//! upload that keeps moving, however slowly, is never cut. A stall, or a client that leaves
+//! mid-upload, leaves no upstream connection open, and every path that meets a stall logs it: an
+//! Anthropic request, a provider lane and the plain forward handler.
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
@@ -499,4 +500,65 @@ async fn l81_a_plain_forward_upload_stall_is_logged() {
     assert!(line.contains("ETIMEDOUT"), "{line}");
     assert!(line.contains("phase=upload"), "{line}");
     assert!(line.contains("stalled=client"), "{line}");
+}
+
+#[tokio::test]
+async fn l84_a_cancelled_upload_closes_its_stalled_upstream() {
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let hold = Mutex::new(hold);
+    // The fake reads the head, then waits to be released before it reads a body byte.
+    let upstream = FakeUpstream::start_tls(move |_, _| {
+        let _ = hold.lock().unwrap().recv();
+        Step::ReadAllThenHold
+    })
+    .await;
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(upstream.ca_der()))
+        .expect("root");
+    let client = Arc::new(UpstreamClient::new(UpstreamConfig {
+        env: Env::with(&[]),
+        roots,
+        idle: LIMIT,
+    }));
+    let uri: Uri = format!("{}/v1/messages", upstream.url())
+        .parse()
+        .expect("uri");
+    let body = Bytes::from(vec![b'x'; 24 * 1024 * 1024]);
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = alive();
+    let request = UpstreamRequest {
+        method: Method::POST,
+        headers: forward_headers(&hyper::HeaderMap::new(), &uri, body.len() as u64),
+        url: uri.clone(),
+        body: RequestBody::Whole(body),
+    };
+    let sending = {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.send(request).await.map(|_| ()) })
+    };
+    // The client goes away mid-upload, well before the idle limit ends the attempt.
+    tokio::time::sleep(LIMIT / 4).await;
+    assert!(alive() > before, "the upload had not started");
+    sending.abort();
+    let _ = sending.await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while alive() > before && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let after = alive();
+    drop(release);
+    assert_eq!(
+        after, before,
+        "the cancelled upload's connection task is still running"
+    );
+    assert_eq!(
+        client.idle_sockets(&uri),
+        0,
+        "the cancelled socket was pooled"
+    );
 }

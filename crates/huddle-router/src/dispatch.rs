@@ -6,7 +6,7 @@
 use crate::answer_facts::{self, AnswerFacts};
 use crate::anthropic::{
     AnswerOutcome, AnswerTap, AnthropicPath, OutcomeHook, PassCtx, StreamedRoute, UpstreamFailure,
-    WholeRoute, anthropic_line, is_model_request, pass_through_handler,
+    WholeRoute, anthropic_line, failure_line, is_model_request, pass_through_handler,
 };
 use crate::body::model_of;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
@@ -411,13 +411,8 @@ impl Router {
                     }
                     Err(answer) => {
                         // A body that stopped moving is logged like the same stall on a lane.
-                        if let Some(stall) = answer.extensions().get::<UpstreamFailure>() {
-                            (router.log)(format!(
-                                "{method} {path} model=- -> - {} error {} {}",
-                                answer.status().as_u16(),
-                                stall.code.as_str(),
-                                stall.trace.line()
-                            ));
+                        if answer.extensions().get::<UpstreamFailure>().is_some() {
+                            (router.log)(failure_line(&method, &path, "", "-", &answer));
                         }
                         answer
                     }

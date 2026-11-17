@@ -373,7 +373,7 @@ pub(crate) fn anthropic_line(
 }
 
 /// The shape of `anthropic_line` for any lane.
-fn failure_line(
+pub(crate) fn failure_line(
     method: &str,
     path: &str,
     model: &str,
@@ -1030,6 +1030,22 @@ mod tests {
 
     fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
         future.poll(&mut Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[test]
+    fn l84_the_stall_line_of_every_path_has_one_shape() {
+        let answer = failed(Failure {
+            code: FailureCode::ETimedOut,
+            client_closed: false,
+            trace: Trace::default(),
+        });
+        let lane = failure_line("POST", "/v1/messages", "", "-", &answer);
+        let anthropic = anthropic_line("POST", "/v1/messages", "", &answer);
+        assert!(
+            lane.starts_with("POST /v1/messages model=- -> - 504 error ETIMEDOUT"),
+            "{lane}"
+        );
+        assert_eq!(lane.replace("-> - ", "-> anthropic "), anthropic);
     }
 
     #[tokio::test]

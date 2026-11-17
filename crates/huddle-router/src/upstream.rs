@@ -1508,6 +1508,9 @@ impl UpstreamClient {
             permit,
             dial,
         } = live;
+        // Any way out of this attempt but a healthy answer (an error, or the caller dropping the
+        // future) ends the connection's task.
+        let task = AttemptTask::new(task);
         let total = match &req.body {
             RequestBody::Whole(bytes) => bytes.len() as u64,
             RequestBody::Streamed(stream) => stream.len(),
@@ -1580,8 +1583,8 @@ impl UpstreamClient {
                 pumping.abort();
                 let _ = pumping.await;
                 // A connection that failed an attempt never serves another, and a peer that
-                // stopped reading would keep its task and socket until TCP gave up.
-                task.abort();
+                // stopped reading would keep its task and socket until TCP gave up: `task`
+                // aborts when it drops here.
                 failure.replayable = replayable(&req.body);
                 return Err(failure);
             }
@@ -1603,7 +1606,7 @@ impl UpstreamClient {
             conn: ConnGuard {
                 dial,
                 sender: Some(sender),
-                task,
+                task: task.release(),
                 pool: Arc::clone(&self.pool),
                 idle_ttl: self.idle_ttl,
                 key: key.to_owned(),
@@ -1612,6 +1615,32 @@ impl UpstreamClient {
                 poolable,
             },
         })
+    }
+}
+
+/// The connection task of one attempt: it aborts the task when it drops, unless `release` hands
+/// the task on to the answer's connection guard.
+struct AttemptTask {
+    task: tokio::task::AbortHandle,
+    armed: bool,
+}
+
+impl AttemptTask {
+    fn new(task: tokio::task::AbortHandle) -> AttemptTask {
+        AttemptTask { task, armed: true }
+    }
+
+    fn release(mut self) -> tokio::task::AbortHandle {
+        self.armed = false;
+        self.task.clone()
+    }
+}
+
+impl Drop for AttemptTask {
+    fn drop(&mut self) {
+        if self.armed {
+            self.task.abort();
+        }
     }
 }
 
