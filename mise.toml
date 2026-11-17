@@ -116,11 +116,17 @@ const pages = () => {
   for (const profile of fs.readdirSync("target")) {
     const builds = path.join("target", profile, "build");
     if (!fs.existsSync(builds)) continue;
-    for (const dir of fs.readdirSync(builds))
-      if (dir.startsWith("huddle-router-")) {
-        const page = path.join(builds, dir, "out", "page.html");
-        if (fs.existsSync(page)) found.push([fs.statSync(page).mtimeMs, page]);
-      }
+    // cargo: build/huddle-router-<hash>/out; mbx: build/huddle-router/<hash>/out
+    const dirs = [];
+    for (const dir of fs.readdirSync(builds)) {
+      if (dir.startsWith("huddle-router-")) dirs.push(path.join(builds, dir));
+      else if (dir === "huddle-router")
+        for (const hash of fs.readdirSync(path.join(builds, dir))) dirs.push(path.join(builds, dir, hash));
+    }
+    for (const dir of dirs) {
+      const page = path.join(dir, "out", "page.html");
+      if (fs.existsSync(page)) found.push([fs.statSync(page).mtimeMs, page]);
+    }
   }
   return found.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
 };
