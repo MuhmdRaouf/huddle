@@ -152,7 +152,7 @@ fn build_runtime(worker: bool) -> std::io::Result<tokio::runtime::Runtime> {
 /// over. A failed registration is logged and the daemon stays stoppable only from outside.
 async fn stop_on_signal(
     stop: watch::Sender<bool>,
-    handed: mpsc::UnboundedSender<u32>,
+    handed: mpsc::UnboundedSender<()>,
     stopped_by: Arc<OnceLock<&'static str>>,
 ) {
     let (Ok(mut sigint), Ok(mut sigterm), Ok(mut sigusr1)) = (
@@ -167,7 +167,7 @@ async fn stop_on_signal(
         _ = sigint.recv() => "SIGINT",
         _ = sigterm.recv() => "SIGTERM",
         _ = sigusr1.recv() => {
-            let _ = handed.send(0);
+            let _ = handed.send(());
             return std::future::pending().await;
         }
     };

@@ -2,14 +2,14 @@
 //! request, never a header value or a query.
 
 use huddle_config::{env::Env, paths::Paths};
-use huddle_daemon::serve::{ServeOptions, ServeOutcome, run};
+use huddle_daemon::serve::{ServeOptions, ServeOutcome, run, run_worker};
 use huddle_testkit::{ports::free_port, temp_home::TempHome};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::watch,
+    sync::{mpsc, watch},
 };
 
 type Lines = Arc<Mutex<Vec<String>>>;
@@ -139,5 +139,31 @@ fn k16_a_handover_logs_both_sides_and_the_old_router_logs_its_exit() {
         ));
         new_stop.send(true).expect("stop");
         new.await.expect("join").expect("serve");
+    });
+}
+
+#[test]
+fn l82_a_draining_worker_names_no_pid_zero() {
+    in_home(async |home: &TempHome| {
+        let port = free_port();
+        let (opts, lines) = options(home, port, false, "supervisor");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let (_stop, stop_rx) = watch::channel(false);
+        let (drain, drain_rx) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(run_worker(opts, listener, stop_rx, drain_rx));
+        wait_health(port, "").await;
+        drain.send(()).expect("drain");
+        assert_eq!(
+            worker.await.expect("join").expect("serve"),
+            ServeOutcome::HandedOver
+        );
+        let logged = lines.lock().unwrap().clone();
+        assert!(logged.iter().all(|l| !l.contains("pid 0")), "{logged:?}");
+        let named = logged
+            .iter()
+            .filter(|l| l.contains("huddle-router: draining (handed over by the supervisor)"))
+            .count();
+        assert_eq!(named, 1, "{logged:?}");
     });
 }

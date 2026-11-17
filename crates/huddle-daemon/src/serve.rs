@@ -262,14 +262,14 @@ pub async fn run(
 }
 
 /// Serves on the listening socket a supervising parent passed in, until `stop` becomes true or
-/// `drain` names a taker (the parent handed the socket over: the worker stops accepting and
-/// keeps its open tunnels for [`DRAIN_BUDGET`]). The parent owns the lock, the record and the
-/// handover socket.
+/// `drain` fires (the parent handed the socket over: the worker stops accepting and keeps its
+/// open tunnels for [`DRAIN_BUDGET`]). The parent owns the lock, the record and the handover
+/// socket, and knows the taker; the worker does not.
 pub async fn run_worker(
     options: ServeOptions,
     listener: TcpListener,
     stop: watch::Receiver<bool>,
-    drain: mpsc::UnboundedReceiver<u32>,
+    drain: mpsc::UnboundedReceiver<()>,
 ) -> Result<ServeOutcome, ServeError> {
     let anthropic_url = match anthropic_url(&options.env) {
         Ok(url) => url,
@@ -367,6 +367,26 @@ pub async fn acquire(options: &ServeOptions) -> Result<Acquired, Refused> {
     })
 }
 
+/// Waits for the socket to be handed over: `Some(pid)` from the handover socket, `None` when
+/// the supervisor, which knows the taker, tells a worker to drain. Pending when neither can
+/// fire.
+async fn next_taker(
+    handed: &mut mpsc::UnboundedReceiver<u32>,
+    supervisor: &mut Option<mpsc::UnboundedReceiver<()>>,
+) -> Option<Option<u32>> {
+    let from_supervisor = async {
+        match supervisor {
+            Some(drain) => drain.recv().await,
+            None => None,
+        }
+    };
+    tokio::select! {
+        Some(pid) = handed.recv() => Some(Some(pid)),
+        Some(()) = from_supervisor => Some(None),
+        else => std::future::pending().await,
+    }
+}
+
 /// The serving loop shared by a standalone daemon and a worker.
 async fn engine(
     options: ServeOptions,
@@ -374,7 +394,7 @@ async fn engine(
     mode: Mode,
     anthropic_url: hyper::Uri,
     stop: watch::Receiver<bool>,
-    drain: Option<mpsc::UnboundedReceiver<u32>>,
+    mut supervisor_drain: Option<mpsc::UnboundedReceiver<()>>,
 ) -> Result<ServeOutcome, ServeError> {
     let ServeOptions {
         env,
@@ -502,9 +522,6 @@ async fn engine(
     let (handed_tx, mut handed_rx) = mpsc::unbounded_channel::<u32>();
     let mut handover = (mode == Mode::Standalone)
         .then(|| serve_handover(&run_dir, port, &listener, handed_tx, Arc::clone(&log)));
-    if let Some(drain) = drain {
-        handed_rx = drain;
-    }
 
     // The record lands before the first request is answered; status and start read it. A
     // router without its record still serves.
@@ -575,8 +592,11 @@ async fn engine(
                 outcome = Ok(ServeOutcome::Stopped);
                 break;
             }
-            Some(taker) = handed_rx.recv() => {
-                log(format!("huddle-router: handed over to pid {taker}; draining"));
+            Some(taker) = next_taker(&mut handed_rx, &mut supervisor_drain) => {
+                log(match taker {
+                    Some(pid) => format!("huddle-router: handed over to pid {pid}; draining"),
+                    None => "huddle-router: draining (handed over by the supervisor)".to_string(),
+                });
                 let _ = serve_stop.send(true);
                 // The taker owns the port now: the socket file and this process's copy of the
                 // listener go first, so nothing queues behind a router that no longer accepts.
