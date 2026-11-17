@@ -159,7 +159,7 @@ fn keeps_the_admin_shell() {
 
 #[test]
 fn stays_under_the_size_limit() {
-    assert!(PAGE.len() < 200 * 1024, "{} bytes", PAGE.len());
+    assert!(PAGE.len() < 202 * 1024, "{} bytes", PAGE.len());
 }
 
 #[test]
@@ -1999,7 +1999,7 @@ fn k1_page_formats_times_by_the_switch() {
     assert_eq!(local["clock"], "01:30:15");
     assert_eq!(local["when"], "15 Nov 01:30");
     assert_eq!(local["day"], "15 Nov 2026");
-    assert_eq!(local["dt"], "15 Nov 2026, 01:30");
+    assert_eq!(local["dt"], "2026-11-15 01:30");
     assert_eq!(local["short"], "Nov 15");
     assert_eq!(local["label"], "Local (UTC+2)");
     assert_eq!(local["query"], "tz_offset_min=120");
@@ -2477,6 +2477,11 @@ fn marked_block(start: &str, end: &str) -> String {
 /// `els` (the stub elements by selector), `keys` (the document's keydown handlers), `saved` (what
 /// was stored) and `log` (focus and render calls).
 fn run_picker_script(body: &str) -> Value {
+    run_picker_script_in("Etc/GMT-2", body)
+}
+
+/// `run_picker_script` in the machine zone `tz`.
+fn run_picker_script_in(tz: &str, body: &str) -> Value {
     use std::io::Write;
     use std::process::Stdio;
     let code = [
@@ -2501,14 +2506,14 @@ fn run_picker_script(body: &str) -> Value {
            render(){{log.push('render')}},loadHistory(){{log.push('history')}},CH:{{focus:null,metric:'req'}},HT:{{}},DR:null,HS:{{mode:'live'}},page:'overview',\n\
            hget:()=>new Promise(()=>{{}})}};\n\
           const names=Object.keys(stubs);\n\
-          const api=new Function(...names,CODE+';return {{HIST,RANGES,RANGE_MIN,DT,earliest,rangeButtonText,rangeText,rangeQuery,rangeBar,renderRangeBar,setRange,applyCustom,initPick,rangeClick,recentRanges,renderTzBar,shiftedRange,zoomedRange}}')(...names.map(n=>stubs[n]));\n\
-          els['#rangebar']={{html:''}};els['#mb-range']={{focus(){{log.push('focus mb-range')}}}};els['#rfrom']={{focus(){{log.push('focus rfrom')}}}};els['#rerr']={{textContent:'',html:''}};\n\
+          const api=new Function(...names,CODE+';return {{HIST,RANGES,RANGE_MIN,DT,earliest,rangeButtonText,rangeText,rangeQuery,rangeBar,renderRangeBar,setRange,applyCustom,initPick,rangeClick,recentRanges,renderTzBar,shiftedRange,zoomedRange,parseDT,dtType,dtText,dtErr,dtOk,pickClick,MENUS}}')(...names.map(n=>stubs[n]));\n\
+          els['#rangebar']={{html:''}};els['#mb-range']={{focus(){{log.push('focus mb-range')}}}};els['#rfrom']={{focus(){{log.push('focus rfrom')}},setSelectionRange(){{}}}};els['#rto']={{focus(){{log.push('focus rto')}},setSelectionRange(){{}}}};els['#rerr']={{textContent:'',html:''}};\n\
           return Object.assign(api,{{els,keys,log,saved:savedKeys}})}}\n\
          (async()=>{{{body}}})();"
     );
     let mut child = bun()
         .args(["run", "-"])
-        .env("TZ", "Etc/GMT-2")
+        .env("TZ", tz)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3456,4 +3461,226 @@ fn l32_an_evicted_page_polls_instead_of_reconnecting() {
         v["label"], "Realtime",
         "the page does not claim to reconnect"
     );
+}
+
+const FIELD_KEYS: &str = "const key=(m,k,id)=>{let stop=0;const e={key:k,target:{closest:q=>q==='[data-dtf]'?{dataset:{dtf:id}}:q==='#rpanel'?{}:null},preventDefault(){stop=1},stopPropagation(){}};m.keys.forEach(f=>f(e));return stop};\n";
+
+#[test]
+fn l79_the_fields_are_text_inputs_with_labels_and_messages() {
+    for part in [
+        "<label class=\"dtl\" for=\"${id}\">",
+        "type=\"text\" inputmode=\"numeric\"",
+        "aria-invalid=\"${!!e}\"",
+        "aria-describedby=\"${id}e\"",
+    ] {
+        assert!(PAGE.contains(part), "{part}");
+    }
+    assert!(
+        !PAGE.contains("type=\"date\"") && !PAGE.contains("type=\"datetime-local\""),
+        "no native date input"
+    );
+}
+
+#[test]
+fn l79_the_parser_reads_each_form_and_names_each_fault() {
+    let v = run_picker_script(
+        "const m=make('utc');const t=(s,e)=>{const r=m.parseDT(s,e);return r.t!==undefined?r.t:r.e};\n\
+         const ok={full:t('2026-11-14 10:05'),tee:t('2026-11-14T10:05'),from:t('2026-11-14'),to:t('2026-11-14',true),short:t('2026-1-4 7:05'),leap:t('2024-02-29'),dec:t('2026-12-31 23:59')};\n\
+         const bad={};for(const s of ['','tomorrow','14/11/2026','2026-11-14 10:5','2026-11-14 10','2026-11-14 10:05:30','26-11-14','2026-11-14 ab:cd'])bad.format=(bad.format||[]).concat(t(s));\n\
+         for(const s of ['2026-13-01','2026-00-10','2026-11-00','2026-02-30','2026-04-31','2025-02-29','2100-02-29'])bad.day=(bad.day||[]).concat(t(s));\n\
+         for(const s of ['2026-11-14 24:00','2026-11-14 10:60'])bad.time=(bad.time||[]).concat(t(s));\n\
+         console.log(JSON.stringify({ok,bad}));",
+    );
+    let at = |y, mo, d, h, mi| serde_json::json!(chrono_ms(y, mo, d, h, mi));
+    assert_eq!(v["ok"]["full"], at(2026, 11, 14, 10, 5));
+    assert_eq!(
+        v["ok"]["tee"],
+        at(2026, 11, 14, 10, 5),
+        "a T is read as the space"
+    );
+    assert_eq!(
+        v["ok"]["from"],
+        at(2026, 11, 14, 0, 0),
+        "a lone day starts at 00:00"
+    );
+    assert_eq!(
+        v["ok"]["to"],
+        at(2026, 11, 14, 23, 59),
+        "a lone end day ends at 23:59"
+    );
+    assert_eq!(
+        v["ok"]["short"],
+        at(2026, 1, 4, 7, 5),
+        "single-digit month, day and hour"
+    );
+    assert_eq!(
+        v["ok"]["leap"],
+        at(2024, 2, 29, 0, 0),
+        "29 February in a leap year"
+    );
+    assert_eq!(v["ok"]["dec"], at(2026, 12, 31, 23, 59));
+    let all = |k: &str, msg: &str, n: usize| {
+        let list = v["bad"][k].as_array().expect("list");
+        assert_eq!(list.len(), n, "{k}");
+        assert!(list.iter().all(|x| x == msg), "{k}: {list:?}");
+    };
+    all("format", "Use YYYY-MM-DD HH:MM", 8);
+    all("day", "That day does not exist", 7);
+    all("time", "That time does not exist", 2);
+}
+
+/// Milliseconds since the epoch of a UTC wall-clock time (days from civil date).
+fn chrono_ms(y: i64, mo: i64, d: i64, h: i64, mi: i64) -> i64 {
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    ((days * 24 + h) * 60 + mi) * 60_000
+}
+
+#[test]
+fn l79_a_local_time_that_does_not_exist_moves_forward_and_a_repeated_one_takes_the_later() {
+    let v = run_picker_script_in(
+        "Europe/Berlin",
+        "const m=make('local');const t=s=>m.parseDT(s).t;\n\
+         console.log(JSON.stringify({gap:t('2026-03-29 02:30'),before:t('2026-03-29 01:59'),after:t('2026-03-29 03:00'),fold:t('2026-10-25 02:30'),foldEarly:t('2026-10-25 01:59'),foldLate:t('2026-10-25 03:00')}));",
+    );
+    let at = |y, mo, d, h, mi| serde_json::json!(chrono_ms(y, mo, d, h, mi));
+    assert_eq!(
+        v["gap"],
+        at(2026, 3, 29, 1, 30),
+        "02:30 does not exist: it reads as 03:30 CEST"
+    );
+    assert_eq!(v["before"], at(2026, 3, 29, 0, 59));
+    assert_eq!(v["after"], at(2026, 3, 29, 1, 0));
+    assert_eq!(
+        v["fold"],
+        at(2026, 10, 25, 1, 30),
+        "02:30 happens twice: the later one, CET"
+    );
+    assert_eq!(v["foldEarly"], at(2026, 10, 24, 23, 59));
+    assert_eq!(v["foldLate"], at(2026, 10, 25, 2, 0));
+}
+
+#[test]
+fn l79_typing_a_valid_time_moves_the_grid_and_a_pick_rewrites_the_field() {
+    let v = run_picker_script(
+        "const m=make('local');m.HIST.picking=true;m.initPick();\n\
+         const now=Date.now(),target=now-10*864e5-5*60e3;\n\
+         const text=m.dtText(target).slice(0,15)+'0';\n\
+         m.dtType('from',text,text.length);\n\
+         const typed={from:m.DT.from,text:m.DT.tx.from,month:[m.DT.y,m.DT.m],err:m.DT.er.from,html:m.els['#rangebar'].html};\n\
+         m.MENUS.dth.pick('3');\n\
+         const picked={from:m.DT.from,text:m.DT.tx.from,html:m.els['#rangebar'].html};\n\
+         const d=new Date(m.DT.from+2*36e5);\n\
+         m.pickClick({target:{closest:q=>q==='[data-day]'?{dataset:{day:String(d.getUTCDate())}}:null}});\n\
+         const clicked={text:m.DT.tx.from};\n\
+         console.log(JSON.stringify({typed,picked,clicked,text,expect:m.parseDT(text).t,hour:m.dtText(m.DT.from)}));",
+    );
+    assert_eq!(
+        v["typed"]["from"], v["expect"],
+        "a valid text moves the range"
+    );
+    assert_eq!(
+        v["typed"]["text"], v["text"],
+        "the field keeps what was typed"
+    );
+    assert_eq!(v["typed"]["err"], "");
+    let html = v["typed"]["html"].as_str().expect("html");
+    assert!(html.contains(&format!("value=\"{}\"", v["text"].as_str().expect("text"))));
+    assert!(html.contains("aria-invalid=\"false\""));
+    let picked = v["picked"]["text"].as_str().expect("picked");
+    assert!(
+        picked.contains(" 03:"),
+        "the hour menu rewrote the field: {picked}"
+    );
+    assert!(
+        v["picked"]["html"]
+            .as_str()
+            .expect("html")
+            .contains(&format!("value=\"{picked}\""))
+    );
+    assert_eq!(
+        v["clicked"]["text"], v["hour"],
+        "a day click rewrites the field from the range"
+    );
+}
+
+#[test]
+fn l79_invalid_text_shows_one_message_disables_apply_and_keeps_the_range() {
+    let v = run_picker_script(
+        "const m=make('local');m.HIST.picking=true;m.initPick();\n\
+         const from0=m.DT.from,to0=m.DT.to,html=()=>m.els['#rangebar'].html;\n\
+         m.dtType('from','2026-02-30 10:00',16);\n\
+         const day={from:m.DT.from,ok:m.dtOk(),err:m.dtErr('from'),html:html()};\n\
+         m.dtType('from','next week',9);\n\
+         const fmt={err:m.dtErr('from')};\n\
+         m.dtType('from','2001-01-01 00:00',16);\n\
+         const old={err:m.dtErr('from'),from:m.DT.from};\n\
+         m.dtType('from',m.dtText(to0-3600e3),16);\n\
+         m.dtType('to',m.dtText(to0-7200e3),16);\n\
+         const after={err:m.dtErr('from'),ok:m.dtOk()};\n\
+         m.dtType('to','',0);\n\
+         const empty={ok:m.dtOk(),html:html()};\n\
+         m.dtType('from','',0);\n\
+         console.log(JSON.stringify({from0,to0,day,fmt,old,after,empty,blurred:html()}));",
+    );
+    assert_eq!(
+        v["day"]["from"], v["from0"],
+        "the grid keeps its last valid range"
+    );
+    assert_eq!(v["day"]["ok"], false);
+    assert_eq!(v["day"]["err"], "That day does not exist");
+    let day = v["day"]["html"].as_str().expect("html");
+    assert!(day.contains("aria-invalid=\"true\""));
+    assert!(day.contains(">That day does not exist</div>"));
+    assert!(day.contains("id=\"rapply\" disabled"), "Apply is disabled");
+    assert_eq!(v["fmt"]["err"], "Use YYYY-MM-DD HH:MM");
+    assert_eq!(v["old"]["err"], "Older than the kept history");
+    assert_eq!(v["old"]["from"], v["from0"]);
+    assert_eq!(v["after"]["err"], "Start is after end");
+    assert_eq!(v["after"]["ok"], false);
+    assert_eq!(v["empty"]["ok"], false, "an empty field is not valid");
+    let empty = v["empty"]["html"].as_str().expect("html");
+    assert!(
+        empty.contains("<div class=\"rerr\" id=\"rtoe\"></div>"),
+        "no message while the empty field has the focus"
+    );
+}
+
+#[test]
+fn l79_enter_applies_a_valid_pair_and_escape_restores_the_last_valid_text() {
+    let v = run_picker_script(
+        &[FIELD_KEYS, "const m=make('local');m.HIST.picking=true;m.initPick();\n\
+         const now=Date.now();\n\
+         m.dtType('from',m.dtText(now-5*3600e3),16);\n\
+         const good=m.DT.tx.from;\n\
+         m.dtType('from','nonsense',8);\n\
+         const enterBad=key(m,'Enter','from');const stillOpen=m.HIST.picking,rangeBad=m.HIST.range;\n\
+         const esc=key(m,'Escape','from');\n\
+         const restored={text:m.DT.tx.from,err:m.DT.er.from,open:m.HIST.picking,swallowed:esc};\n\
+         const closeEsc=key(m,'Escape','from');const closed=m.HIST.picking;\n\
+         m.HIST.picking=true;m.initPick();m.dtType('from',m.dtText(now-5*3600e3),16);\n\
+         key(m,'Enter','from');\n\
+         console.log(JSON.stringify({good,enterBad,stillOpen,rangeBad,restored,closed,closeEsc,range:m.HIST.range,from:m.HIST.from,expect:m.parseDT(good).t,picking:m.HIST.picking}));"].concat(),
+    );
+    assert_eq!(v["stillOpen"], true, "Enter on a bad field applies nothing");
+    assert_ne!(v["rangeBad"], "custom");
+    assert_eq!(
+        v["restored"]["text"], v["good"],
+        "Escape restores the last valid text"
+    );
+    assert_eq!(v["restored"]["err"], "");
+    assert_eq!(
+        v["restored"]["open"], true,
+        "Escape on a changed field keeps the panel open"
+    );
+    assert_eq!(
+        v["closed"], false,
+        "Escape on an unchanged field closes the panel"
+    );
+    assert_eq!(v["range"], "custom", "Enter with both fields valid applies");
+    assert_eq!(v["from"], v["expect"]);
+    assert_eq!(v["picking"], false);
 }

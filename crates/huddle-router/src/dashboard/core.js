@@ -46,7 +46,7 @@ const clock=t=>{if(num(t)==null)return '—';const d=zd(t);return `${p2(d.getUTC
 const hm=t=>clock(t).slice(0,5);
 const when=t=>{const d=zd(t);return `${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`};
 const dayText=t=>{const d=zd(t);return `${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${d.getUTCFullYear()}`};
-const dtText=t=>dayText(t)+', '+hm(t);
+const dtText=t=>zd(t).toISOString().slice(0,16).replace('T',' ');
 const shortDay=t=>{const d=zd(t);return `${MON[d.getUTCMonth()]} ${d.getUTCDate()}`};
 const startOfDay=t=>{const d=zd(t);return zmake(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())};
 /* tz:end */
@@ -224,7 +224,6 @@ function spark(v,color,cls){const n=v.length;if(n<2)return '';const max=Math.max
  return `<svg class="${cls||'sp'}" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><path d="${d} L100 28 L0 28Z" fill="${color}" fill-opacity=".12"/><path d="${d}" fill="none" stroke="${color}" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`}
 function deltaH(cur,prev,goodUp){if(!prev&&!cur)return '';if(!prev)return `<span class="delta flat" title="last 5 min vs the 5 min before">new</span>`;const p=Math.round((cur-prev)/prev*100);if(Math.abs(p)<2)return `<span class="delta flat" title="last 5 min vs the 5 min before">±0%</span>`;const good=(p>0)===goodUp;return `<span class="delta ${goodUp==null?'flat':good?'up':'down'}" title="last 5 min vs the 5 min before">${p>0?'↑':'↓'} ${Math.abs(p)}%</span>`}
 function statePill(s){const st=sstate(s);if(st==='waiting')return `<span class="pill warn"><span class="dot warn pulse"></span><span>Waiting ${tspan(s.waitingSince,'d',1)}</span></span>`;if(st==='working')return pill('acc','Working');return `<span class="pill off">${ic('minus')}<span>Idle ${tspan(lastT(s),'d',1)}</span></span>`}
-function agentPill(a){if(a.state==='running')return pill('acc','Running');if(a.state==='waiting')return `<span class="pill warn"><span class="dot warn"></span>Waiting on you</span>`;if(a.state==='done')return pill('ok','Done');return pill('off','Idle')}
 function reqStatus(r){if(r.status==null)return pill('acc','Streaming');if(r.status===200)return pill('ok','200');if(r.status===499)return pill('off','499 cancelled');if(r.status===429)return pill('warn','429');return pill('bad',String(r.status))}
 function ctxCell(s){if(s.ctx==null)return NA;const c=Math.round(s.ctx);return `<div class="fill"><span class="mono">${c}%</span>${meter(c,c>=90?'max':c>=80?'hi':'')}</div>`}
 function cacheCell(s){const l=cacheLeft(s);if(l==null)return NA;if(l<=0)return pill('off','Cold');const end=s.lastReq+s.ttl;return l<60e3?`<span class="pill warn">${ic('alert')}<span>Cools in ${tspan(end,'r')}</span></span>`:`<span class="pill ok">${ic('check')}<span>Warm · ${tspan(end,'r')}</span></span>`}
@@ -351,11 +350,20 @@ const earliest=()=>Date.now()-HIST.keep*864e5;
 const curRange=n=>HIST.range==='custom'?HIST:{from:(n||Date.now())-RANGE_MIN[HIST.range]*6e4,to:n||Date.now()};
 const shiftedRange=(dir,z)=>{const c=curRange(),l=c.to-c.from,m=z?Math.round((c.from+c.to)/2):dir<0?c.from-l:c.to,f=Math.max(z?m-l:m,earliest()),t=Math.min(z?m+l:f+l,Date.now());return f<t?{from:f,to:t}:null};
 const zoomedRange=()=>shiftedRange(0,1);
-/* the own absolute picker: two fields, a month grid, hour and minute menus */
-const DT={from:0,to:0,act:'from',y:0,m:0},MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+/* the own absolute picker: two typed fields, a month grid, hour and minute menus */
+const DT={from:0,to:0,act:'from',y:0,m:0,tx:{},er:{}},MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 function dtView(){const d=zd(DT[DT.act]);DT.y=d.getUTCFullYear();DT.m=d.getUTCMonth()}
-function initPick(){const f=HIST.range==='custom'?HIST.from:Date.now()-864e5,t=HIST.range==='custom'?HIST.to:Date.now();DT.from=Math.max(f,earliest());DT.to=t;DT.act='from';dtView()}
-const dtSet=(f,fn)=>{const d=zd(DT[f]);fn(d);DT[f]=zmake(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes())};
+function initPick(){const f=HIST.range==='custom'?HIST.from:Date.now()-864e5,t=HIST.range==='custom'?HIST.to:Date.now();DT.from=Math.max(f,earliest());DT.to=t;DT.act='from';dtView();dtSync('from');dtSync('to')}
+const dtSync=f=>{DT.tx[f]=dtText(DT[f]);DT.er[f]=''};
+const dtSet=(f,fn)=>{const d=zd(DT[f]);fn(d);DT[f]=Math.min(zmake(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes()),Date.now());dtSync(f)};
+/* text -> {t} or {e}; zmake moves a skipped local time forward and takes the later of a repeated one; a lone day is 00:00, or 23:59 as the end */
+function parseDT(s,end){const m=/^(\d{4})-(\d\d?)-(\d\d?)(?:[ T](\d\d?):(\d\d))?$/.exec(s.trim());if(!m)return{e:'Use YYYY-MM-DD HH:MM'};
+ const y=+m[1],o=m[2]-1,d=+m[3],h=m[4]==null?end?23:0:+m[4],i=m[5]==null?end?59:0:+m[5];
+ if(o<0||o>11||new Date(Date.UTC(y,o,d)).getUTCDate()!==d)return{e:'That day does not exist'};
+ return h>23||i>59?{e:'That time does not exist'}:{t:zmake(y,o,d,h,i)}}
+const dtCheck=f=>{const r=parseDT(DT.tx[f],f==='to');DT.er[f]=r.e||(r.t<earliest()?'Older than the kept history':'');if(!DT.er[f])DT[f]=r.t};
+const dtErr=f=>DT.er[f]||(f==='from'&&!DT.er.to&&!(DT.from<Math.min(DT.to,Date.now()))?'Start is after end':'');
+const dtOk=()=>!dtErr('from')&&!dtErr('to');
 const dtMenu=(id,label,n,get,set)=>MENUS[id]={label,opts:()=>Array.from({length:n},(_,i)=>({k:String(i),t:p2(i)})),cur:()=>String(get(zd(DT[DT.act]))),pick:k=>{dtSet(DT.act,d=>set(d,+k));redrawPick('#mb-'+id)}};
 dtMenu('dth','Hour',24,d=>d.getUTCHours(),(d,k)=>d.setUTCHours(k));
 dtMenu('dtm','Minute',60,d=>d.getUTCMinutes(),(d,k)=>d.setUTCMinutes(k));
@@ -363,7 +371,7 @@ function calHtml(){const lead=(new Date(Date.UTC(DT.y,DT.m,1)).getUTCDay()+6)%7,
  let g='';for(let i=0;i<lead;i++)g+='<span></span>';
  for(let d=1;d<=days;d++){const s=zmake(DT.y,DT.m,d),off=s<lo||s>hi;g+=`<button type="button" class="day${s===cur?' sel':''}" data-day="${d}" aria-pressed="${s===cur}"${off?' disabled':''}>${d}</button>`}
  return `<div class="calhead"><button type="button" class="calnav" data-cal="-1" aria-label="Previous month">${ic('chev','flip')}</button><b aria-live="polite">${MONTHS[DT.m]} ${DT.y}</b><button type="button" class="calnav" data-cal="1" aria-label="Next month">${ic('chev')}</button></div><div class="calgrid">${['Mo','Tu','We','Th','Fr','Sa','Su'].map(x=>`<i>${x}</i>`).join('')}${g}</div>`}
-const dtField=(f,id,l)=>`<button type="button" class="dtf" id="${id}" data-dtf="${f}" aria-pressed="${DT.act===f}"><span class="dtl">${l}</span><span>${esc(dtText(DT[f]))}</span></button>`;
+const dtField=(f,id,l)=>{const e=dtErr(f);return `<div><label class="dtl" for="${id}">${l}</label><input class="dtf" id="${id}" data-dtf="${f}" type="text" inputmode="numeric" autocomplete="off" value="${esc(DT.tx[f])}" aria-invalid="${!!e}" aria-describedby="${id}e"${DT.act===f?' aria-current="true"':''}><div class="rerr" id="${id}e">${e&&(DT.tx[f]||DT.act!==f)?esc(e):''}</div></div>`};
 const quickHtml=()=>RANGES.map(([k,,l])=>`<button type="button" class="rq" data-rq="${k}"${HIST.range===k?' aria-current="true"':''}${RANGE_MIN[k]/1440>HIST.keep?' disabled':''}>${esc(l[0].toUpperCase()+l.slice(1))}</button>`).join('');
 /* the last four applied custom ranges, newest first; a bad store reads as none */
 const recentRanges=()=>{try{const v=JSON.parse(localStorage.getItem('huddle-range-recent'));return Array.isArray(v)?v.slice(0,4):[]}catch(e){return []}};
@@ -376,17 +384,23 @@ function rangeBar(){
  const c=curRange(),bt=esc(rangeButtonText()),back=c.from<=earliest(),fwd=c.to>=Date.now()-1e3,
  rs=(id,lab,tx,off)=>`<button type="button" class="rfnow${off?' off':''}" id="${id}" aria-label="${lab}" title="${lab}"${off?' disabled aria-disabled=true':''}>${tx}</button>`;
  const btn=rs('rshl','Shift range back','«',back)+`<div class="pmenu"><button type="button" class="mbtn" id="mb-range" data-rtoggle aria-haspopup="dialog" aria-expanded="${HIST.picking}" aria-controls="rpanel" aria-label="Time range: ${bt}"><span class="mval">${bt}</span>${CHEVRON}</button></div>`+rs('rshr','Shift range forward','»',fwd)+rs('rzoom','Zoom out','−',back&&fwd);
- const pop=HIST.picking?`<div class="rangepop" id="rpanel" role="dialog" aria-label="Time range"><div class="rleft"><b class="rh">Absolute time range</b><div class="dtfs">${dtField('from','rfrom','From')}${dtField('to','rto','To')}</div><div class="cal">${calHtml()}</div><div class="dtime"><span>Time</span>${menuHtml('dth','sm')}<span>:</span>${menuHtml('dtm','sm')}</div><div class="rerr" id="rerr" role="alert"></div>${recentHtml()}<div class="racts"><button id="rapply">Apply</button></div></div><div class="rright" role="group" aria-label="Quick ranges">${quickHtml()}</div>${tzFootHtml()}</div>`:'';
+ const pop=HIST.picking?`<div class="rangepop" id="rpanel" role="dialog" aria-label="Time range"><div class="rleft"><b class="rh">Absolute time range</b><div class="dtfs">${dtField('from','rfrom','From')}${dtField('to','rto','To')}</div><div class="cal">${calHtml()}</div><div class="dtime"><span>Time</span>${menuHtml('dth','sm')}<span>:</span>${menuHtml('dtm','sm')}</div><div class="rerr" id="rerr" role="alert"></div>${recentHtml()}<div class="racts"><button id="rapply"${dtOk()?'':' disabled'}>Apply</button></div></div><div class="rright" role="group" aria-label="Quick ranges">${quickHtml()}</div>${tzFootHtml()}</div>`:'';
  return btn+pop}
 function redrawPick(focus){const err=($('#rerr')||{}).textContent;renderRangeBar();if(err)setHtml($('#rerr'),esc(err));const n=focus&&$(focus);if(n)n.focus()}
 function pickClick(e){
- const f=e.target.closest('[data-dtf]');if(f){DT.act=f.dataset.dtf;dtView();redrawPick('#'+f.id);return true}
  const c=e.target.closest('[data-cal]');if(c){const d=new Date(Date.UTC(DT.y,DT.m+ +c.dataset.cal,1));DT.y=d.getUTCFullYear();DT.m=d.getUTCMonth();redrawPick('[data-cal="'+c.dataset.cal+'"]');return true}
- const d=e.target.closest('[data-day]');if(d){dtSet(DT.act,x=>x.setUTCFullYear(DT.y,DT.m,+d.dataset.day));DT[DT.act]=Math.min(DT[DT.act],Date.now());redrawPick('[data-day="'+d.dataset.day+'"]');return true}
+ const d=e.target.closest('[data-day]');if(d){dtSet(DT.act,x=>x.setUTCFullYear(DT.y,DT.m,+d.dataset.day));redrawPick('[data-day="'+d.dataset.day+'"]');return true}
  return false}
 /* arrows move across the month grid; Escape closes and refocuses the button */
+/* typing a valid time moves the grid; Enter applies, Escape restores the last valid text */
+function dtType(f,v,caret){DT.act=f;DT.tx[f]=v;dtCheck(f);dtView();redrawPick('#r'+f);const n=$('#r'+f);if(n&&n.setSelectionRange)n.setSelectionRange(caret,caret)}
+const dtOf=e=>{const n=e.target.closest&&e.target.closest('[data-dtf]');return n&&n.dataset.dtf};
+document.addEventListener('input',e=>{const f=dtOf(e);if(f)dtType(f,e.target.value,e.target.selectionStart)});
+document.addEventListener('focusin',e=>{const f=dtOf(e);if(f&&f!==DT.act){DT.act=f;dtView();redrawPick('#r'+f)}});
 document.addEventListener('keydown',e=>{
- if(!HIST.picking||MENU)return;const day=e.target.closest&&e.target.closest('[data-day]');
+ if(!HIST.picking||MENU)return;const f=dtOf(e),day=e.target.closest&&e.target.closest('[data-day]');
+ if(f&&e.key==='Enter'){e.preventDefault();if(dtOk())applyCustom();return}
+ if(f&&e.key==='Escape'&&DT.tx[f]!==dtText(DT[f])){e.preventDefault();e.stopPropagation();dtSync(f);redrawPick('#r'+f);return}
  if(e.key==='Escape'&&e.target.closest&&e.target.closest('#rpanel')){e.preventDefault();e.stopPropagation();closeRangePanel();return}
  const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[e.key];
  if(!day||!step)return;e.preventDefault();e.stopPropagation();

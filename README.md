@@ -199,7 +199,9 @@ switch with the zone name and offset. Beside the button, « and » move the rang
 back and forward by its own length and a zoom-out button doubles it, staying
 inside the kept history and up to now. The choice is remembered. The page draws
 its own menus and date picker, with full keyboard control, and uses no browser
-select or date input.
+select or date input. An absolute range is set by typing `YYYY-MM-DD HH:MM` in the From
+and To fields (a date alone is 00:00, or 23:59 for To) or by picking in the grid;
+text that is not a real time shows a message and disables Apply.
 Next to it, a zone switch reads `Local (UTC+2)` or `UTC`: every time on the page,
 the date picker and the day bars of the cost-per-day chart follow it, and the
 choice is remembered in the browser. The page sends the browser's offset with a
