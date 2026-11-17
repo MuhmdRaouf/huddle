@@ -1,13 +1,20 @@
 //! L77: a request body that stops moving for the idle limit ends the request, in either
 //! direction: the client stops sending to the router, or the upstream stops accepting. The
 //! client gets a 504 and the router log names the upload phase and the side that stalled. An
-//! upload that keeps moving, however slowly, is never cut.
+//! upload that keeps moving, however slowly, is never cut. L81 adds what a stall leaves behind
+//! (nothing open) and the paths that log it: a provider lane and the plain forward handler.
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
 use huddle_router::dispatch::{Router, RouterConfig, Tuning};
 use huddle_router::server::{ServerLimits, bind, serve};
+use huddle_router::upstream::{
+    FailureCode, RequestBody, UpstreamClient, UpstreamConfig, UpstreamRequest, forward_headers,
+};
+use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use huddle_testkit::{ports::free_port, temp_home::TempHome};
+use hyper::body::Bytes;
+use hyper::{Method, Uri};
 use rustls::pki_types::{CertificateDer, ServerName};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -67,9 +74,16 @@ struct Rig {
 
 /// A router whose Anthropic origin is `anthropic_url`, its silence limit `LIMIT`.
 async fn rig(anthropic_url: &str) -> Rig {
+    rig_with(anthropic_url, &[], &[]).await
+}
+
+/// `rig` with more environment and the providers whose lanes are on.
+async fn rig_with(anthropic_url: &str, extra_env: &[(&str, &str)], enabled: &[String]) -> Rig {
     let home = TempHome::new();
     let root = home.root().to_str().expect("utf8").to_string();
-    let env = Env::with(&[("HOME", root.as_str())]);
+    let mut vars = vec![("HOME", root.as_str())];
+    vars.extend_from_slice(extra_env);
+    let env = Env::with(&vars);
     let paths = Paths::from_env(&env).expect("paths");
     let ca = load_or_create(&paths.ca_dir, SystemTime::now()).expect("ca");
     let mut bound = None;
@@ -97,7 +111,7 @@ async fn rig(anthropic_url: &str) -> Rig {
             history: None,
             dashboard: huddle_router::dashboard::DashboardInputs::default(),
         },
-        &[],
+        enabled,
         Tuning {
             idle: LIMIT,
             ..Tuning::default()
@@ -129,7 +143,11 @@ fn request_head(len: usize) -> Vec<u8> {
 }
 
 fn body_start() -> Vec<u8> {
-    let mut start = br#"{"model":"claude-opus-5-5","messages":[],"pad":""#.to_vec();
+    body_start_for("claude-opus-5-5")
+}
+
+fn body_start_for(model: &str) -> Vec<u8> {
+    let mut start = format!(r#"{{"model":"{model}","messages":[],"pad":""#).into_bytes();
     start.resize(HEAD + 1024, b'x');
     start
 }
@@ -335,4 +353,150 @@ async fn l77_a_slow_upload_that_keeps_moving_is_not_cut() {
         .expect("end")
         .expect("seen");
     assert!(seen.bytes >= total, "{seen:?}");
+}
+
+/// The caller's side of an upload that the upstream never reads: a head and `body_start_for`,
+/// then blocks of `x` until the router answers or cuts, returning the answer's first line.
+async fn upload_until_answered(
+    tls: tokio_rustls::client::TlsStream<TcpStream>,
+    model: &str,
+) -> String {
+    let total = 24 * 1024 * 1024;
+    let start = body_start_for(model);
+    let (mut read, mut write) = tokio::io::split(tls);
+    let sender = tokio::spawn(async move {
+        let _ = write.write_all(&request_head(total)).await;
+        let _ = write.write_all(&start).await;
+        let mut sent = start.len();
+        let block = vec![b'x'; 64 * 1024];
+        while sent < total {
+            let n = block.len().min(total - sent);
+            if write.write_all(&block[..n]).await.is_err() {
+                break;
+            }
+            sent += n;
+        }
+    });
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(PATIENCE, async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match read.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    out.extend_from_slice(&buf[..n]);
+                    if out.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    sender.abort();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tokio::test]
+async fn l81_a_stalled_upstream_connection_is_closed() {
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let hold = Mutex::new(hold);
+    // The fake reads the head, then waits to be released before it reads a body byte.
+    let upstream = FakeUpstream::start_tls(move |_, _| {
+        let _ = hold.lock().unwrap().recv();
+        Step::ReadAllThenHold
+    })
+    .await;
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(upstream.ca_der()))
+        .expect("root");
+    let client = UpstreamClient::new(UpstreamConfig {
+        env: Env::with(&[]),
+        roots,
+        idle: LIMIT,
+    });
+    let url = format!("{}/v1/messages", upstream.url());
+    let uri: Uri = url.parse().expect("uri");
+    let body = Bytes::from(vec![b'x'; 24 * 1024 * 1024]);
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = alive();
+    let request = UpstreamRequest {
+        method: Method::POST,
+        headers: forward_headers(&hyper::HeaderMap::new(), &uri, body.len() as u64),
+        url: uri.clone(),
+        body: RequestBody::Whole(body),
+    };
+    let failure = match client.send(request).await {
+        Ok(_) => panic!("the upstream never read the body"),
+        Err(failure) => failure,
+    };
+    assert_eq!(failure.code, FailureCode::ETimedOut);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while alive() > before && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let after = alive();
+    drop(release);
+    assert_eq!(
+        after, before,
+        "the stalled connection's task is still running"
+    );
+    assert_eq!(
+        client.idle_sockets(&uri),
+        0,
+        "the stalled socket was pooled"
+    );
+}
+
+#[tokio::test]
+async fn l81_a_provider_lane_upload_stall_ends_after_the_idle_limit() {
+    let (url, _held) = upstream_never_reading().await;
+    let rig = rig_with(
+        &url,
+        &[
+            ("ZAI_ROUTER_URL", url.as_str()),
+            ("ZAI_API_KEY", "test-key-test-key"),
+        ],
+        &["zai".to_string()],
+    )
+    .await;
+    let tls = tunnel(&rig).await;
+    let started = std::time::Instant::now();
+    let answer = upload_until_answered(tls, "glm-5.3").await;
+    assert!(answer.starts_with("HTTP/1.1 504"), "{answer}");
+    assert!(started.elapsed() >= LIMIT, "cut before the limit");
+    let line = line_with(&rig, "-> zai 504").await;
+    assert!(line.contains("ETIMEDOUT"), "{line}");
+    assert!(line.contains("phase=upload"), "{line}");
+    assert!(line.contains("stalled=upstream"), "{line}");
+}
+
+#[tokio::test]
+async fn l81_a_plain_forward_upload_stall_is_logged() {
+    let (url, _held) = upstream_never_reading().await;
+    let rig = rig(&url).await;
+    let mut tcp = TcpStream::connect(("127.0.0.1", rig.port))
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+        rig.port
+    );
+    let started = std::time::Instant::now();
+    tcp.write_all(head.as_bytes()).await.expect("head");
+    tcp.write_all(&[b'x'; 100]).await.expect("part of a body");
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(PATIENCE, tcp.read_to_end(&mut out)).await;
+    let answer = String::from_utf8_lossy(&out).into_owned();
+    assert!(answer.starts_with("HTTP/1.1 504"), "{answer}");
+    assert!(started.elapsed() >= LIMIT, "cut before the limit");
+    let line = line_with(&rig, "504").await;
+    assert!(line.contains("ETIMEDOUT"), "{line}");
+    assert!(line.contains("phase=upload"), "{line}");
+    assert!(line.contains("stalled=client"), "{line}");
 }

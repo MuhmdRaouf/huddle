@@ -5,8 +5,8 @@
 
 use crate::answer_facts::{self, AnswerFacts};
 use crate::anthropic::{
-    AnswerOutcome, AnswerTap, AnthropicPath, OutcomeHook, PassCtx, StreamedRoute, WholeRoute,
-    anthropic_line, is_model_request, pass_through_handler,
+    AnswerOutcome, AnswerTap, AnthropicPath, OutcomeHook, PassCtx, StreamedRoute, UpstreamFailure,
+    WholeRoute, anthropic_line, is_model_request, pass_through_handler,
 };
 use crate::body::model_of;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
@@ -21,7 +21,7 @@ use crate::probe::{self, ProbeHandle, ProbeTarget};
 use crate::quota::{QuotaFetcher, catalog_urls};
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
-    BODY_LIMIT, EntryCtx, Handler, ServerLimits, cut_response, entry_handler, receive,
+    BODY_LIMIT, EntryCtx, Handler, ServerLimits, cut_response, entry_handler, receive_within,
 };
 use crate::sse::Usage;
 use crate::trace::Trace;
@@ -396,7 +396,8 @@ impl Router {
             let router = Arc::clone(&router);
             Box::pin(async move {
                 let started = Instant::now();
-                match receive(req, BODY_LIMIT).await {
+                let (method, path) = (req.method().to_string(), req.uri().path().to_owned());
+                match receive_within(req, BODY_LIMIT, router.client.idle()).await {
                     Ok((mut parts, body)) => {
                         let context = router.context(
                             started,
@@ -408,7 +409,18 @@ impl Router {
                         // Nothing routed this request on a head; the whole route decides once.
                         (router.whole_route)(parts, body, None).await
                     }
-                    Err(answer) => answer,
+                    Err(answer) => {
+                        // A body that stopped moving is logged like the same stall on a lane.
+                        if let Some(stall) = answer.extensions().get::<UpstreamFailure>() {
+                            (router.log)(format!(
+                                "{method} {path} model=- -> - {} error {} {}",
+                                answer.status().as_u16(),
+                                stall.code.as_str(),
+                                stall.trace.line()
+                            ));
+                        }
+                        answer
+                    }
                 }
             })
         });

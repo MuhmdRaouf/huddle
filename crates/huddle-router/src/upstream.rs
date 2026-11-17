@@ -739,9 +739,11 @@ impl Dial {
     }
 }
 
-/// A connected socket's sender, its pool permit and how it was dialled.
+/// A connected socket's sender, the task that drives it, its pool permit and how it was dialled.
 struct Live {
     sender: SendRequest<AttemptBody>,
+    /// Ends the connection's task; a failed attempt aborts it so the socket closes at once.
+    task: tokio::task::AbortHandle,
     permit: OwnedSemaphorePermit,
     dial: Dial,
 }
@@ -1386,11 +1388,13 @@ impl UpstreamClient {
                 trace: dial.trace(false, Phase::Send),
                 ..dial_failure(classify(&err))
             })?;
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _ = conn.with_upgrades().await;
-        });
+        })
+        .abort_handle();
         Ok(Live {
             sender,
+            task,
             permit,
             dial,
         })
@@ -1500,6 +1504,7 @@ impl UpstreamClient {
     ) -> Result<UpstreamAnswer, AttemptFailure> {
         let Live {
             sender,
+            task,
             permit,
             dial,
         } = live;
@@ -1574,6 +1579,9 @@ impl UpstreamClient {
                 // arrives and drop the prefix under a retry: it ends before the body is weighed.
                 pumping.abort();
                 let _ = pumping.await;
+                // A connection that failed an attempt never serves another, and a peer that
+                // stopped reading would keep its task and socket until TCP gave up.
+                task.abort();
                 failure.replayable = replayable(&req.body);
                 return Err(failure);
             }
@@ -1595,6 +1603,7 @@ impl UpstreamClient {
             conn: ConnGuard {
                 dial,
                 sender: Some(sender),
+                task,
                 pool: Arc::clone(&self.pool),
                 idle_ttl: self.idle_ttl,
                 key: key.to_owned(),
@@ -1610,6 +1619,7 @@ impl UpstreamClient {
 pub struct ConnGuard {
     dial: Dial,
     sender: Option<SendRequest<AttemptBody>>,
+    task: tokio::task::AbortHandle,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     idle_ttl: Duration,
     key: String,
@@ -1629,6 +1639,7 @@ impl ConnGuard {
         let ConnGuard {
             dial,
             sender,
+            task,
             permit,
             pool,
             idle_ttl,
@@ -1649,6 +1660,7 @@ impl ConnGuard {
             IdleConn {
                 live: Live {
                     sender,
+                    task,
                     permit,
                     dial,
                 },
