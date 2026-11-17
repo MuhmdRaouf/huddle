@@ -23,11 +23,11 @@ use crate::body;
 use crate::dispatch::RequestEvents;
 use crate::lane::{LaneTap, Logger, compressed};
 use crate::server::{
-    BodyCut, Handler, HandlerFuture, RespBody, anthropic_error, cut_response, empty_body, receive,
-    safe_path,
+    BodyCut, Handler, HandlerFuture, RespBody, anthropic_error, cut_response, empty_body,
+    receive_within, safe_path,
 };
 use crate::sse::Usage;
-use crate::trace::Trace;
+use crate::trace::{Side, Trace};
 use crate::upstream::{
     Failure, FailureCode, RequestBody, StreamedBody, UpstreamAnswer, UpstreamClient,
     UpstreamRequest, forward_headers, response_headers, upstream_url,
@@ -135,9 +135,13 @@ impl AnthropicPath {
     /// answered before anything is sent.
     async fn model_request(self: Arc<Self>, req: Request<Incoming>) -> Response<RespBody> {
         let Some(len) = announced(&req, self.body_limit) else {
-            return match receive(req, self.body_limit).await {
+            let (method, path) = (
+                req.method().as_str().to_owned(),
+                req.uri().path().to_owned(),
+            );
+            return match receive_within(req, self.body_limit, self.client.idle()).await {
                 Ok((parts, body)) => (self.whole_route)(parts, body, None).await,
-                Err(answer) => answer,
+                Err(answer) => self.noted_stall(&method, &path, "-", "-", answer),
             };
         };
         if !safe_path(req.uri().path_and_query().map_or("", |pq| pq.as_str())) {
@@ -145,9 +149,12 @@ impl AnthropicPath {
         }
         let (parts, mut body) = req.into_parts();
         let stream = StreamedBody::new(len);
-        let head = match read_head(&mut body, &stream).await {
+        let idle = self.client.idle();
+        let method = parts.method.as_str().to_owned();
+        let path = parts.uri.path().to_owned();
+        let head = match read_head(&mut body, &stream, idle).await {
             Ok(head) => head,
-            Err(answer) => return answer,
+            Err(answer) => return self.noted_stall(&method, &path, "-", "-", answer),
         };
         let (model, settled) = body::model_head(&head);
         // The lane is decided once for the whole request; the routes below read this decision.
@@ -162,7 +169,7 @@ impl AnthropicPath {
             // A head that stopped inside the model name is no decision; the whole route reads
             // the model off the complete body itself.
             let decided = settled.then_some(route);
-            return match fill(body, Arc::clone(&stream)).await {
+            return match fill(body, Arc::clone(&stream), idle).await {
                 Ok(()) => {
                     let whole = stream.take_whole();
                     drop(stream);
@@ -171,20 +178,24 @@ impl AnthropicPath {
                         None => cut_response(),
                     }
                 }
-                Err(answer) => answer,
+                Err(answer) => {
+                    let lane = match route {
+                        Route::Anthropic => "anthropic",
+                        Route::Lane(provider) => provider.id,
+                    };
+                    self.noted_stall(&method, &path, &model, lane, answer)
+                }
             };
         }
         // The rest of the body fills the stream while the answer is already being relayed; the
         // hold keeps the filler at the upstream's pace until the route is done with the body.
         // Once the route and every reader are done, the rest of the upload is read and dropped.
         let _routing = stream.route_hold();
-        tokio::spawn(fill(body, Arc::clone(&stream)));
+        tokio::spawn(fill(body, Arc::clone(&stream), idle));
         match route {
             Route::Anthropic => {
                 let events = RequestEvents::from_parts(&parts);
                 events.track("anthropic", &model);
-                let method = parts.method.as_str().to_owned();
-                let path = parts.uri.path().to_owned();
                 let answer = self.forward_streamed(parts, stream).await;
                 if let Some(log) = &self.log
                     && answer.extensions().get::<UpstreamFailure>().is_some()
@@ -195,6 +206,24 @@ impl AnthropicPath {
             }
             Route::Lane(provider) => (self.streamed_route)(parts, stream, provider.id, model).await,
         }
+    }
+
+    /// Writes the one log line of an answer that ended in an upload stall (a 504 carrying its
+    /// failure), under `lane`; every other answer passes untouched.
+    fn noted_stall(
+        &self,
+        method: &str,
+        path: &str,
+        model: &str,
+        lane: &str,
+        answer: Response<RespBody>,
+    ) -> Response<RespBody> {
+        if let Some(log) = &self.log
+            && answer.extensions().get::<UpstreamFailure>().is_some()
+        {
+            log(failure_line(method, path, model, lane, &answer));
+        }
+        answer
     }
 
     /// A model request whose body is in hand, Anthropic-bound: the client's headers and bytes
@@ -246,6 +275,18 @@ impl AnthropicPath {
             Ok(answer) => {
                 let shape = answer_shape(&answer, &events, usage_out);
                 stream_answer(answer, self.client.idle(), done, shape)
+            }
+            Err(failure) if stream.client_stalled() => {
+                let failure = Failure {
+                    code: FailureCode::ETimedOut,
+                    client_closed: false,
+                    trace: failure.trace.stalled(Side::Client),
+                };
+                done.finish(AnswerOutcome::Failed {
+                    code: failure.code,
+                    trace: failure.trace,
+                });
+                failed(failure)
             }
             Err(failure) if failure.client_closed || stream.client_failed() => {
                 done.finish(AnswerOutcome::ClientClosed { bytes: 0 });
@@ -328,6 +369,17 @@ pub(crate) fn anthropic_line(
     model: &str,
     answer: &Response<RespBody>,
 ) -> String {
+    failure_line(method, path, model, "anthropic", answer)
+}
+
+/// The shape of `anthropic_line` for any lane.
+fn failure_line(
+    method: &str,
+    path: &str,
+    model: &str,
+    lane: &str,
+    answer: &Response<RespBody>,
+) -> String {
     let why = answer
         .extensions()
         .get::<UpstreamFailure>()
@@ -340,7 +392,7 @@ pub(crate) fn anthropic_line(
         .is_some_and(|f| f.code == FailureCode::EPath);
     let path = if refused { "-" } else { path };
     format!(
-        "{method} {path} model={} -> anthropic {}{why}",
+        "{method} {path} model={} -> {lane} {}{why}",
         crate::dispatch::model_or_dash(model),
         answer.status().as_u16(),
     )
@@ -398,6 +450,22 @@ fn cut_client(stream: &StreamedBody) -> Response<RespBody> {
     cut_response()
 }
 
+/// The client sent nothing for the idle limit: the stream never fills, and the answer is a 504
+/// that names the upload and the client.
+fn stalled_client(stream: &StreamedBody) -> Response<RespBody> {
+    stream.stall_client();
+    client_stalled_answer()
+}
+
+/// The 504 of a client whose body stopped moving, carrying its failure so the caller can log it.
+pub(crate) fn client_stalled_answer() -> Response<RespBody> {
+    failed(Failure {
+        code: FailureCode::ETimedOut,
+        client_closed: false,
+        trace: Trace::default().stalled(Side::Client),
+    })
+}
+
 /// Reads the announced body's first frames: every frame pushed into the stream unchanged,
 /// the first `STREAM_HEAD_BYTES` bytes also copied into the head. Ends when the head is in
 /// or the body is whole; a client that stops before either cuts the connection.
@@ -406,11 +474,15 @@ fn cut_client(stream: &StreamedBody) -> Response<RespBody> {
 async fn read_head(
     body: &mut Incoming,
     stream: &StreamedBody,
+    idle: Duration,
 ) -> Result<Vec<u8>, Response<RespBody>> {
     let target = stream.len().min(STREAM_HEAD_BYTES as u64);
     let mut head = Vec::with_capacity(STREAM_HEAD_BYTES);
     while stream.filled() < target {
-        let Some(Ok(frame)) = body.frame().await else {
+        let Ok(next) = tokio::time::timeout(idle, body.frame()).await else {
+            return Err(stalled_client(stream));
+        };
+        let Some(Ok(frame)) = next else {
             return Err(cut_client(stream));
         };
         let Some(data) = frame.data_ref() else {
@@ -430,12 +502,19 @@ async fn read_head(
 /// that fails, marks the stream failed; the relay ends with no answer.
 // The err side is the whole answer; the 128-byte move only happens on a failure path.
 #[allow(clippy::result_large_err)]
-async fn fill<B>(mut body: B, stream: Arc<StreamedBody>) -> Result<(), Response<RespBody>>
+async fn fill<B>(
+    mut body: B,
+    stream: Arc<StreamedBody>,
+    idle: Duration,
+) -> Result<(), Response<RespBody>>
 where
     B: Body<Data = Bytes> + Unpin,
 {
     while !stream.is_whole() {
-        let Some(Ok(frame)) = body.frame().await else {
+        let Ok(next) = tokio::time::timeout(idle, body.frame()).await else {
+            return Err(stalled_client(&stream));
+        };
+        let Some(Ok(frame)) = next else {
             return Err(cut_client(&stream));
         };
         let Some(data) = frame.data_ref() else {
@@ -745,9 +824,27 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
         let (parts, _) = req.into_parts();
         (parts, Bytes::new())
     } else {
-        match receive(req, ctx.body_limit).await {
+        let (method, path) = (
+            req.method().as_str().to_owned(),
+            req.uri().path().to_owned(),
+        );
+        match receive_within(req, ctx.body_limit, ctx.client.idle()).await {
             Ok(whole) => whole,
-            Err(resp) => return resp,
+            Err(resp) => {
+                if let Some(stall) = resp.extensions().get::<UpstreamFailure>() {
+                    // The line and the outcome are the stall's; the client gets its 504.
+                    let _ = pass_error(
+                        &ctx,
+                        &started,
+                        &method,
+                        &path,
+                        &host,
+                        stall.code,
+                        stall.trace,
+                    );
+                }
+                return resp;
+            }
         }
     };
     let method = parts.method.as_str().to_owned();
@@ -945,7 +1042,11 @@ mod tests {
                 .send(Bytes::from(vec![b'x'; KIB64]))
                 .expect("the channel");
         }
-        let mut filling = std::pin::pin!(fill(ClientBody(frames), Arc::clone(&stream)));
+        let mut filling = std::pin::pin!(fill(
+            ClientBody(frames),
+            Arc::clone(&stream),
+            crate::upstream::IDLE_TIMEOUT
+        ));
         assert!(poll_once(filling.as_mut()).is_pending());
         assert_eq!(stream.filled(), 3 * KIB64 as u64, "the third push waits");
         drop(client);

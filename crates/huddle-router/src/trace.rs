@@ -13,6 +13,8 @@ pub enum Phase {
     Connect,
     Tls,
     Send,
+    /// The request body stopped moving: see `Side` for who went quiet.
+    Upload,
     Headers,
     Body,
 }
@@ -24,6 +26,7 @@ impl Phase {
             Phase::Connect => "connect",
             Phase::Tls => "tls",
             Phase::Send => "send",
+            Phase::Upload => "upload",
             Phase::Headers => "headers",
             Phase::Body => "body",
         }
@@ -35,7 +38,26 @@ impl Phase {
             Phase::Dns => "check the DNS resolver or the VPN",
             Phase::Connect => "check the network, the firewall or the VPN",
             Phase::Tls => "check for a filtering proxy or an antivirus that rewrites TLS",
+            Phase::Upload => "an upload stopped moving: check the client's link or the upstream",
             Phase::Send | Phase::Headers | Phase::Body => "Anthropic's side is not answering",
+        }
+    }
+}
+
+/// Which end of an upload went quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The client stopped sending the body to the router.
+    Client,
+    /// The upstream stopped accepting the body from the router.
+    Upstream,
+}
+
+impl Side {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Side::Client => "client",
+            Side::Upstream => "upstream",
         }
     }
 }
@@ -65,6 +87,8 @@ pub struct Trace {
     pub dns_ms: Option<u64>,
     pub connect_ms: Option<u64>,
     pub tls_ms: Option<u64>,
+    /// The end that went quiet when the attempt ended in `Phase::Upload`.
+    pub stalled: Option<Side>,
 }
 
 impl Default for Trace {
@@ -77,6 +101,7 @@ impl Default for Trace {
             dns_ms: None,
             connect_ms: None,
             tls_ms: None,
+            stalled: None,
         }
     }
 }
@@ -85,6 +110,13 @@ impl Trace {
     /// The same attempt, ended in `phase`.
     pub fn at(mut self, phase: Phase) -> Trace {
         self.phase = phase;
+        self
+    }
+
+    /// The same attempt, ended in the upload phase because `side` stopped moving the body.
+    pub fn stalled(mut self, side: Side) -> Trace {
+        self.phase = Phase::Upload;
+        self.stalled = Some(side);
         self
     }
 
@@ -109,6 +141,9 @@ impl Trace {
             if let Some(ms) = ms {
                 out.push_str(&format!(" {name}={ms}"));
             }
+        }
+        if let Some(side) = self.stalled {
+            out.push_str(&format!(" stalled={}", side.as_str()));
         }
         out
     }
@@ -141,12 +176,22 @@ mod tests {
             dns_ms: Some(4),
             connect_ms: None,
             tls_ms: None,
+            stalled: None,
         };
         assert_eq!(
             trace.line(),
             "phase=connect peer=160.79.104.10:443 conn=fresh dns_ms=4"
         );
         assert_eq!(trace.place(), "at connect to 160.79.104.10:443");
+    }
+
+    #[test]
+    fn an_upload_stall_names_the_side() {
+        let trace = Trace::default().stalled(Side::Client);
+        assert_eq!(
+            trace.line(),
+            "phase=upload peer=- conn=fresh stalled=client"
+        );
     }
 
     #[test]

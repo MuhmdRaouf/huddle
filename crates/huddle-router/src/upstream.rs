@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use crate::trace::{Conn, Phase, Trace};
+use crate::trace::{Conn, Phase, Side, Trace};
 use huddle_config::env::Env;
 use huddle_config::paths::DEFAULT_ROUTER_PORT;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -236,6 +236,8 @@ struct StreamState {
     taken: u64,
     /// Live holds, readers included.
     holds: usize,
+    /// The client stopped sending for the idle limit: `failed` is set with it.
+    stalled: bool,
     /// The route will start no reader again: the body is abandoned once the last hold ends.
     settled: bool,
     /// Nobody will read the body again: nothing is held, and each later chunk is dropped as it
@@ -306,6 +308,7 @@ impl StreamedBody {
                 failed: false,
                 taken: 0,
                 holds: 0,
+                stalled: false,
                 settled: false,
                 abandoned: false,
             }),
@@ -416,8 +419,23 @@ impl StreamedBody {
         self.room.notify_waiters();
     }
 
+    /// The client sent nothing for the idle limit; the body will never be whole.
+    pub fn stall_client(&self) {
+        let mut state = self.lock();
+        state.failed = true;
+        state.stalled = true;
+        drop(state);
+        self.notify.notify_waiters();
+        self.room.notify_waiters();
+    }
+
     pub fn client_failed(&self) -> bool {
         self.lock().failed
+    }
+
+    /// True when the body failed because the client went quiet.
+    pub fn client_stalled(&self) -> bool {
+        self.lock().stalled
     }
 
     pub fn is_whole(&self) -> bool {
@@ -566,14 +584,40 @@ pub struct UpstreamAnswer {
     pub trace: Trace,
 }
 
-/// Set once the request's last byte was handed to the transport.
+/// Set once the request's last byte was handed to the transport; also tells whether the body is
+/// moving while it goes out.
 #[derive(Default)]
 struct Handed {
     flag: std::sync::atomic::AtomicBool,
     notify: Notify,
+    /// A permit is stored each time the transport takes a body chunk.
+    moved: Notify,
+    /// The transport asked for the next chunk and the client has none ready: the body waits on
+    /// the client, not on the upstream.
+    starved: std::sync::atomic::AtomicBool,
 }
 
 impl Handed {
+    fn took_chunk(&self) {
+        self.starved
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.moved.notify_one();
+    }
+
+    fn wait_for_chunk(&self) {
+        self.starved
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn is_starved(&self) -> bool {
+        self.starved.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Waits until the transport takes a chunk after the last wait.
+    async fn chunk_taken(&self) {
+        self.moved.notified().await;
+    }
+
     fn mark(&self) {
         self.flag.store(true, std::sync::atomic::Ordering::Release);
         self.notify.notify_waiters();
@@ -630,6 +674,7 @@ impl Body for AttemptBody {
         match this.rx.poll_recv(cx) {
             Poll::Ready(Some(Ok(chunk))) => {
                 this.sent += chunk.len() as u64;
+                this.handed.took_chunk();
                 if this.sent >= this.total {
                     this.handed.mark();
                 }
@@ -637,7 +682,10 @@ impl Body for AttemptBody {
             }
             Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
             Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => {
+                this.handed.wait_for_chunk();
+                Poll::Pending
+            }
         }
     }
 
@@ -676,6 +724,7 @@ impl Dial {
                 dns_ms: None,
                 connect_ms: None,
                 tls_ms: None,
+                stalled: None,
             };
         }
         Trace {
@@ -685,6 +734,7 @@ impl Dial {
             dns_ms: self.dns_ms,
             connect_ms: self.connect_ms,
             tls_ms: self.tls_ms,
+            stalled: None,
         }
     }
 }
@@ -1453,7 +1503,6 @@ impl UpstreamClient {
             permit,
             dial,
         } = live;
-        let streamed = matches!(req.body, RequestBody::Streamed(_));
         let total = match &req.body {
             RequestBody::Whole(bytes) => bytes.len() as u64,
             RequestBody::Streamed(stream) => stream.len(),
@@ -1487,30 +1536,35 @@ impl UpstreamClient {
         let pumping = tokio::spawn(pump(source, frames));
         let mut sender = sender;
         let exchange = async {
-            if streamed {
-                // The body fills while the request goes out: take an early head if one arrives, else
-                // wait for the last byte, then start the idle budget; the head's arrival ends it.
-                let mut head = std::pin::pin!(sender.send_request(wire_request));
-                let first = tokio::select! {
-                    answer = &mut head => Some(answer),
-                    _ = handed.wait() => None,
-                };
-                match first {
-                    Some(answer) => {
-                        answer.map_err(|err| hyper_failure(&err, &dial, reused, &handed))
+            // The body goes out while the head may already arrive: an early head ends the wait.
+            // The idle budget runs from the last chunk the transport took, and stands still
+            // while the body waits on the client, whose own budget the filler keeps. A budget
+            // that runs out with a chunk ready means the upstream stopped accepting the body.
+            let mut head = std::pin::pin!(sender.send_request(wire_request));
+            let mut silence = std::pin::pin!(tokio::time::sleep(self.idle));
+            let first = loop {
+                tokio::select! {
+                    answer = &mut head => break Some(answer),
+                    _ = handed.wait() => break None,
+                    _ = handed.chunk_taken() => {
+                        silence.as_mut().reset(tokio::time::Instant::now() + self.idle);
                     }
-                    None => match tokio::time::timeout(self.idle, head.as_mut()).await {
-                        Ok(Ok(answer)) => Ok(answer),
-                        Ok(Err(err)) => Err(hyper_failure(&err, &dial, reused, &handed)),
-                        Err(_) => Err(timeout_failure(&dial, reused, &handed)),
-                    },
+                    _ = &mut silence => {
+                        if !handed.is_starved() {
+                            return Err(upload_stall(&dial, reused));
+                        }
+                        silence.as_mut().reset(tokio::time::Instant::now() + self.idle);
+                    }
                 }
-            } else {
-                match tokio::time::timeout(self.idle, sender.send_request(wire_request)).await {
+            };
+            match first {
+                Some(answer) => answer.map_err(|err| hyper_failure(&err, &dial, reused, &handed)),
+                // The last byte is out: the head's arrival ends a fresh idle budget.
+                None => match tokio::time::timeout(self.idle, head.as_mut()).await {
                     Ok(Ok(answer)) => Ok(answer),
                     Ok(Err(err)) => Err(hyper_failure(&err, &dial, reused, &handed)),
                     Err(_) => Err(timeout_failure(&dial, reused, &handed)),
-                }
+                },
             }
         };
         let mut answer = match exchange.await {
@@ -1757,6 +1811,19 @@ fn timeout_failure(dial: &Dial, reused: bool, handed: &Handed) -> AttemptFailure
         trace: dial.trace(reused, silent_phase(handed)),
         reused,
         handed_over: handed.is_marked(),
+        closed_early: false,
+        replayable: false,
+    }
+}
+
+/// The body stopped moving toward the upstream while the client had chunks ready. Like every
+/// timeout it is never a closed socket, so it is never retried.
+fn upload_stall(dial: &Dial, reused: bool) -> AttemptFailure {
+    AttemptFailure {
+        code: FailureCode::ETimedOut,
+        trace: dial.trace(reused, Phase::Upload).stalled(Side::Upstream),
+        reused,
+        handed_over: false,
         closed_early: false,
         replayable: false,
     }

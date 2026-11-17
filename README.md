@@ -441,6 +441,7 @@ Files huddle writes on your machine:
 - **Requests fail with 407 or 502.** Run `/huddle:setup` again, then check `huddle router status`.
 - **A key is refused.** Setup names the status the provider sent. Check the key at the provider's key page, then run `/huddle:<p>:setup` again; the stored key stays as it was.
 - **Reading the router log.** `huddle router log` prints the last 40 event lines; `--since 2h` limits by time, `--requests` prints request lines and `--all` prints both by time. `router.log` holds every line and rolls at 4 MB; `router-events.log` holds only the event lines (start, handover, exit, path failing, probe, recovered) and rolls at 1 MB, so an outage stays readable for days. Each keeps five older files. The line shapes are in [docs/USAGE.md](docs/USAGE.md#reading-routerlog).
+- **A request ends with a 504 while it is still uploading.** An upload that moves no byte for 10 minutes, in either direction, is ended; one that keeps moving, however slowly, never is. `router.log` names the line `phase=upload stalled=client` or `stalled=upstream`.
 - **`huddle` is not found in a terminal.** Add `~/.local/bin` to your `PATH`, or run `~/.local/share/huddle/bin/huddle`.
 
 ## Development

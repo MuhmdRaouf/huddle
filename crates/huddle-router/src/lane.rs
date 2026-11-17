@@ -32,7 +32,7 @@ use crate::refusal::{
 };
 use crate::server::{RespBody, anthropic_error, cut_response, full_body};
 use crate::sse::{JsonUsageTracker, SseUsageTracker, Usage};
-use crate::trace::{Phase, Trace};
+use crate::trace::{Phase, Side, Trace};
 use crate::upstream::{
     FailureCode, RequestBody, StreamedBody, UpstreamAnswer, UpstreamClient, UpstreamRequest,
     forward_headers, is_loopback_host, response_headers, upstream_url,
@@ -251,6 +251,20 @@ impl Lane {
         });
         events.mark_sent();
         match self.client.send(request).await {
+            Err(failure)
+                if streamed
+                    .as_deref()
+                    .is_some_and(StreamedBody::client_stalled) =>
+            {
+                self.read_failed(
+                    FailureCode::ETimedOut,
+                    failure.trace.stalled(Side::Client),
+                    method,
+                    path,
+                    model,
+                    &events,
+                )
+            }
             Err(failure)
                 if failure.client_closed
                     || streamed.as_deref().is_some_and(StreamedBody::client_failed) =>

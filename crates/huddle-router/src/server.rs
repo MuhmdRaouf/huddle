@@ -19,9 +19,11 @@ use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::dashboard::{Dashboard, HISTORY_PATH, LIVE_PATH, PAGE_PATH, STATE_PATH};
 use crate::health::{HEALTH_PATH, health_answer};
+use crate::upstream::IDLE_TIMEOUT;
 
 pub const ROUTER_NAME: &str = "huddle-router";
 
@@ -112,13 +114,24 @@ pub fn safe_path(path_and_query: &str) -> bool {
     path_and_query.starts_with('/') && !path_and_query.starts_with("//")
 }
 
-/// Reads the whole body, or answers why it could not be: a bad path 400, over the limit 413, a
-/// body that errors cuts the connection.
+/// `receive` with the default idle limit.
 // The err side is the whole answer; the 128-byte move only happens on a failure path.
 #[allow(clippy::result_large_err)]
 pub async fn receive(
     req: Request<Incoming>,
     limit: u64,
+) -> Result<(hyper::http::request::Parts, Bytes), Response<RespBody>> {
+    receive_within(req, limit, IDLE_TIMEOUT).await
+}
+
+/// Reads the whole body, or answers why it could not be: a bad path 400, over the limit 413, a
+/// client that sends nothing for `idle` 504, a body that errors cuts the connection.
+// The err side is the whole answer; the 128-byte move only happens on a failure path.
+#[allow(clippy::result_large_err)]
+pub async fn receive_within(
+    req: Request<Incoming>,
+    limit: u64,
+    idle: Duration,
 ) -> Result<(hyper::http::request::Parts, Bytes), Response<RespBody>> {
     if !safe_path(req.uri().path_and_query().map_or("", |pq| pq.as_str())) {
         return Err(anthropic_error(
@@ -139,7 +152,12 @@ pub async fn receive(
     let mut buf = announced.map_or_else(Vec::new, |len| Vec::with_capacity(len as usize));
     let mut size: u64 = 0;
     let mut too_large = false;
-    while let Some(frame) = body.frame().await {
+    loop {
+        let frame = match tokio::time::timeout(idle, body.frame()).await {
+            Err(_) => return Err(client_stalled_answer()),
+            Ok(None) => break,
+            Ok(Some(frame)) => frame,
+        };
         let frame = match frame {
             // A drain error is ignored; the over-limit answer goes out anyway.
             Err(_) if too_large => break,

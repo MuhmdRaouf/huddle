@@ -371,7 +371,7 @@ async fn a_body_over_the_limit_is_413_with_nothing_sent() {
 async fn the_silence_budget_does_not_count_the_clients_upload() {
     let rig = rig(
         |_, _| Step::answer(200, "ok"),
-        Duration::from_millis(150),
+        Duration::from_millis(600),
         BODY_LIMIT,
     )
     .await;
@@ -382,7 +382,9 @@ async fn the_silence_budget_does_not_count_the_clients_upload() {
         .await
         .expect("head");
     tls.write_all(&body[..half]).await.expect("first half");
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // A pause shorter than the limit is not silence; the answer's own budget starts after the
+    // last byte.
+    tokio::time::sleep(Duration::from_millis(250)).await;
     tls.write_all(&body[half..]).await.expect("second half");
     tls.flush().await.expect("flush");
     let resp = read_to_end(tls).await;
