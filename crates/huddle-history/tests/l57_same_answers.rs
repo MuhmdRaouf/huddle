@@ -257,13 +257,36 @@ fn blob_rows(home: &TempHome, first_at: u64, targets: &[&str]) {
     .expect("insert the all-targets blob row");
 }
 
-/// The key value of the current SQL row as the scan reads it: TEXT with `U+FFFD` where the
-/// bytes are not UTF-8, an integer as its decimal text, a BLOB or NULL as the empty key.
+/// Two rows whose grouped columns hold a whole number and a fraction. The text columns refuse
+/// to keep a number (their affinity stores its text), so the keys come out as text on every
+/// path.
+fn number_rows(home: &TempHome, first_at: u64) {
+    let conn = Connection::open(db_path(home)).expect("open");
+    for (k, value) in ["42", "1.5"].iter().enumerate() {
+        let at = first_at + k as u64 * STEP;
+        conn.execute(
+            &format!(
+                "INSERT INTO requests (at_ms, session, project, model, lane, status, reason,
+                                        dur_ms, tokens_in, tokens_out)
+                 VALUES ({at}, {value}, {value}, {value}, {value}, 500, {value}, 40, 10, 5)"
+            ),
+            [],
+        )
+        .expect("insert the number row");
+    }
+}
+
+/// The key value of the current SQL row as SQLite writes it as text: TEXT with `U+FFFD` where
+/// the bytes are not UTF-8, a BLOB as its bytes the same way, an integer as its digits, a
+/// real as its decimal text, NULL as the empty key.
 fn plain_key(r: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
     Ok(match r.get_ref(0)? {
-        ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
         ValueRef::Integer(n) => n.to_string(),
-        _ => String::new(),
+        ValueRef::Real(x) => format!("{x:?}"),
+        ValueRef::Null => String::new(),
     })
 }
 
@@ -334,7 +357,7 @@ fn totals_as_sql(history: &History, conn: &Connection, bys: &[GroupBy]) {
 /// L71: for rows whose grouped text columns hold non-ASCII, mixed-case, empty, NULL and
 /// trailing-space values, the whole-table scan and the time index answer alike, and the
 /// totals built in Rust answer like the plain SQL key expressions. A BLOB of foreign bytes
-/// in session, project or model is compared too, where both paths read it as the empty key.
+/// in any grouped column is compared too, and so are numbers.
 #[test]
 fn l71_same_answers_for_non_ascii_and_broken_text() {
     let scanned_home = TempHome::new();
@@ -382,14 +405,13 @@ fn l71_same_answers_for_non_ascii_and_broken_text() {
         ],
     );
 
-    // The writer stores lane and reason as text only, and the two paths read foreign bytes
-    // differently, so the rows with a BLOB in lane or reason stay out of the Reason
-    // comparison. Session, Project, Model and Lane grouping is compared on them here, where
-    // both paths read the BLOB as the empty key.
+    // Rows with a BLOB in lane or reason, and whole numbers and fractions in every grouped
+    // column, are grouped by every view the way the plain SQL key expressions group them.
     let broken_home = TempHome::new();
     let mut broken = open(&broken_home);
     broken.insert(&mixed_rows()).expect("insert");
     blob_rows(&broken_home, START + MIXED_ROWS * STEP, &["lane", "reason"]);
+    number_rows(&broken_home, START + (MIXED_ROWS + 3) * STEP);
     let conn = Connection::open(db_path(&broken_home)).expect("open");
     totals_as_sql(
         &broken,
@@ -399,6 +421,8 @@ fn l71_same_answers_for_non_ascii_and_broken_text() {
             GroupBy::Project,
             GroupBy::Model,
             GroupBy::Lane,
+            GroupBy::Reason,
+            GroupBy::Day,
         ],
     );
 }

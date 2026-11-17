@@ -12,24 +12,33 @@ use crate::history::History;
 use crate::query::opt_count;
 use crate::row::Range;
 
-/// A text column borrowed from the row, an integer (a status) as its decimal text.
-pub(crate) fn text_at<'r>(r: &'r SqlRow<'_>, i: usize) -> rusqlite::Result<Cow<'r, str>> {
-    match r.get_ref(i)? {
-        ValueRef::Text(bytes) => Ok(String::from_utf8_lossy(bytes)),
-        ValueRef::Integer(n) => Ok(Cow::Owned(n.to_string())),
-        _ => Ok(Cow::Borrowed("")),
+/// A grouped column as its text, whatever SQLite holds in it: TEXT and the bytes of a BLOB
+/// with `U+FFFD` where they are not UTF-8, an integer as its digits, a real in its shortest
+/// decimal form with a `.0` on a whole value, NULL as the empty text. The text columns of
+/// the schema keep a number as text, so integer and real arms matter for a column another
+/// tool declared without that affinity.
+pub(crate) fn value_text<'r>(value: ValueRef<'r>) -> Cow<'r, str> {
+    match value {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes),
+        ValueRef::Integer(n) => Cow::Owned(n.to_string()),
+        ValueRef::Real(x) => Cow::Owned(format!("{x:?}")),
+        ValueRef::Null => Cow::Borrowed(""),
     }
+}
+
+/// Column `i` of `r` as `value_text` reads it.
+pub(crate) fn text_at<'r>(r: &'r SqlRow<'_>, i: usize) -> rusqlite::Result<Cow<'r, str>> {
+    Ok(value_text(r.get_ref(i)?))
 }
 
 /// Appends column `i` to `out` as `text_at` reads it, writing an integer's digits in place
 /// instead of into a new string.
 pub(crate) fn push_text(r: &SqlRow<'_>, i: usize, out: &mut String) -> rusqlite::Result<()> {
     match r.get_ref(i)? {
-        ValueRef::Text(bytes) => out.push_str(&String::from_utf8_lossy(bytes)),
         ValueRef::Integer(n) => {
             let _ = write!(out, "{n}");
         }
-        _ => {}
+        other => out.push_str(&value_text(other)),
     }
     Ok(())
 }
