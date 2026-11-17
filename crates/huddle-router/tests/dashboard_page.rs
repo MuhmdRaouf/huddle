@@ -157,9 +157,22 @@ fn keeps_the_admin_shell() {
     assert!(PAGE.contains("@media (max-width:600px)"));
 }
 
+/// The served size is the guard (`l80_the_served_page_stays_under_64_kib`); this is a backstop on the source.
 #[test]
 fn stays_under_the_size_limit() {
-    assert!(PAGE.len() < 202 * 1024, "{} bytes", PAGE.len());
+    assert!(PAGE.len() < 256 * 1024, "{} bytes", PAGE.len());
+}
+
+/// The gzipped bytes the binary embeds and the router serves.
+const SERVED_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.html.gz"));
+
+#[test]
+fn l80_the_served_page_stays_under_64_kib() {
+    assert!(
+        SERVED_GZIP.len() <= 64 * 1024,
+        "the served page is {} bytes gzipped, over the 64 KiB cap",
+        SERVED_GZIP.len()
+    );
 }
 
 #[test]
