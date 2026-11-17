@@ -1542,6 +1542,8 @@ impl UpstreamClient {
         // before the pump holds it.
         let source = pump_source(&req.body);
         let pumping = tokio::spawn(pump(source, frames));
+        // A cancelled attempt aborts the pump with it.
+        let pump_task = AttemptTask::new(pumping.abort_handle());
         let mut sender = sender;
         let exchange = async {
             // The body goes out while the head may already arrive: an early head ends the wait.
@@ -1589,6 +1591,8 @@ impl UpstreamClient {
                 return Err(failure);
             }
         };
+        // An answered request leaves the pump to end with its body.
+        pump_task.release();
         // A `101` answer hands the connection over: the tunnel is taken before the answer is
         // split, so the relay that follows owns both ends of it.
         let upgrade = if answer.status() == StatusCode::SWITCHING_PROTOCOLS {

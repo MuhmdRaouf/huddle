@@ -1032,22 +1032,6 @@ mod tests {
         future.poll(&mut Context::from_waker(std::task::Waker::noop()))
     }
 
-    #[test]
-    fn l84_the_stall_line_of_every_path_has_one_shape() {
-        let answer = failed(Failure {
-            code: FailureCode::ETimedOut,
-            client_closed: false,
-            trace: Trace::default(),
-        });
-        let lane = failure_line("POST", "/v1/messages", "", "-", &answer);
-        let anthropic = anthropic_line("POST", "/v1/messages", "", &answer);
-        assert!(
-            lane.starts_with("POST /v1/messages model=- -> - 504 error ETIMEDOUT"),
-            "{lane}"
-        );
-        assert_eq!(lane.replace("-> - ", "-> anthropic "), anthropic);
-    }
-
     #[tokio::test]
     async fn l3_a_client_that_stops_while_push_waits_still_ends_the_request() {
         let stream = StreamedBody::with_limits(5 * KIB64 as u64, KIB64 as u64, KIB64 as u64);

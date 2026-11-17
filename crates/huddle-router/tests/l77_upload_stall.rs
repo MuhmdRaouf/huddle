@@ -1,4 +1,4 @@
-//! L77: a request body that stops moving for the idle limit ends the request, in either
+//! A request body that stops moving for the idle limit ends the request, in either
 //! direction: the client stops sending to the router, or the upstream stops accepting. The
 //! client gets a 504 and the router log names the upload phase and the side that stalled. An
 //! upload that keeps moving, however slowly, is never cut. A stall, or a client that leaves
@@ -497,7 +497,10 @@ async fn l81_a_plain_forward_upload_stall_is_logged() {
     assert!(answer.starts_with("HTTP/1.1 504"), "{answer}");
     assert!(started.elapsed() >= LIMIT, "cut before the limit");
     let line = line_with(&rig, "504").await;
-    assert!(line.contains("ETIMEDOUT"), "{line}");
+    assert!(
+        line.starts_with("POST /v1/messages model=- -> - 504 error ETIMEDOUT"),
+        "{line}"
+    );
     assert!(line.contains("phase=upload"), "{line}");
     assert!(line.contains("stalled=client"), "{line}");
 }
@@ -507,7 +510,12 @@ async fn l84_a_cancelled_upload_closes_its_stalled_upstream() {
     let (release, hold) = std::sync::mpsc::channel::<()>();
     let hold = Mutex::new(hold);
     // The fake reads the head, then waits to be released before it reads a body byte.
+    let (head_seen, head_rx) = oneshot::channel::<()>();
+    let head_seen = Mutex::new(Some(head_seen));
     let upstream = FakeUpstream::start_tls(move |_, _| {
+        if let Some(seen) = head_seen.lock().unwrap().take() {
+            let _ = seen.send(());
+        }
         let _ = hold.lock().unwrap().recv();
         Step::ReadAllThenHold
     })
@@ -541,9 +549,13 @@ async fn l84_a_cancelled_upload_closes_its_stalled_upstream() {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.send(request).await.map(|_| ()) })
     };
-    // The client goes away mid-upload, well before the idle limit ends the attempt.
-    tokio::time::sleep(LIMIT / 4).await;
-    assert!(alive() > before, "the upload had not started");
+    // The client goes away mid-upload, once the upstream has the request head, well before the
+    // idle limit ends the attempt.
+    tokio::time::timeout(PATIENCE, head_rx)
+        .await
+        .expect("the upstream saw the request head")
+        .expect("head signal");
+    assert!(alive() >= before + 2, "the connection task had not started");
     sending.abort();
     let _ = sending.await;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
