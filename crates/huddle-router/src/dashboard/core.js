@@ -486,7 +486,7 @@ function badge(k){switch(k){
  case 'sessions':return bdg(sessShown().length,'sessions in '+rangeText());
  case 'agents':return bdg(AGENTS.length,'main agents and subagents','acc');
  case 'requests':return bdg(rate(sum(PS.slice(-10))/10)+'/s','requests per second, last 10 seconds');
- case 'errors':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed and cancelled requests in the last 15 minutes','bad'):''}
+ case 'errors':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed requests in the last 15 minutes','bad'):''}
  case 'models':return bdg(MODELS.length,'models used in the last 15 minutes');
  case 'providers':{const n=provSetUp();return PL.rows.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${provTotal()}`,'providers set up of all providers'):''}
  case 'projects':return bdg(projects().length,'projects');

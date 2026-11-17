@@ -99,7 +99,13 @@ async fn k2_client_left_count_matches_recent() {
     let slim = json_of(dashboard.state_slim_answer().into_body()).await;
     let rows = full["recent"].as_array().expect("recent");
     let left = rows.iter().filter(|r| r["status"] == 499).count();
-    let failed = rows.iter().filter(|r| r["status"] != 200).count();
+    let failed = rows
+        .iter()
+        .filter(|r| {
+            let status = r["status"].as_u64().unwrap_or(0);
+            status >= 400 && status != 499
+        })
+        .count();
     for form in [&full, &slim] {
         assert_eq!(form["recent_counts"]["cancelled_15m"], left);
         assert_eq!(form["recent_counts"]["failed_15m"], failed);

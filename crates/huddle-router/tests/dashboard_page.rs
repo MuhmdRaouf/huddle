@@ -1397,6 +1397,22 @@ fn d10_errors_group_by_provider_and_reason() {
 }
 
 #[test]
+fn x9_live_errors_leave_out_cancelled_rows() {
+    assert!(
+        ERRORS_JS.contains("filter(isErr)"),
+        "the live error list uses the is_error rule"
+    );
+    assert!(
+        !ERRORS_JS.contains("r.status!==200"),
+        "the live error list does not count a cancelled request"
+    );
+    assert!(
+        !PAGE.contains("failed and cancelled requests"),
+        "the badge does not word cancelled as failed"
+    );
+}
+
+#[test]
 fn d10_live_tail_pauses_while_scrolled() {
     for word in [
         "const TAIL=",

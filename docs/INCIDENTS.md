@@ -430,3 +430,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   file and unlocks it before it closes. Guard:
   crates/huddle-daemon/src/singleton.rs:l74_a_free_lock_names_no_holder. Rule: a lock file names a holder
   only while that holder keeps the lock.
+
+## 2026-11-18, the sidebar counted a cancelled request as a failure
+
+- **What happened:** the sidebar's Errors badge showed 2 while the Errors page showed 1: `failed_15m`
+  counted every non-200 as a failure, and the live Errors list filtered on `status !== 200`, so the 499
+  the user chose to stop sat in both. A session's totals also kept rows from outside the 15 minute
+  window the other live counts use, so its number grew past what the pages' window showed.
+- **Cause:** one rule — what counts as an error — lived in three places, and only two of them knew 499
+  is a cancel, not a failure; the session loop sat outside the window check that guards the other counts.
+- **Guard:** crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_failed_15m_leaves_out_a_cancelled_request,
+  crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_by_session_counts_only_the_window,
+  crates/huddle-router/tests/dashboard_page.rs:x9_live_errors_leave_out_cancelled_rows,
+  crates/huddle-router/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
+- **Rule:** the error rule (400 or more, not 499) lives in one place per side — the server's `is_error`
+  and the page's `isErr` — and every count a page derives from the ring uses the same 15 minute window.

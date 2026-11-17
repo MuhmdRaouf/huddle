@@ -1,5 +1,6 @@
 //! What the dashboard derives from the recent rows, counted by the server so the snapshot can go
-//! without the rows: the window counts, each session's totals and each lane's failure causes.
+//! without the rows: the window counts, each session's totals over the same window and each
+//! lane's failure causes.
 
 use std::collections::BTreeMap;
 
@@ -13,9 +14,9 @@ const CLIENT_LEFT: u16 = 499;
 pub struct RecentCounts {
     /// Finished requests in the window that ended with 499.
     pub cancelled_15m: u32,
-    /// Finished requests in the window whose status is not 200.
+    /// Finished requests in the window that ended with an error status (400 or more, not 499).
     pub failed_15m: u32,
-    /// Every finished request in the ring, by the session that sent it.
+    /// Finished requests in the window, by the session that sent them.
     pub by_session: BTreeMap<String, SessionCounts>,
 }
 
@@ -45,10 +46,11 @@ pub fn count(recent: &[RecentRow], now_ms: u64) -> RecentCounts {
     let since = now_ms.saturating_sub(WINDOW_MS);
     let mut counts = RecentCounts::default();
     for row in recent {
-        if row.at_ms >= since {
-            counts.cancelled_15m += u32::from(row.status == CLIENT_LEFT);
-            counts.failed_15m += u32::from(row.status != 200);
+        if row.at_ms < since {
+            continue;
         }
+        counts.cancelled_15m += u32::from(row.status == CLIENT_LEFT);
+        counts.failed_15m += u32::from(is_error(row.status));
         let Some(session) = &row.session else {
             continue;
         };
