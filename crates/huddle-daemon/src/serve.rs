@@ -46,10 +46,20 @@ pub const DRAIN_BUDGET: Duration = Duration::from_secs(600);
 /// `$HUDDLE_ROUTER_DRAIN_LIMIT_MS` moves [`DRAIN_BUDGET`]; a value that is not a positive
 /// number of milliseconds is ignored.
 pub fn drain_limit(env: &Env) -> Duration {
-    env.get("HUDDLE_ROUTER_DRAIN_LIMIT_MS")
+    limit_from(env, "HUDDLE_ROUTER_DRAIN_LIMIT_MS", DRAIN_BUDGET)
+}
+
+/// `$HUDDLE_ROUTER_STOP_LIMIT_MS` moves [`STOP_BUDGET`]; a value that is not a positive
+/// number of milliseconds is ignored.
+fn stop_limit(env: &Env) -> Duration {
+    limit_from(env, "HUDDLE_ROUTER_STOP_LIMIT_MS", STOP_BUDGET)
+}
+
+fn limit_from(env: &Env, name: &str, default: Duration) -> Duration {
+    env.get(name)
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|ms| *ms > 0)
-        .map_or(DRAIN_BUDGET, Duration::from_millis)
+        .map_or(default, Duration::from_millis)
 }
 
 /// How a drain of both trackers ended, with what was still open when the limit hit.
@@ -57,6 +67,16 @@ struct DrainReport {
     outcome: DrainOutcome,
     tunnels_open: usize,
     connections_open: usize,
+}
+
+impl DrainReport {
+    /// The log line for a drain that hit its limit; `reached` says which limit.
+    fn cut_line(&self, reached: &str) -> String {
+        format!(
+            "huddle-router: {reached}; open requests cut; {} tunnels and {} connections still open",
+            self.tunnels_open, self.connections_open
+        )
+    }
 }
 
 /// Drains one tracker and answers how many entries it still held when `limit` ran out (zero
@@ -542,7 +562,14 @@ async fn engine(
         tokio::select! {
             _ = stop_fired(&mut stop) => {
                 let _ = serve_stop.send(true);
-                let _ = drain_all(&tunnels, &connections, STOP_BUDGET).await;
+                let limit = stop_limit(&cleaned);
+                let drained = drain_all(&tunnels, &connections, limit).await;
+                if drained.outcome == DrainOutcome::TimedOut {
+                    log(drained.cut_line(&format!(
+                        "stop limit reached after {:.1} s",
+                        limit.as_secs_f64()
+                    )));
+                }
                 // A clean stop takes the record with it; status reads no ghost.
                 remove_record(mode, &record_path);
                 outcome = Ok(ServeOutcome::Stopped);
@@ -566,10 +593,7 @@ async fn engine(
                 tokio::select! {
                     drained = drain_all(&tunnels, &connections, drain_limit(&cleaned)) => {
                         if drained.outcome == DrainOutcome::TimedOut {
-                            log(format!(
-                                "huddle-router: drain limit reached; open requests cut; {} tunnels and {} connections still open",
-                                drained.tunnels_open, drained.connections_open
-                            ));
+                            log(drained.cut_line("drain limit reached"));
                         } else {
                             log(format!(
                                 "huddle-router: drained in {} ms",
