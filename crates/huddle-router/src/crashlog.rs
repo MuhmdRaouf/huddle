@@ -32,21 +32,32 @@ pub type Logger = Arc<dyn Fn(String) + Send + Sync>;
 /// (start, exit, handover, path failing, probe, recovered, reload, restart reason, crash) also
 /// goes to `router-events.log`, which request lines never fill.
 ///
-/// A request line is queued and written later. An event line returns once both files hold it
-/// (or after `FLUSH_WAIT`), so the exit and crash lines reach the disk before the process ends.
-/// Dropping the logger writes what is queued.
+/// No call waits for the disk: every line is queued and written in order by the `huddle-log`
+/// thread, and dropping the logger writes everything queued
+/// (`l12_the_last_lines_are_flushed_on_drop`). Only an exit or crash line waits until it is on
+/// disk, so a stopping or dying process cannot end before it is written. A hard kill can lose
+/// lines still queued.
 pub fn router_logs(state_dir: &Path) -> Logger {
     let writer = LineWriter::spawn(&[
         (state_dir.join("router.log"), ROUTER_LOG_LIMIT),
         (state_dir.join("router-events.log"), EVENTS_LOG_LIMIT),
     ]);
+    logger_over(writer)
+}
+
+/// The logger `router_logs` hands out over `writer`: every line goes to `ALL`, event lines
+/// also to `EVENTS`; only an exit or crash line waits for the disk.
+fn logger_over(writer: LineWriter) -> Logger {
     Arc::new(move |line: String| {
+        let wait = must_flush(&line);
         if is_event(&line) {
             writer.line(ALL, line.clone());
             writer.line(EVENTS, line);
-            writer.flush();
         } else {
             writer.line(ALL, line);
+        }
+        if wait {
+            writer.flush();
         }
     })
 }
@@ -60,6 +71,12 @@ const EVENTS: usize = 1;
 /// Whether `line` (without its timestamp) is an event line.
 pub fn is_event(line: &str) -> bool {
     line.starts_with(EVENT_PREFIX)
+}
+
+/// Whether `line` must be on disk when its call returns: an exit or crash line, the last
+/// line a stopping or dying process writes.
+fn must_flush(line: &str) -> bool {
+    line.starts_with("huddle-router: exit") || line.starts_with("huddle-router: crash")
 }
 
 /// Appends `<ISO ts> <line>\n` to `path` (0644) from one writer thread. Before the append that
@@ -625,5 +642,54 @@ mod tests {
         drop(writer);
         let events = fs::read_to_string(&files[1].0).expect("events");
         assert!(events.ends_with(" event\n"), "{events}");
+    }
+
+    #[test]
+    fn x5_an_event_line_returns_at_once_while_the_writer_is_held_back() {
+        let home = TempHome::new();
+        let files = [
+            (home.root().join("router.log"), ROUTER_LOG_LIMIT),
+            (home.root().join("router-events.log"), EVENTS_LOG_LIMIT),
+        ];
+        let (release, gate) = std::sync::mpsc::channel();
+        let log = logger_over(LineWriter::spawn_gated(&files, QUEUE, gate));
+        let start = std::time::Instant::now();
+        log("huddle-router: Anthropic path failing (ETIMEDOUT)".to_string());
+        let waited = start.elapsed();
+        release.send(()).expect("release");
+        drop(log);
+        assert!(
+            waited < Duration::from_millis(10),
+            "the call waited {waited:?}"
+        );
+    }
+
+    #[test]
+    fn x5_held_back_event_lines_all_reach_both_files_on_a_clean_stop() {
+        let home = TempHome::new();
+        let files = [
+            (home.root().join("router.log"), ROUTER_LOG_LIMIT),
+            (home.root().join("router-events.log"), EVENTS_LOG_LIMIT),
+        ];
+        let (release, gate) = std::sync::mpsc::channel();
+        let log = logger_over(LineWriter::spawn_gated(&files, QUEUE, gate));
+        for round in 0..50 {
+            log(format!("huddle-router: event {round}"));
+        }
+        release.send(()).expect("release");
+        drop(log);
+        let router = fs::read_to_string(&files[0].0).expect("router.log");
+        let events = fs::read_to_string(&files[1].0).expect("router-events.log");
+        for (name, text) in [("router.log", router), ("router-events.log", events)] {
+            let mut at = 0;
+            for round in 0..50 {
+                let want = format!(" huddle-router: event {round}\n");
+                let found = text
+                    .find(&want)
+                    .unwrap_or_else(|| panic!("{want} missing from {name}"));
+                assert!(found >= at, "{want} out of order in {name}");
+                at = found;
+            }
+        }
     }
 }
