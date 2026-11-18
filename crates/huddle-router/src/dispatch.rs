@@ -249,7 +249,10 @@ impl Router {
         });
         let log = events_noted(config.log, &live);
         let roots = log_failures(roots_of(&log), Arc::clone(&log));
-        let client = Arc::new(UpstreamClient::lazy(config.env.clone(), tuning.idle, roots));
+        let client = Arc::new(
+            UpstreamClient::lazy(config.env.clone(), tuning.idle, roots)
+                .with_api_host(&config.anthropic_url),
+        );
         let tunnels = TunnelTracker::new();
         let connections = TunnelTracker::new();
 

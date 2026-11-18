@@ -40,6 +40,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 const MAX_CONNS_PER_HOST: usize = 256;
 const MAX_IDLE_PER_HOST: usize = 16;
+/// The idle cap of the API host, where a burst of sessions reuses sockets instead of dialling.
+const API_IDLE_PER_HOST: usize = 64;
 const MAX_IDLE_TOTAL: usize = 256;
 /// An idle connection older than this is discarded when another returns and on checkout.
 const IDLE_CONN_TTL: Duration = Duration::from_secs(90);
@@ -798,14 +800,20 @@ fn lock_pools(
 
 /// Returns a connection to its host pool, dropping every host's idle connections past `ttl` and
 /// the oldest ones beyond the limits.
-fn push_idle(pools: &mut HashMap<String, HostPool>, key: String, conn: IdleConn, ttl: Duration) {
+fn push_idle(
+    pools: &mut HashMap<String, HostPool>,
+    key: String,
+    conn: IdleConn,
+    ttl: Duration,
+    cap: usize,
+) {
     for pool in pools.values_mut() {
         pool.idle.retain(|idle| idle.returned_at.elapsed() <= ttl);
     }
     let host = pools.entry(key).or_insert_with(HostPool::new);
     host.idle.push(conn);
     host.idle.sort_by_key(|conn| conn.returned_at);
-    while host.idle.len() > MAX_IDLE_PER_HOST {
+    while host.idle.len() > cap {
         host.idle.remove(0);
     }
     while idle_total(pools) > MAX_IDLE_TOTAL {
@@ -840,6 +848,13 @@ fn pool_key(url: &Uri, proxy: Option<&ProxyTarget>) -> Option<String> {
         None => "direct".to_owned(),
     };
     Some(format!("{scheme}|{authority}|{route}"))
+}
+
+/// The `<scheme>|<authority>|` prefix every pool key of the target's host starts with.
+fn origin_prefix(url: &Uri) -> Option<String> {
+    let key = pool_key(url, None)?;
+    let route = key.rfind('|')?;
+    Some(key[..=route].to_owned())
 }
 
 /// The target's `(host, port, is_tls)`; `http` and `https` only, with the default ports.
@@ -1271,6 +1286,7 @@ pub struct UpstreamClient {
     tls: TlsSlot,
     idle: Duration,
     idle_ttl: Duration,
+    api_origin: Option<String>,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     resolver: Resolver,
 }
@@ -1282,6 +1298,7 @@ impl UpstreamClient {
             tls: TlsSlot::ready(cfg.roots),
             idle: cfg.idle,
             idle_ttl: IDLE_CONN_TTL,
+            api_origin: None,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
         }
@@ -1295,8 +1312,23 @@ impl UpstreamClient {
             tls: TlsSlot::lazy(roots),
             idle,
             idle_ttl: IDLE_CONN_TTL,
+            api_origin: None,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
+        }
+    }
+
+    /// The same client with the host of `target` as its API host.
+    pub fn with_api_host(mut self, target: &Uri) -> UpstreamClient {
+        self.api_origin = origin_prefix(target);
+        self
+    }
+
+    /// How many idle sockets the pool keeps for the host `key` names.
+    fn idle_cap(&self, key: &str) -> usize {
+        match &self.api_origin {
+            Some(origin) if key.starts_with(origin.as_str()) => API_IDLE_PER_HOST,
+            _ => MAX_IDLE_PER_HOST,
         }
     }
 
@@ -1650,6 +1682,7 @@ impl UpstreamClient {
                 task: task.release(),
                 pool: Arc::clone(&self.pool),
                 idle_ttl: self.idle_ttl,
+                idle_cap: self.idle_cap(key),
                 key: key.to_owned(),
                 permit: Some(permit),
                 reused,
@@ -1692,6 +1725,7 @@ pub struct ConnGuard {
     task: tokio::task::AbortHandle,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     idle_ttl: Duration,
+    idle_cap: usize,
     key: String,
     permit: Option<OwnedSemaphorePermit>,
     /// Whether the request ran on a socket checked out of the pool.
@@ -1713,6 +1747,7 @@ impl ConnGuard {
             permit,
             pool,
             idle_ttl,
+            idle_cap,
             key,
             poolable,
             ..
@@ -1737,6 +1772,7 @@ impl ConnGuard {
                 returned_at: Instant::now(),
             },
             idle_ttl,
+            idle_cap,
         );
     }
 }
