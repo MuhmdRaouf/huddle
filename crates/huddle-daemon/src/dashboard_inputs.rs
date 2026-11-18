@@ -25,7 +25,7 @@ use crate::checks::plugins::{self, PluginsReport};
 use crate::history_upkeep;
 use crate::key_presence::{self, KeyPresence};
 use crate::read_cache::{Cache, Read};
-use crate::rss::read_usage;
+use crate::rss::CpuWatch;
 use crate::start::read_record;
 
 /// How long the wiring and job reading is kept.
@@ -90,8 +90,9 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         SESSIONS_WINDOW,
         runtime.clone(),
     );
+    let cpu_watch = Arc::new(CpuWatch::new());
     let process = Cache::new(
-        Arc::new(|| read_usage(std::process::id()).unwrap_or_default()),
+        Arc::new(move || cpu_watch.read(std::process::id()).unwrap_or_default()),
         PROCESS_WINDOW,
         runtime.clone(),
     );

@@ -67,8 +67,13 @@ struct CpuMark {
     cpu_ns: u64,
 }
 
-/// The previous CPU reading and the pid it belongs to: the next reading's interval starts there.
-static LAST_CPU: Mutex<Option<(u32, CpuMark)>> = Mutex::new(None);
+/// The previous CPU reading a process's CPU percent is measured from, with the pid it belongs
+/// to. One owner holds one watch, the dashboard's process feed; two watches never share a
+/// mark, so each one's first reading has no CPU number.
+#[derive(Default)]
+pub struct CpuWatch {
+    last: Mutex<Option<(u32, CpuMark)>>,
+}
 
 /// CPU time used between two readings over the wall time between them, as a percent of one core.
 /// The first reading has no interval and shows nothing.
@@ -168,28 +173,35 @@ pub fn read_rss(pid: u32) -> Result<u64, RssError> {
     sample(pid).map(|sample| sample.footprint)
 }
 
-/// Reads one process's CPU percent since the previous reading and its memory footprint, with no
-/// child process. The first reading of a process has no CPU number. Blocking: run it off the
-/// runtime.
-pub fn read_usage(pid: u32) -> Result<ProcessUsage, RssError> {
-    let reading = sample(pid)?;
-    let now = CpuMark {
-        at: Instant::now(),
-        cpu_ns: reading.cpu_ns,
-    };
-    let mut last = LAST_CPU
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let prev = last
-        .as_ref()
-        .filter(|(was, _)| *was == pid)
-        .map(|(_, mark)| mark);
-    let cpu_pct = cpu_percent(prev, &now);
-    *last = Some((pid, now));
-    Ok(ProcessUsage {
-        cpu_pct,
-        rss_bytes: Some(reading.footprint),
-    })
+impl CpuWatch {
+    pub fn new() -> CpuWatch {
+        CpuWatch::default()
+    }
+
+    /// Reads one process's CPU percent since this watch's previous reading and its memory
+    /// footprint, with no child process. The first reading of a process has no CPU number.
+    /// Blocking: run it off the runtime.
+    pub fn read(&self, pid: u32) -> Result<ProcessUsage, RssError> {
+        let reading = sample(pid)?;
+        let now = CpuMark {
+            at: Instant::now(),
+            cpu_ns: reading.cpu_ns,
+        };
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = last
+            .as_ref()
+            .filter(|(was, _)| *was == pid)
+            .map(|(_, mark)| mark);
+        let cpu_pct = cpu_percent(prev, &now);
+        *last = Some((pid, now));
+        Ok(ProcessUsage {
+            cpu_pct,
+            rss_bytes: Some(reading.footprint),
+        })
+    }
 }
 
 /// What one check decided.
@@ -286,6 +298,42 @@ mod tests {
     }
 
     #[test]
+    fn x42_rss_declares_no_static_mutex() {
+        let source = include_str!("rss.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let offenders: Vec<&str> = code
+            .lines()
+            .filter(|line| line.starts_with("static ") && line.contains("Mutex"))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "static mutex state in rss.rs: {offenders:#?}"
+        );
+    }
+
+    #[test]
+    fn x42_two_watches_do_not_share_a_previous_mark() {
+        let pid = std::process::id();
+        let a = CpuWatch::new();
+        let b = CpuWatch::new();
+        let first_a = a.read(pid).expect("usage");
+        assert!(
+            first_a.cpu_pct.is_none(),
+            "a's first reading showed {:?}",
+            first_a.cpu_pct
+        );
+        // `a` has read twice, so it holds a previous mark for this pid.
+        let _ = a.read(pid).expect("usage");
+        // `b`'s first reading still shows no CPU number.
+        let first_b = b.read(pid).expect("usage");
+        assert!(
+            first_b.cpu_pct.is_none(),
+            "b's first reading showed {:?}",
+            first_b.cpu_pct
+        );
+    }
+
+    #[test]
     fn l7_footprint_reading_grows_with_a_held_allocation() {
         let pid = std::process::id();
         let before = read_rss(pid).expect("footprint");
@@ -304,10 +352,11 @@ mod tests {
     #[test]
     fn l7_no_ps_child_is_spawned() {
         let pid = std::process::id();
+        let watch = CpuWatch::new();
         let before = child_count();
         for _ in 0..10 {
             read_rss(pid).expect("footprint");
-            read_usage(pid).expect("usage");
+            watch.read(pid).expect("usage");
         }
         assert_eq!(child_count(), before);
     }
@@ -315,13 +364,14 @@ mod tests {
     #[test]
     fn l7_usage_reading_reports_cpu_and_memory_without_ps() {
         let pid = std::process::id();
-        let first = read_usage(pid).expect("usage");
+        let watch = CpuWatch::new();
+        let first = watch.read(pid).expect("usage");
         assert!(first.rss_bytes.is_some_and(|bytes| bytes > 0));
         let spin = Instant::now();
         while spin.elapsed() < Duration::from_millis(150) {
             std::hint::black_box(0u64.wrapping_add(1));
         }
-        let second = read_usage(pid).expect("usage");
+        let second = watch.read(pid).expect("usage");
         assert!(second.cpu_pct.is_some_and(|pct| pct > 0.0));
     }
 
