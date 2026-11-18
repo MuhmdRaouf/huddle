@@ -265,7 +265,7 @@ fn t9_tables_carry_the_three_30_day_columns() {
     assert!(
         PAGE.contains("const SESS_COLS=[") && PAGE.contains("...histCols(s=>hOf(HT.ses,s.id))")
     );
-    assert!(PAGE.contains("...histCols(p=>hOf(HT.prj,p.name))"));
+    assert!(PAGE.contains("...histCols(p=>hOfProject(HT.prj,p))"));
 }
 
 #[test]

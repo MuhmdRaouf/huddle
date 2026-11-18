@@ -722,3 +722,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** one wording table (`WAIT_WORD` in `core.js`) words a session state on every page;
   `agentStatePill` words a waiting agent from its session's state, so the agent row and the
   session row always agree.
+
+## 2026-11-18, one repository showed as several projects with split cost
+
+- **What happened:** a user saw `huddle` and its worktrees `dd-x3` and `L76-…` as separate projects
+  on the Projects page, each with its own requests, tokens and API price, so no row showed what the
+  repository really spent.
+- **Cause:** history totals are keyed by the project name the request's session carried, and rows
+  written from a worktree carry the worktree's folder name; the page looked a project's totals up
+  by its display name, so every old folder-name key stayed a separate total.
+- **Guard:** crates/huddle-router/tests/x88_projects_by_repository.rs:x88_project_totals_sum_every_member_key
+- **Rule:** a project carries `keys`, every history key its sessions, worktrees and jobs were filed
+  under, and `hOfProject` sums all of them; percentiles cannot merge across keys, so they read
+  `null` when more than one key contributes.

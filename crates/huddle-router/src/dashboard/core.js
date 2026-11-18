@@ -199,7 +199,8 @@ function projects(){
  jobsInRange().forEach(j=>{if(j.repo)(byName[j.repo]||get(j.repo,j.repo)).jobs.push(j)});
  return Object.values(P).map(({key,name,ss,wts,jobs})=>{const cs=ss.map(sCount);
   const home=wts.find(w=>w.kind==='checkout')||wts[0];
-  return {key,name,path:key.startsWith('/')?key:home?home.path:ss[0]?ss[0].cwd:'',sessions:ss,live:ss.filter(s=>ACTIVE_STATES.includes(s.state)).length,
+  const keys=[...new Set([name,...ss.map(s=>s.project),...wts.flatMap(w=>[w.project,(w.path||'').split('/').pop()]),...jobs.map(j=>j.repo)].filter(Boolean))];
+  return {key,name,keys,path:key.startsWith('/')?key:home?home.path:ss[0]?ss[0].cwd:'',sessions:ss,live:ss.filter(s=>ACTIVE_STATES.includes(s.state)).length,
    agentsRun:ss.flatMap(s=>s.agents).filter(a=>a.type!=='main'&&a.state==='running').length,wts,jobs,reqs:sum(cs.map(c=>c.n)),tin:sum(cs.map(c=>c.tin)),tout:sum(cs.map(c=>c.tout)),
    stale:wts.filter(w=>w.stale).length,
    branches:[...new Set(wts.map(w=>w.branch).filter(Boolean))],last:Math.max(0,...ss.map(lastT),...jobs.map(j=>j.end||j.started||0),...wts.map(w=>w.commit||0))||null}});
@@ -448,6 +449,11 @@ const HT={ses:null,prj:null,meta:null,trend:{},mod:{},err:false},HZERO={n:0,err:
 const HQ='/huddle-router/history?view=';
 const hmap=d=>{const m={};arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
 const hOf=(m,k)=>m?m[k]||HZERO:null;
+/* a project's totals over every key its rows were filed under: the repository name and the worktree folder names rows carry; percentiles cannot merge across keys */
+const hOfProject=(rows,p)=>{const hit=(p.keys||[]).map(k=>rows&&rows[k]).filter(Boolean);
+ if(hit.length<2)return hit[0]||null;
+ const add=(a,t)=>{a.n+=n0(t.n);a.err+=n0(t.err);a.tok_in+=n0(t.tok_in);a.cache_read+=n0(t.cache_read);a.cache_write+=n0(t.cache_write);a.tok_out+=n0(t.tok_out);a.cost_usd+=n0(t.cost_usd);a.cache_saved_usd+=n0(t.cache_saved_usd);a.unpriced_n+=n0(t.unpriced_n);a.unpriced_tokens+=n0(t.unpriced_tokens);a.priced=a.priced&&t.priced!==false;a.api_equivalent=a.api_equivalent||!!t.api_equivalent;a.first_ms=Math.min(a.first_ms,t.first_ms);a.last_ms=Math.max(a.last_ms,t.last_ms);a.ttft_p50=null;a.ttft_p95=null;arr(t.models).forEach(m=>{const k=a.models.find(x=>x.model===m.model);if(k){k.n+=n0(m.n);k.tok_in+=n0(m.tok_in);k.cache_read+=n0(m.cache_read);k.cache_write+=n0(m.cache_write);k.tok_out+=n0(m.tok_out)}else a.models.push({...m})});return a};
+ return hit.slice(1).reduce(add,{...hit[0],models:arr(hit[0].models).map(m=>({...m})),ttft_p50:null,ttft_p95:null})};
 const hCell=(t,f)=>t?f(t):HT.err?NA:checking();
 const sheetKey=()=>DR&&(DR.k==='session'||DR.k==='project')?DR:null;
 const wantTotals=()=>page==='sessions'||page==='projects'||!!sheetKey();
