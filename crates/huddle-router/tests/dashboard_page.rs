@@ -4253,3 +4253,267 @@ fn x61_list_js_is_joined_after_core_js() {
     assert!(ls < pages, "list.js joins before the page files");
     assert!(PAGE.contains("function lparse"), "the codec is in the page");
 }
+
+/// `table()` from core.js, the component every list on the page is drawn with.
+fn table_fn() -> &'static str {
+    let start = PAGE.find("function table(").expect("table()");
+    let end = PAGE[start..]
+        .find("\n\n/* regions")
+        .expect("the regions marker follows table()");
+    &PAGE[start..start + end]
+}
+
+/// The body of core.js's one document-level click handler, between
+/// `document.addEventListener('click',e=>{` and its closing `});`.
+fn click_handler() -> &'static str {
+    PAGE.split("document.addEventListener('click',e=>{")
+        .nth(1)
+        .and_then(|s| s.split("\n});").next())
+        .expect("core.js holds one document-level click handler")
+}
+
+/// Runs `table()` in bun with the page's `esc` and stub `SORT` and `DR`; `body` sees `table`.
+fn run_table_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let table = serde_json::to_string(&table_fn()).expect("table");
+    let script = format!(
+        "const TABLE={table};\n\
+         const esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}}[c]));\n\
+         const SORT={{}},DR=null;\n\
+         const table=new Function('esc','SORT','DR',TABLE+';return table')(esc,SORT,DR);\n\
+         (async()=>{{{body}}})();"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+/// Runs the click handler in bun on fake events. `body` sees `make(env)`, whose `hit(e)` dispatches
+/// into the handler and whose `log` records what it did (`open`, `added`, `set`, `copied`,
+/// `closed`). A node is `{tag,attrs,parent,closest(sel),classList}`; `row(attrs)` nests a `td`
+/// carrying `attrs` in a `tr[data-open="request:r1"]`. `env` holds `LV`, `page`, `width` and `DR`.
+fn run_click_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let handler = serde_json::to_string(&click_handler()).expect("handler");
+    let script = format!(
+        "const H={handler};\n\
+         function make(env){{env=env||{{}};\n\
+          const log={{open:[],added:[],set:0,copied:[]}};\n\
+          const match1=(n,sel)=>{{\n\
+           if(sel.charAt(0)==='#')return n.attrs.id===sel.slice(1);\n\
+           const m=/^([a-zA-Z][\\w-]*)?(\\[[^\\]]+\\])?$/.exec(sel);if(!m)return false;\n\
+           if(m[1]&&n.tag!==m[1])return false;\n\
+           if(m[2]){{const a=m[2].slice(1,-1).split('=')[0];return n.attrs[a]!==undefined}}\n\
+           return true}};\n\
+          const closest=(n,sel)=>{{for(let x=n;x;x=x.parent)if(sel.split(',').some(s=>match1(x,s.trim())))return x;return null}};\n\
+          const N=(tag,attrs,parent)=>{{const n={{tag,attrs:attrs||{{}},parent}};\n\
+           n.closest=sel=>closest(n,sel);\n\
+           n.classList={{contains:c=>String(n.attrs.class||'').split(/\\s+/).includes(c)}};\n\
+           n.dataset={{}};for(const k in n.attrs)if(k.indexOf('data-')===0)n.dataset[k.slice(5).replace(/-([a-z])/g,(m,c)=>c.toUpperCase())]=n.attrs[k];\n\
+           return n}};\n\
+          const row=attrs=>{{const tr=N('tr',{{'data-open':'request:r1'}});const td=N('td',attrs,tr);return td}};\n\
+          const LV=env.LV!==undefined?env.LV:{{requests:{{id:'requests',st:{{}}}}}};\n\
+          const stubs={{\n\
+           MENU:null,closeMenu(){{}},openMenu(){{}},menuPick(){{}},\n\
+           RF:{{nowDisabled:()=>false,now(){{}}}},$:()=>null,\n\
+           pickClick:()=>false,rangeClick:()=>false,\n\
+           copy:t=>log.copied.push(t),closeDrawer:()=>{{log.closed=(log.closed||0)+1}},\n\
+           SORT:{{}},refresh(){{}},DR:env.DR||null,renderDrawer(){{}},\n\
+           HT:{{}},F:{{}},$$:()=>[],HS:{{off:0}},hsearch(){{}},HPAGE:100,\n\
+           CH:{{}},drawChart(){{}},paint(){{}},loadTotals(){{}},\n\
+           openDrawer:k=>log.open.push(k),setTheme(){{}},\n\
+           LV,page:env.page||'requests',\n\
+           ladd:(st,k,v,mode)=>log.added.push([k,v,mode]),\n\
+           lset:()=>{{log.set++}},\n\
+           innerWidth:env.width||1280}};\n\
+          const names=Object.keys(stubs);\n\
+          const hit=new Function(...names,'return (e=>{{'+H+'}})')(...names.map(n=>stubs[n]));\n\
+          return {{hit,log,N,row}}}}\n\
+         (async()=>{{{body}}})();"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+/// X62: a column may carry `fv`; the cell that holds a filter value filters on click and
+/// shift-click or alt-click excludes, without opening the row's drawer.
+#[test]
+fn x62_a_column_with_fv_renders_data_fv() {
+    let v = run_table_script(
+        "const cols=[{k:'model',label:'Model',v:x=>x.m,h:r=>esc(r.m)}];\n\
+         const plain=table('t1',cols,[{m:'glm-5.3'}],{row:r=>'request:r1'});\n\
+         const fv=table('t2',cols.concat([{k:'lane',label:'Provider',fv:r=>['lane',r.lane],h:r=>esc(r.lane)}]),[{m:'glm-5.3',lane:'zai'}],{row:r=>'request:r1'});\n\
+         const quoted=table('t3',[{k:'model',label:'Model',fv:r=>['model',r.m],h:r=>esc(r.m)}],[{m:'a\"b'}],{});\n\
+         console.log(JSON.stringify({plain,fv,quoted}));",
+    );
+    let plain = v["plain"].as_str().expect("plain html");
+    let fv = v["fv"].as_str().expect("fv html");
+    let quoted = v["quoted"].as_str().expect("quoted html");
+    assert!(
+        !plain.contains("data-fv"),
+        "a column without fv renders none: {plain}"
+    );
+    assert!(
+        fv.contains("<td class=\"fv\" data-fv=\"lane:zai\" data-label=\"Provider\">"),
+        "an fv column marks its td with the class and key:value: {fv}"
+    );
+    assert!(
+        fv.contains("<td class=\"\" data-label=\"Model\">"),
+        "the other columns of the row keep their markup: {fv}"
+    );
+    assert!(
+        fv.contains("tabindex=\"0\" data-open=\"request:r1\""),
+        "the row still opens its drawer: {fv}"
+    );
+    assert!(
+        quoted.contains("data-fv=\"model:a&quot;b\""),
+        "the value is escaped: {quoted}"
+    );
+}
+
+#[test]
+fn x62_click_adds_an_include_chip_and_shift_click_an_exclude_chip() {
+    let v = run_click_script(
+        "const m=make({});\n\
+         m.hit({target:m.row({'data-fv':'model:glm-5.3'}),shiftKey:false,altKey:false,stopPropagation(){}});\n\
+         const plain={added:m.log.added.slice(),set:m.log.set,open:m.log.open.slice()};\n\
+         m.hit({target:m.row({'data-fv':'lane:zai'}),shiftKey:true,altKey:false,stopPropagation(){}});\n\
+         m.hit({target:m.row({'data-fv':'lane:kimi'}),shiftKey:false,altKey:true,stopPropagation(){}});\n\
+         const outs=m.log.added.slice(1);\n\
+         const td=m.row({'data-fv':'model:x'});const b=m.N('button',{'data-copy':'sid','class':'cid'},td);\n\
+         m.hit({target:b,shiftKey:false,altKey:false,stopPropagation(){}});\n\
+         const btn={copied:m.log.copied.slice(),adds:m.log.added.length,open:m.log.open.slice()};\n\
+         const sm=make({width:600});\n\
+         sm.hit({target:sm.row({'data-fv':'model:glm-5.3'}),shiftKey:false,altKey:false,stopPropagation(){}});\n\
+         const narrow={adds:sm.log.added.length,open:sm.log.open.slice()};\n\
+         console.log(JSON.stringify({plain,outs,btn,narrow}));",
+    );
+    assert_eq!(
+        v["plain"]["added"],
+        serde_json::json!([["model", "glm-5.3", "in"]]),
+        "a click adds the include chip"
+    );
+    assert_eq!(v["plain"]["set"], 1, "the view is written");
+    assert_eq!(
+        v["plain"]["open"],
+        serde_json::json!([]),
+        "the drawer stays closed"
+    );
+    assert_eq!(
+        v["outs"],
+        serde_json::json!([["lane", "zai", "out"], ["lane", "kimi", "out"]]),
+        "shift-click and alt-click exclude"
+    );
+    assert_eq!(
+        v["btn"]["copied"],
+        serde_json::json!(["sid"]),
+        "the copy chip inside the cell keeps its own action"
+    );
+    assert_eq!(v["btn"]["adds"], 3, "the button adds no chip");
+    assert_eq!(v["btn"]["open"], serde_json::json!([]));
+    assert_eq!(v["narrow"]["adds"], 0, "under 720 px a tap adds no chip");
+    assert_eq!(
+        v["narrow"]["open"],
+        serde_json::json!(["request:r1"]),
+        "under 720 px a tap still opens the drawer"
+    );
+}
+
+#[test]
+fn x62_a_click_on_a_value_does_not_open_the_drawer() {
+    let v = run_click_script(
+        "const m=make({});\n\
+         m.hit({target:m.row({'data-fv':'session:abc-123'}),shiftKey:false,altKey:false,stopPropagation(){}});\n\
+         console.log(JSON.stringify({open:m.log.open,added:m.log.added,set:m.log.set}));",
+    );
+    assert_eq!(
+        v["open"],
+        serde_json::json!([]),
+        "no drawer for a click on the value"
+    );
+    assert_eq!(
+        v["added"],
+        serde_json::json!([["session", "abc-123", "in"]]),
+        "the chip is added instead"
+    );
+    assert_eq!(v["set"], 1, "the view is written once");
+}
+
+#[test]
+fn x62_a_page_without_a_list_still_opens_the_drawer() {
+    let handler = click_handler();
+    assert!(
+        handler.contains("td[data-fv]"),
+        "the click handler knows the filter cells"
+    );
+    assert!(
+        handler.contains("LV[page]"),
+        "a cell filters only where the page has a list"
+    );
+    let v = run_click_script(
+        "const m=make({LV:{}});\n\
+         m.hit({target:m.row({'data-fv':'model:glm-5.3'}),shiftKey:false,altKey:false,stopPropagation(){}});\n\
+         console.log(JSON.stringify({open:m.log.open,adds:m.log.added.length,sets:m.log.set}));",
+    );
+    assert_eq!(
+        v["open"],
+        serde_json::json!(["request:r1"]),
+        "the row opens as before"
+    );
+    assert_eq!(v["adds"], 0, "no chip is added");
+    assert_eq!(v["sets"], 0, "no list is written");
+}
+
+#[test]
+fn x62_the_drawer_value_has_plus_and_minus_buttons() {
+    let drawer = page_between(" request(id){", "\n provider(id){");
+    for call in ["fvBtn('model'", "fvBtn('session'", "fvBtn('lane'"] {
+        assert!(drawer.contains(call), "the request drawer renders {call}");
+    }
+    let helper = page_between("const fvBtn=", "\n");
+    assert!(
+        helper.contains("data-lo=") && helper.contains("data-lx="),
+        "the pair reuses X61's pick attributes: {helper}"
+    );
+    assert!(
+        helper.contains("LV[page]?"),
+        "the buttons render only where the page has a list: {helper}"
+    );
+}

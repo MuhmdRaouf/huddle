@@ -1,6 +1,9 @@
 /* ---------- drawers ---------- */
 let DR=null;
 const closeBtn=()=>`<button class="x" data-close aria-label="Close">${ic('x')}</button>`;
+/* a drawer value that is a filter key carries + and -; the pick goes through list.js's data-lo and
+   data-lx and the click closes the drawer, so they render only where the page keeps a list */
+const fvBtn=(k,v)=>LV[page]?`<span class="fvb"><button type="button" class="lvb" data-lo="${esc(k+':'+v)}" title="Show only ${esc(v)}" aria-label="Show only ${esc(v)}">+</button><button type="button" class="lvb" data-lx="${esc(k+':'+v)}" title="Exclude ${esc(v)}" aria-label="Exclude ${esc(v)}">-</button></span>`:'';
 const DRAWERS={
  session(id){const s=SESS.find(x=>x.id===id);if(!s)return '';const rs=sReq(s),sc=sCount(s),cl=cacheLeft(s),c=s.ctx==null?null:Math.round(s.ctx);const t0=NOW-15*MIN;
   const lane=a=>aReq(a).filter(r=>r.t>=t0);
@@ -33,14 +36,14 @@ const DRAWERS={
   if(total>0){const rt=n0(r.rt),tt=r.ttft!=null?r.ttft:r.status==null?Math.min(total,NOW-r.t):0;const s1=Math.min(100,rt/total*100),s2=Math.max(0,Math.min(100-s1,(tt-rt)/total*100)),s3=Math.max(0,100-s1-s2);
    wf=`<div><h4>Timing <span class="faint">${(total/1e3).toFixed(2)} s total</span></h4><div class="wf"><i data-css="width:${s1.toFixed(2)}%;background:var(--faint)"></i><i data-css="width:${s2.toFixed(2)}%;background:var(--warn)"></i><i data-css="width:${s3.toFixed(2)}%;background:${col(r.m)}"></i></div>
     <div class="wfl"><span><span class="sw" data-css="background:var(--faint)"></span>Router <b>${r.rt==null?'—':r.rt<1?'&lt;1 ms':r.rt+' ms'}</b></span><span><span class="sw" data-css="background:var(--warn)"></span>Time to first token <b>${msf(r.ttft)}</b></span><span><span class="sw" data-css="background:${col(r.m)}"></span>Streaming <b>${r.ttft!=null?((total-r.ttft)/1e3).toFixed(1)+' s':'—'}</b></span></div></div>`}
-  return `<div class="dh"><div class="grow">${reqStatus(r)}<h3>${modelTag(r.m)} <span class="muted fw4 fs15">· ${clock(r.t)}</span></h3><div class="s">${cid(r.id.slice(1))}</div></div>${closeBtn()}</div>
+  return `<div class="dh"><div class="grow">${reqStatus(r)}<h3>${modelTag(r.m)}${r.m?fvBtn('model',r.m):''} <span class="muted fw4 fs15">· ${clock(r.t)}</span></h3><div class="s">${cid(r.id.slice(1))}</div></div>${closeBtn()}</div>
   <div class="db">${wf}
    <div><h4>Tokens</h4><div class="facts">
     <div class="fact"><div class="k">Fresh input</div><div class="v">${fmt(r.in)}</div></div><div class="fact"><div class="k">Cache write</div><div class="v">${fmt(r.cw)}</div></div>
     <div class="fact"><div class="k">Cache read</div><div class="v">${fmt(r.cr)}</div></div><div class="fact"><div class="k">Output</div><div class="v">${r.status==null?'streaming…':fmt(r.out)}</div></div>
     <div class="fact"><div class="k">Output speed</div><div class="v">${speed(r)?Math.round(speed(r))+' tok/s':'—'}</div></div><div class="fact"><div class="k">Stop reason</div><div class="v mono">${esc(r.stop||'—')}</div></div></div></div>
-   <div><h4>Route</h4><dl class="kv"><dt>Session</dt><dd>${r.s?r.h?`<span class="mono">${esc(r.s.sid)}</span>`:`<button class="cid" data-open="session:${esc(r.s.id)}">${esc(r.s.name)}</button> <span class="mono faint">${esc(r.s.sid)}</span>`:'—'}</dd><dt>Agent</dt><dd>${r.a?(r.a.type==='main'?'main':`<span class="mono">${esc(r.a.type)}</span> · ${esc(r.a.desc)}`):'—'}</dd>
-    <dt>Lane</dt><dd>${L?`${esc(L.name)} <span class="mono faint">${esc(L.match)} → ${esc(L.id)}</span>`:esc(r.lane||'—')}</dd><dt>Upstream id</dt><dd>${cid(r.up)}</dd>
+   <div><h4>Route</h4><dl class="kv"><dt>Session</dt><dd>${r.s?r.h?`<span class="mono">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:`<button class="cid" data-open="session:${esc(r.s.id)}">${esc(r.s.name)}</button> <span class="mono faint">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:'—'}</dd><dt>Agent</dt><dd>${r.a?(r.a.type==='main'?'main':`<span class="mono">${esc(r.a.type)}</span> · ${esc(r.a.desc)}`):'—'}</dd>
+    <dt>Lane</dt><dd>${L?`${esc(L.name)} <span class="mono faint">${esc(L.match)} → ${esc(L.id)}</span>`:esc(r.lane||'—')}${r.lane?fvBtn('lane',r.lane):''}</dd><dt>Upstream id</dt><dd>${cid(r.up)}</dd>
     ${r.status&&r.status!==200?`<dt>Cause</dt><dd>${esc(errDef(r.status,r.reason)[2])}</dd>`:''}</dl></div>
    <div class="notebox">${ic('info')}<span>The router keeps the model, timings, token counts and status. It never keeps the prompt, the answer or header values.</span></div>
   </div>`},

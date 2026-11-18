@@ -234,7 +234,9 @@ The lists carry one shared filter bar, and a list's view lives in its page's has
 `key=a,b` includes values, `-key=a` excludes one, `key=lo..hi` (either end optional) filters a
 number range, and `sort`, `q`, `range` (or `from` and `to`) and `cols` carry the rest of the view.
 A comma inside a value is written `%2C`; keys the page's spec does not name are dropped. A pasted
-link reopens the exact view.
+link reopens the exact view. Clicking a value in a table cell filters by it, shift-click or
+alt-click excludes it, and the + and - beside a value in a request drawer do the same from the
+drawer; on a narrow screen a tap keeps opening the drawer.
 
 It shows:
 - Overview: four rows that answer the four questions before any chart, each opening its page (needs you: the count and the top item; healthy: router, providers and the 15 minute error rate from the history totals; running: sessions, subagents and requests in flight; cost: the API price today and in the range, with the plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.

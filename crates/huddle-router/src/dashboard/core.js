@@ -238,7 +238,7 @@ function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=
  if(opt.limit)rs=rs.slice(0,opt.limit);
  const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
  const tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
-  return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>`<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}" data-label="${esc(c.label)}">${c.h(r)}</td>`).join('')}</tr>`}).join('')
+  return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.label)}">${c.h(r)}</td>`}).join('')}</tr>`}).join('')
   :`<tr><td colspan="${cols.length}" class="empty">${opt.empty||'Nothing here yet'}</td></tr>`;
  return `<div class="tbl"><table${opt.stack?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
 
@@ -533,6 +533,11 @@ document.addEventListener('click',e=>{
  const hp=e.target.closest('[data-hp]');if(hp){HS.off=Math.max(0,HS.off+(hp.dataset.hp==='next'?HPAGE:-HPAGE));hsearch();return}
  const mt=e.target.closest('[data-metric]');if(mt){CH.metric=mt.dataset.metric;refresh();drawChart();return}
  const fo=e.target.closest('[data-focus]');if(fo){CH.focus=CH.focus===fo.dataset.focus?null:fo.dataset.focus;refresh();drawChart();return}
+ /* a + or - value button in the open drawer filters through list.js's own listener; close the drawer here */
+ const dv=e.target.closest('[data-lo],[data-lx]');if(dv&&DR&&LV[page]){closeDrawer();return}
+ /* a cell that carries a filter value filters on click, excludes on shift or alt; anything with its
+    own action inside the cell, a page with no list and a narrow screen keep the row's drawer */
+ const fv=e.target.closest('td[data-fv]');if(fv&&LV[page]&&innerWidth>720&&!e.target.closest('a,button')){const p=fv.dataset.fv,at=p.indexOf(':');if(at>0){ladd(LV[page].st,p.slice(0,at),p.slice(at+1),e.shiftKey||e.altKey?'out':'in');lset(LV[page].id);return}}
  const op=e.target.closest('[data-open]');if(op){openDrawer(op.dataset.open);return}
  const th=e.target.closest('[data-theme-set]');if(th){setTheme(th.dataset.themeSet);return}
 });
