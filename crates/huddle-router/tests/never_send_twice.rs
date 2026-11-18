@@ -183,6 +183,28 @@ async fn a_reset_before_the_full_body_reached_the_transport_retries_once_on_a_fr
 }
 
 #[tokio::test]
+async fn x95_a_retry_on_a_fresh_socket_gives_two_attempts() {
+    let _heavy = HEAVY.lock().await;
+    let upstream = FakeUpstream::start(|conn, req| match (conn, req) {
+        (1, 1) => Step::answer(200, "warm"),
+        (1, 2) => Step::ReadThenReset(100 * 1024),
+        _ => Step::answer(200, "retried"),
+    })
+    .await;
+    let c = client();
+    let url = format!("{}/v1/messages", upstream.url());
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        warm(&c, &url).await;
+        c.send(request(&url, RequestBody::Whole(big_bytes()), BIG as u64))
+            .await
+    })
+    .await
+    .expect("the warm-up and the retried send finish within 10 seconds")
+    .expect("the retry succeeds");
+    assert_eq!(answer.attempts, 2);
+}
+
+#[tokio::test]
 async fn a_streamed_body_replays_from_byte_zero_on_the_fresh_connection() {
     let _heavy = HEAVY.lock().await;
     let upstream = FakeUpstream::start(|conn, req| match (conn, req) {

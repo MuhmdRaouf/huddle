@@ -707,6 +707,7 @@ fn history_row(row: &RecentRow) -> Row {
         router_us: row.router_us,
         req_bytes: row.stats.req_bytes,
         resp_bytes: row.stats.resp_bytes,
+        attempts: row.stats.attempts,
     }
 }
 

@@ -298,7 +298,7 @@ impl Lane {
                 events.note_attempt(&answer.trace);
                 let status = answer.status.as_u16();
                 let plain = !compressed(&answer.headers);
-                events.note_stream(is_event_stream(&answer.headers));
+                events.note_head(&answer);
                 if may_refuse(status) && plain {
                     match self
                         .judge_error(answer, &key, method, path, model, &events)
@@ -417,6 +417,7 @@ impl Lane {
             conn,
             upgrade,
             trace,
+            attempts,
         } = answer;
         let mut held: Vec<u8> = Vec::new();
         loop {
@@ -434,6 +435,7 @@ impl Lane {
                                     conn,
                                     upgrade,
                                     trace,
+                                    attempts,
                                 }),
                             };
                         }

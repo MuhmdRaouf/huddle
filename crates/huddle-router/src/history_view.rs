@@ -686,6 +686,7 @@ fn row_json(row: &Row) -> Value {
         "stop": row.stop, "upstream_id": row.upstream_id,
         "stream": row.stream, "router_us": row.router_us,
         "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,
+        "attempts": row.attempts,
         "cost_usd": row_cost(row),
     })
 }

@@ -110,6 +110,24 @@ async fn a_finished_connection_returns_to_the_pool_and_is_reused() {
     assert_eq!(upstream.complete_requests(), 2);
 }
 
+#[tokio::test]
+async fn x95_a_plain_answer_gives_one_attempt() {
+    let upstream = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let c = client(RootCertStore::empty());
+    let url = format!("{}/v1/messages", upstream.url());
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        c.send(post(&url, RequestBody::Whole(Bytes::from_static(b"{}")), 2)),
+    )
+    .await
+    .expect("the send finishes within 10 seconds")
+    .expect("send");
+    assert_eq!(answer.attempts, 1);
+    tokio::time::timeout(Duration::from_secs(10), read_and_finish(answer))
+        .await
+        .expect("the body ends within 10 seconds");
+}
+
 async fn read_and_finish(answer: huddle_router::upstream::UpstreamAnswer) {
     let conn = answer.conn;
     let _ = answer.body.collect().await.expect("body");

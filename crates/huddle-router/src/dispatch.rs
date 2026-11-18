@@ -7,7 +7,8 @@ use crate::answer_facts::{self, AnswerFacts};
 use crate::answer_stats::AnswerStats;
 use crate::anthropic::{
     AnswerOutcome, AnswerTap, AnthropicPath, OutcomeHook, PassCtx, StreamedRoute, UpstreamFailure,
-    WholeRoute, anthropic_line, failure_line, is_model_request, pass_through_handler,
+    WholeRoute, anthropic_line, failure_line, is_event_stream, is_model_request,
+    pass_through_handler,
 };
 use crate::body::model_of;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
@@ -28,7 +29,8 @@ use crate::sse::Usage;
 use crate::telemetry::Telemetry;
 use crate::trace::Trace;
 use crate::upstream::{
-    FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamClient, log_failures,
+    FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamAnswer, UpstreamClient,
+    log_failures,
 };
 use huddle_catalog::providers::{provider_by_id, provider_ids};
 use huddle_catalog::routing::Route;
@@ -712,10 +714,12 @@ impl RequestEvents {
         }
     }
 
-    /// Keeps whether the answer streams, read off its head.
-    pub fn note_stream(&self, stream: bool) {
+    /// Keeps what the answer's head tells: whether it streams and how many attempts it took.
+    pub fn note_head(&self, answer: &UpstreamAnswer) {
         if let Some(context) = &self.context {
-            lock(&context.answer_stats).stream = Some(stream);
+            let mut stats = lock(&context.answer_stats);
+            stats.stream = Some(is_event_stream(&answer.headers));
+            stats.attempts = Some(answer.attempts);
         }
     }
 

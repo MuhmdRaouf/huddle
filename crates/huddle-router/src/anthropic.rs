@@ -470,7 +470,7 @@ fn answer_shape(
     usage_out: Arc<Mutex<Option<Usage>>>,
 ) -> StreamShape {
     events.note_answer(&answer.headers);
-    events.note_stream(is_event_stream(&answer.headers));
+    events.note_head(answer);
     let tap = (answer.status.is_success() && !compressed(&answer.headers))
         .then(|| Box::new(LaneTap::new(&answer.headers, usage_out)) as Box<dyn AnswerTap>);
     StreamShape {

@@ -26,6 +26,8 @@ pub struct Row {
     pub req_bytes: Option<u64>,
     /// Bytes of the answer the router handed to the client; `None` when no answer began.
     pub resp_bytes: Option<u64>,
+    /// Attempts the request took before an answer began (1 or 2); `None` when none answered.
+    pub attempts: Option<u8>,
 }
 
 /// Usage and attribution read later from a session log, matched to a row by `upstream_id`.

@@ -78,6 +78,7 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "router_us",
         "req_bytes",
         "resp_bytes",
+        "attempts",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

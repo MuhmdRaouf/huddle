@@ -617,6 +617,8 @@ pub struct UpstreamAnswer {
     pub upgrade: Option<hyper::upgrade::OnUpgrade>,
     /// The peer and connection kind this answer rode.
     pub trace: Trace,
+    /// How many attempts the request took: 1, or 2 after the retry on a fresh socket.
+    pub attempts: u8,
 }
 
 /// Set once the request's last byte was handed to the transport; also tells whether the body is
@@ -1449,7 +1451,14 @@ impl UpstreamClient {
             });
         }
         if retryable(&first) {
-            return self.attempt(&req, true).await.map_err(Failure::from);
+            return self
+                .attempt(&req, true)
+                .await
+                .map(|mut answer| {
+                    answer.attempts = 2;
+                    answer
+                })
+                .map_err(Failure::from);
         }
         Err(Failure::from(first))
     }
@@ -1817,6 +1826,7 @@ impl UpstreamClient {
             body,
             upgrade,
             trace: dial.trace(reused, Phase::Headers),
+            attempts: 1,
             conn: ConnGuard {
                 dial,
                 read,
