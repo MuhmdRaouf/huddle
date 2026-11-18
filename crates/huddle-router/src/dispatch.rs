@@ -10,7 +10,7 @@ use crate::anthropic::{
     WholeRoute, anthropic_line, failure_line, is_model_request, pass_through_handler,
 };
 use crate::body::model_of;
-use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
+use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
 use crate::keycache::sources_for;
@@ -383,6 +383,18 @@ impl Router {
         self.live.note_event(now_ms(), line);
     }
 
+    /// The pre-dial a decrypted tunnel starts: one connection to the Anthropic host, pooled for
+    /// the first request.
+    fn api_warm(&self) -> Warm {
+        let client = Arc::clone(&self.client);
+        let target = self.anthropic.target.clone();
+        Arc::new(move || {
+            let client = Arc::clone(&client);
+            let target = target.clone();
+            tokio::spawn(async move { client.warm(&target).await });
+        })
+    }
+
     /// The router's entry handler: CONNECT first, then the Host guard, then the health answer,
     /// then the admin handler's paths when there is one, then the forwarded request. The handler
     /// holds the router, so serving keeps it alive.
@@ -393,14 +405,17 @@ impl Router {
             log: Arc::clone(&self.log),
             idle: self.client.idle(),
             tunnels: Arc::clone(&self.tunnels),
-            decrypt: Some(Arc::new(Decrypt::new(
-                Arc::new(LeafCache::new(
-                    self.paths.ca_dir.clone(),
-                    pass_note(Arc::clone(&self.log)),
-                )),
-                self.intercept_with_context(),
-                ServerLimits::default(),
-            ))),
+            decrypt: Some(Arc::new(
+                Decrypt::new(
+                    Arc::new(LeafCache::new(
+                        self.paths.ca_dir.clone(),
+                        pass_note(Arc::clone(&self.log)),
+                    )),
+                    self.intercept_with_context(),
+                    ServerLimits::default(),
+                )
+                .with_warm(self.api_warm()),
+            )),
         }));
         let router = Arc::clone(self);
         let forward: Handler = Arc::new(move |req| {

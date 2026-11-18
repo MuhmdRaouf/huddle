@@ -60,6 +60,10 @@ const PROXY_DIAL_DEADLINE: Duration = Duration::from_secs(600);
 pub type DialFuture = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 pub type DialFn = Arc<dyn Fn(String) -> DialFuture + Send + Sync>;
 
+/// Starts the upstream pre-dial when a decrypted tunnel opens. It only spawns, so it returns at
+/// once.
+pub type Warm = Arc<dyn Fn() + Send + Sync>;
+
 /// Serves the requests inside a decrypted conversation.
 pub struct Decrypt {
     /// The local CA's cache: it hands out the leaf the handshake presents.
@@ -69,6 +73,8 @@ pub struct Decrypt {
     pub intercept: Handler,
     /// The read limits the decrypted conversation serves under.
     pub limits: ServerLimits,
+    /// Called when a decrypted tunnel opens, to dial the API host ahead of the first request.
+    warm: Option<Warm>,
     /// The one TLS server config every tunnel handshakes with, built on the first tunnel: its
     /// session cache lets a client resume a session across tunnels.
     tls: OnceLock<Arc<rustls::ServerConfig>>,
@@ -80,8 +86,15 @@ impl Decrypt {
             leaf,
             intercept,
             limits,
+            warm: None,
             tls: OnceLock::new(),
         }
+    }
+
+    /// The same conversation that calls `warm` each time a tunnel opens.
+    pub fn with_warm(mut self, warm: Warm) -> Decrypt {
+        self.warm = Some(warm);
+        self
     }
 
     /// The shared TLS server config, or the error that kept it from being built.
@@ -149,6 +162,9 @@ async fn connect(
         // it.
         let guard = ctx.tunnels.track();
         let phase_rx = ctx.tunnels.phase_signal();
+        if let Some(warm) = &decrypt.warm {
+            warm();
+        }
         tokio::spawn(async move {
             let _guard = guard;
             let Ok(upgraded) = upgraded.await else {

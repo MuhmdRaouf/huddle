@@ -855,6 +855,8 @@ struct DialError {
 struct HostPool {
     idle: Vec<IdleConn>,
     permits: Arc<Semaphore>,
+    /// Set while a pre-dial for this host is running.
+    warming: bool,
 }
 
 impl HostPool {
@@ -862,6 +864,21 @@ impl HostPool {
         HostPool {
             idle: Vec::new(),
             permits: Arc::new(Semaphore::new(MAX_CONNS_PER_HOST)),
+            warming: false,
+        }
+    }
+}
+
+/// Clears a host's `warming` flag when a pre-dial ends, on every path.
+struct WarmingGuard<'a> {
+    pool: &'a Mutex<HashMap<String, HostPool>>,
+    key: &'a str,
+}
+
+impl Drop for WarmingGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = lock_pools(self.pool).get_mut(self.key) {
+            host.warming = false;
         }
     }
 }
@@ -1491,6 +1508,45 @@ impl UpstreamClient {
             conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
         });
         host.idle.len()
+    }
+
+    /// Dials one connection to `url`'s host and pools it, unless the host already has an idle
+    /// socket or another pre-dial is running. A dial error is dropped: the first real request
+    /// dials again and reports the failure with its trace.
+    pub async fn warm(&self, url: &Uri) {
+        let proxy = proxy_for(url, &self.env);
+        let Some(key) = pool_key(url, proxy.as_ref()) else {
+            return;
+        };
+        if self.idle_sockets(url) > 0 {
+            return;
+        }
+        {
+            let mut pools = lock_pools(&self.pool);
+            let host = pools.entry(key.clone()).or_insert_with(HostPool::new);
+            if host.warming {
+                return;
+            }
+            host.warming = true;
+        }
+        let _warming = WarmingGuard {
+            pool: &self.pool,
+            key: &key,
+        };
+        let Ok(live) = self.fresh(&key, url, proxy.as_ref()).await else {
+            return;
+        };
+        let mut pools = lock_pools(&self.pool);
+        push_idle(
+            &mut pools,
+            key.clone(),
+            IdleConn {
+                live,
+                returned_at: Instant::now(),
+            },
+            self.idle_ttl,
+            self.idle_cap(&key),
+        );
     }
 
     /// Dials a new connection, holding a pool permit for the socket's whole life.
