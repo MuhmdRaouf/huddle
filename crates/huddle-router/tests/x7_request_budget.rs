@@ -4,7 +4,9 @@
 //! the fake upstream and the blocking test client run on plain threads that are never
 //! flagged, so their costs stay out of the count. The per-request and per-frame numbers
 //! come from two runs of the same requests that differ only in how many answer frames the
-//! fake sends, so every fixed cost cancels in the difference.
+//! fake sends, so every fixed cost cancels in the difference. The lane run sends the same
+//! requests with the model `glm-5.3`, so they travel through the zai lane to a second
+//! fake upstream counted the same way.
 //!
 //! The alive-task count sees the tasks alive at the sample: for a held streamed answer
 //! those are the long-lived tasks the request keeps (the connection task and the answer
@@ -94,14 +96,22 @@ const HELD: usize = 10;
 const SETTLE: Duration = Duration::from_millis(100);
 
 // Caps the allocations of one whole request over the counted runtime (warm-up excluded):
-// measured 126. The guard's requests are Claude models on a router with no lane, so the
-// route decision costs nothing here; `x51_route_table` guards the decision itself.
+// measured 127 (three runs: 126, 127, 126); 10% over would be 140, and the guard holds
+// at 130 so the budget never loosens. The guard's requests are Claude models on a router
+// with no lane, so the route decision costs nothing here; `x51_route_table` guards the
+// decision itself.
 const BUDGET_ALLOCATIONS_PER_REQUEST: usize = 130;
-// Caps the allocations of one extra answer frame: measured 0. Frames are parsed in place
-// off reused buffers today, so any allocation per frame trips this guard.
+// Caps the allocations of one whole lane request over the counted runtime (warm-up
+// excluded): the request model `glm-5.3` travels through the zai lane to its own fake:
+// measured 129 (three runs: 127, 128, 129), plus 10%, rounded up.
+const BUDGET_ALLOCATIONS_PER_LANE_REQUEST: usize = 142;
+// Caps the allocations of one extra answer frame: measured 0 (three runs: 0, 0, 0), plus
+// 10%, rounded up. Frames are parsed in place off reused buffers today, so any
+// allocation per frame trips this guard.
 const BUDGET_ALLOCATIONS_PER_FRAME: usize = 0;
-// Caps the long-lived tasks one held streamed request keeps alive: measured 3, plus 10%,
-// rounded up. Short tasks that end before the sample are not counted.
+// Caps the long-lived tasks one held streamed request keeps alive: measured 3 (three
+// runs: 3, 3, 3), plus 10%, rounded up. Short tasks that end before the sample are not
+// counted.
 const BUDGET_TASKS_PER_REQUEST: usize = 4;
 
 #[derive(Default)]
@@ -127,9 +137,20 @@ struct Rig {
 }
 
 async fn rig(anthropic: FakeUpstream) -> Rig {
+    rig_with_lane(anthropic, None).await
+}
+
+// `lane` is the url of the zai lane's own fake upstream; `Some` turns the lane on and
+// sets its key, so a lane request forwards instead of answering on the Anthropic path.
+async fn rig_with_lane(anthropic: FakeUpstream, lane: Option<String>) -> Rig {
     let home = TempHome::new();
     let root = home.root().to_str().expect("utf8").to_string();
-    let env = Env::with(&[("HOME", root.as_str())]);
+    let mut vars = vec![("HOME", root.as_str())];
+    if let Some(url) = &lane {
+        vars.push(("ZAI_ROUTER_URL", url.as_str()));
+        vars.push(("ZAI_API_KEY", "test-key-test-key"));
+    }
+    let env = Env::with(&vars);
     let paths = Paths::from_env(&env).expect("paths");
     let port = free_port();
     let rows = Arc::new(Collect::default());
@@ -143,7 +164,8 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
         dashboard_hosts: Arc::new(Vec::new),
         mcp: None,
     };
-    let router = Router::new(config, &[]);
+    let lanes: Vec<String> = lane.map(|_| vec!["zai".to_string()]).unwrap_or_default();
+    let router = Router::new(config, &lanes);
     let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
@@ -242,16 +264,21 @@ fn frame(index: usize) -> String {
     )
 }
 
-// Runs the warm-up and the two phases; returns (per request, per frame).
-fn allocation_counts(port: u16, rows: &Collect, connection: ConnectionLine) -> (usize, usize) {
-    let body = r#"{"model":"claude-opus-5-5","messages":[]}"#;
-    post_ok(port, body, connection);
+// Runs the warm-up and the two phases over `model`; returns (per request, per frame).
+fn allocation_counts(
+    port: u16,
+    rows: &Collect,
+    connection: ConnectionLine,
+    model: &str,
+) -> (usize, usize) {
+    let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
+    post_ok(port, &body, connection);
     wait_rows(rows, WARMUPS);
     thread::sleep(SETTLE);
 
     ALLOCS.store(0, Relaxed);
     for _ in 0..REQUESTS {
-        post_ok(port, body, connection);
+        post_ok(port, &body, connection);
     }
     wait_rows(rows, WARMUPS + REQUESTS);
     thread::sleep(SETTLE);
@@ -259,7 +286,7 @@ fn allocation_counts(port: u16, rows: &Collect, connection: ConnectionLine) -> (
 
     ALLOCS.store(0, Relaxed);
     for _ in 0..REQUESTS {
-        post_ok(port, body, connection);
+        post_ok(port, &body, connection);
     }
     wait_rows(rows, WARMUPS + 2 * REQUESTS);
     thread::sleep(SETTLE);
@@ -271,23 +298,41 @@ fn allocation_counts(port: u16, rows: &Collect, connection: ConnectionLine) -> (
     (per_request, per_frame)
 }
 
-fn run_allocation_rig(connection: ConnectionLine) -> (usize, usize) {
+// The plan the counting fakes serve: `FRAMES` frames for the warm-up and the first phase,
+// `DOUBLE_FRAMES` after.
+fn frame_plan(
+    singles: Vec<String>,
+    doubles: Vec<String>,
+) -> impl Fn(usize, usize) -> Step + Send + Sync + 'static {
+    move |_, n: usize| {
+        let chunks = if n <= WARMUPS + REQUESTS {
+            singles.clone()
+        } else {
+            doubles.clone()
+        };
+        Step::sse(chunks, Duration::ZERO)
+    }
+}
+
+// Runs the warm-up and the two phases over `model`; a lane request travels through the
+// zai lane to a second fake upstream. Returns (per request, per frame).
+fn run_allocation_rig(connection: ConnectionLine, model: &str, lane: bool) -> (usize, usize) {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
     let rt = runtime();
     let rig = rt.block_on(async {
-        let upstream = FakeUpstream::start(move |_, n: usize| {
-            let chunks = if n <= WARMUPS + REQUESTS {
-                singles.clone()
-            } else {
-                doubles.clone()
-            };
-            Step::sse(chunks, Duration::ZERO)
-        })
-        .await;
-        rig(upstream).await
+        let anthropic = FakeUpstream::start(frame_plan(singles.clone(), doubles.clone())).await;
+        let lane = if lane {
+            let zai = FakeUpstream::start(frame_plan(singles, doubles)).await;
+            let url = zai.url();
+            std::mem::forget(zai);
+            Some(url)
+        } else {
+            None
+        };
+        rig_with_lane(anthropic, lane).await
     });
-    let counts = allocation_counts(rig.port, &rig.rows, connection);
+    let counts = allocation_counts(rig.port, &rig.rows, connection, model);
     let _ = rig.stop.send(true);
     rt.shutdown_timeout(Duration::from_secs(2));
     counts
@@ -296,7 +341,7 @@ fn run_allocation_rig(connection: ConnectionLine) -> (usize, usize) {
 #[test]
 fn x7_allocations_per_request_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE);
+    let (per_request, per_frame) = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
     println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
     println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
     assert!(
@@ -305,8 +350,42 @@ fn x7_allocations_per_request_stay_in_budget() {
     );
 }
 
+#[test]
+fn x7_allocations_per_lane_request_stay_in_budget() {
+    let _serial = serial();
+    let (per_request, per_frame) = run_allocation_rig(CLOSE, "glm-5.3", true);
+    println!(
+        "allocations per lane request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST})"
+    );
+    println!(
+        "allocations per lane answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+    );
+    assert!(
+        per_request <= BUDGET_ALLOCATIONS_PER_LANE_REQUEST,
+        "allocations per lane request: {per_request} over budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST}"
+    );
+}
+
+#[test]
+// The budget is 0: frames allocate nothing today, so any per-frame allocation is over.
+#[allow(clippy::absurd_extreme_comparisons)]
+fn x7_allocations_per_lane_answer_frame_stay_in_budget() {
+    let _serial = serial();
+    let (per_request, per_frame) = run_allocation_rig(CLOSE, "glm-5.3", true);
+    println!(
+        "allocations per lane request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST})"
+    );
+    println!(
+        "allocations per lane answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+    );
+    assert!(
+        per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
+        "allocations per lane answer frame: {per_frame} over budget {BUDGET_ALLOCATIONS_PER_FRAME}"
+    );
+}
+
 fn per_request_allocations(connection: ConnectionLine) -> usize {
-    let (per_request, _) = run_allocation_rig(connection);
+    let (per_request, _) = run_allocation_rig(connection, "claude-opus-5-5", false);
     println!("allocations per request with {connection:?}: {per_request}");
     per_request
 }
@@ -341,7 +420,7 @@ fn x122_a_connection_token_list_allocates_as_much_as_none() {
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE);
+    let (per_request, per_frame) = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
     println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
     println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
     assert!(
