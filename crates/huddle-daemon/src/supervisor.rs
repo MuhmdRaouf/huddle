@@ -11,8 +11,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::env::Env;
-use huddle_router::clock::{iso_utc_ms, now_ms};
 use tokio::sync::{mpsc, watch};
 
 use crate::handover::serve_handover;

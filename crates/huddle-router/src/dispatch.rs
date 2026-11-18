@@ -27,6 +27,7 @@ use crate::trace::Trace;
 use crate::upstream::{FailureCode, IDLE_TIMEOUT, RootsSource, UpstreamClient, log_failures};
 use huddle_catalog::providers::{provider_by_id, provider_ids};
 use huddle_catalog::routing::{ResolvedIds, Route, decide_resolved};
+use huddle_config::clock::now_ms;
 use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::leaf::LeafCache;
 use hyper::Method;
@@ -35,7 +36,7 @@ use hyper::header::HeaderMap;
 use hyper::http::request::Parts;
 use rustls::RootCertStore;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 /// The path of a model request the dashboard lists.
 const MESSAGES_PATH: &str = "/v1/messages";
@@ -996,14 +997,6 @@ pub(crate) fn model_or_dash(model: &str) -> String {
 fn is_unsafe_in_log(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-/// The router's clock in milliseconds since the epoch.
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// A lock's guard, past a poisoned lock: the data is a few integers, sane to keep using.

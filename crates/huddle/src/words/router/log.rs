@@ -3,10 +3,10 @@
 
 use std::io::Write;
 
+use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_mcp::router_log::{Kind, Query, lines_of, window_ms};
-use huddle_router::clock::{iso_utc_ms, now_ms};
 
 const USAGE: &str = "usage: huddle router log [--since <n>m|<n>h] [--requests | --all]";
 
@@ -29,7 +29,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     0
 }
 
-fn parse(args: &[String], now: i64) -> Option<Query> {
+fn parse(args: &[String], now: u64) -> Option<Query> {
     let mut kind = Kind::Events;
     let mut since = None;
     let mut rest = args.iter();
@@ -37,7 +37,11 @@ fn parse(args: &[String], now: i64) -> Option<Query> {
         match argument.as_str() {
             "--requests" => kind = Kind::Requests,
             "--all" => kind = Kind::All,
-            "--since" => since = Some(iso_utc_ms(now - window_ms(rest.next()?)?)),
+            "--since" => {
+                since = Some(iso_utc_ms(
+                    now.saturating_sub(u64::try_from(window_ms(rest.next()?)?).ok()?),
+                ))
+            }
             _ => return None,
         }
     }

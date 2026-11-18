@@ -1,4 +1,5 @@
 pub mod atomic;
+pub mod clock;
 pub mod dashboard_hosts;
 pub mod env;
 pub mod files;

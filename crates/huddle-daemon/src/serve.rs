@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use huddle_catalog::providers::provider_ids;
 use huddle_config::atomic::write_atomic;
+use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::mcp_token::{McpToken, token_path};
@@ -21,7 +22,6 @@ use huddle_config::providers_file::read_enabled;
 use huddle_history::History;
 use huddle_mcp::Machine;
 use huddle_procs::live::start_token;
-use huddle_router::clock::{iso_utc_ms, now_ms};
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig};
 use huddle_router::reload::{DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction};
@@ -903,7 +903,7 @@ pub(crate) fn write_record(
 fn fill_history(gate: &history_upkeep::FillGate, paths: &Paths, window_ms: u64, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let claude_dir = paths.claude_dir.clone();
-    let now = u64::try_from(now_ms()).unwrap_or(0);
+    let now = now_ms();
     let log = Arc::clone(log);
     gate.start(move |state| {
         if let Err(error) = history_upkeep::fill_with(state, &db, &claude_dir, now, window_ms) {
@@ -992,7 +992,7 @@ async fn reload_tick(
 async fn prune_history(paths: &Paths, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);
-    let now = u64::try_from(now_ms()).unwrap_or(0);
+    let now = now_ms();
     let pruned =
         tokio::task::spawn_blocking(move || history_upkeep::prune(&db, &config, now)).await;
     match pruned {

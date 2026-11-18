@@ -19,7 +19,6 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::anthropic::StreamingBody;
 use crate::connect::Phase;
-use crate::dispatch::now_ms;
 use crate::history_cache::{CacheKey, HistoryCache, newest_signature};
 use crate::history_view::{self, Query, Refusal};
 use crate::join;
@@ -31,6 +30,7 @@ use crate::live::{
 use crate::quota::QuotaFetcher;
 use crate::server::{RespBody, full_body, json_answer};
 use huddle_catalog::providers::providers;
+use huddle_config::clock::now_ms;
 use huddle_history::{GroupBy, History};
 use huddle_sessions::Worktree;
 
@@ -985,10 +985,10 @@ mod l24_tests {
     use hyper::body::Bytes;
 
     use super::{Dashboard, DashboardInputs, Machine};
-    use crate::dispatch::now_ms;
     use crate::join;
     use crate::live::{Finish, InFlightRow, LiveState, RequestStart};
     use crate::server::RespBody;
+    use huddle_config::clock::now_ms;
 
     fn session(id: &str, request: &str) -> Session {
         Session {
@@ -1165,9 +1165,9 @@ mod l28_tests {
 
     use super::{Dashboard, DashboardInputs, Event, Machine};
     use crate::connect::Phase;
-    use crate::dispatch::now_ms;
     use crate::live::{Finish, LiveState, RequestStart};
     use crate::server::RespBody;
+    use huddle_config::clock::now_ms;
 
     fn session(request: &str) -> Session {
         Session {
@@ -1597,9 +1597,9 @@ mod l30_tests {
     use huddle_sessions::{Session, SessionState};
 
     use super::{Dashboard, DashboardInputs, Machine};
-    use crate::dispatch::now_ms;
     use crate::live::{Finish, LiveState, RequestStart};
     use crate::server::RespBody;
+    use huddle_config::clock::now_ms;
 
     fn session(id: &str) -> Session {
         Session {

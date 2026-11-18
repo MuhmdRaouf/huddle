@@ -3,25 +3,25 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `2026-11-09T10:15:30.123Z` from epoch milliseconds, UTC.
-pub fn iso_utc_ms(epoch_ms: i64) -> String {
-    let secs = epoch_ms.div_euclid(1_000);
-    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
-    let clock = secs.rem_euclid(86_400);
+pub fn iso_utc_ms(epoch_ms: u64) -> String {
+    let secs = epoch_ms / 1_000;
+    let (year, month, day) = civil_from_days(i64::try_from(secs / 86_400).unwrap_or(i64::MAX));
+    let clock = secs % 86_400;
     let (hour, min, sec) = (clock / 3_600, (clock % 3_600) / 60, clock % 60);
-    let ms = epoch_ms.rem_euclid(1_000);
+    let ms = epoch_ms % 1_000;
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{ms:03}Z")
 }
 
 /// Epoch milliseconds now.
-pub fn now_ms() -> i64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_millis() as i64)
+        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
 
 /// `(year, month, day)` for a day count from 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

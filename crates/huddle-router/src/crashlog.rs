@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::clock;
+use huddle_config::clock;
 
 /// The largest `router.log` in bytes before the next line rotates it to `router.log.1`.
 pub const ROUTER_LOG_LIMIT: u64 = 4 * 1024 * 1024;

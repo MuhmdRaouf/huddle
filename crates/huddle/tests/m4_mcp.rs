@@ -277,9 +277,8 @@ fn m4_log_matches_the_cli_word() {
     let home = TempHome::new();
     let paths = paths_of(&home);
     std::fs::create_dir_all(&paths.state_dir).unwrap();
-    let stamp = |minutes_ago: u64| {
-        huddle_router::clock::iso_utc_ms((now_ms() - minutes_ago * 60_000) as i64)
-    };
+    let stamp =
+        |minutes_ago: u64| huddle_config::clock::iso_utc_ms(now_ms() - minutes_ago * 60_000);
     let events: String = (0..60)
         .map(|n| format!("{} huddle-router: probe number {n}\n", stamp(120 - n)))
         .collect();

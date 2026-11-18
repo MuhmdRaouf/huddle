@@ -6,18 +6,18 @@ use std::io::Write;
 
 use huddle_catalog::prices::{PRICES_RETRIEVED, TokenCounts, cost_usd, price_of};
 use huddle_catalog::providers::Provider;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_history::{GroupBy, History, ModelUsage, Range};
-use huddle_router::clock::now_ms;
 
 /// One calendar day, in milliseconds.
-const DAY_MS: i64 = 86_400_000;
+const DAY_MS: u64 = 86_400_000;
 
 /// One report window: its label, its inclusive start at UTC midnight, and its rows per model.
 struct Window {
     label: &'static str,
-    start: i64,
+    start: u64,
     rows: BTreeMap<String, Row>,
 }
 
@@ -42,11 +42,11 @@ impl Window {
 /// Prints the usage report. Exit 0 always; a missing database reads as empty.
 pub fn run(provider: &'static Provider, env: &Env) -> i32 {
     let now = now_ms();
-    let day = now.div_euclid(DAY_MS);
+    let day = now / DAY_MS;
     let mut windows =
-        [("Today", 1i64), ("Last 7 days", 7), ("Last 30 days", 30)].map(|(label, days)| Window {
+        [("Today", 1u64), ("Last 7 days", 7), ("Last 30 days", 30)].map(|(label, days)| Window {
             label,
-            start: (day - days + 1) * DAY_MS,
+            start: (day + 1).saturating_sub(days) * DAY_MS,
             rows: BTreeMap::new(),
         });
     let paths = match Paths::from_env(env) {
@@ -77,10 +77,10 @@ pub fn run(provider: &'static Provider, env: &Env) -> i32 {
 }
 
 /// Reads one window's per-model counts for the lane `lane` from the history.
-fn fill(window: &mut Window, history: &History, lane: &str, end: i64) {
+fn fill(window: &mut Window, history: &History, lane: &str, end: u64) {
     let range = Range {
-        from_ms: u64::try_from(window.start).unwrap_or(0),
-        to_ms: u64::try_from(end).unwrap_or(0),
+        from_ms: window.start,
+        to_ms: end,
     };
     let Ok(totals) = history.totals(range, GroupBy::Lane) else {
         return;

@@ -2,7 +2,6 @@ pub mod adapt;
 pub mod answer_facts;
 pub mod anthropic;
 pub mod body;
-pub mod clock;
 pub mod connect;
 pub mod crashlog;
 pub mod dashboard;

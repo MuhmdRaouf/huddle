@@ -22,8 +22,8 @@ fn state_dir(home: &TempHome) -> std::path::PathBuf {
     dir
 }
 
-fn ago(minutes: i64) -> String {
-    huddle_router::clock::iso_utc_ms(huddle_router::clock::now_ms() - minutes * 60_000)
+fn ago(minutes: u64) -> String {
+    huddle_config::clock::iso_utc_ms(huddle_config::clock::now_ms() - minutes * 60_000)
 }
 
 fn stdout(output: &Output) -> String {

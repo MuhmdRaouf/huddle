@@ -1,5 +1,5 @@
+use huddle_config::clock::now_ms;
 use huddle_history::{History, Row};
-use huddle_router::clock::now_ms;
 use huddle_testkit::temp_home::TempHome;
 use std::process::{Command, Stdio};
 
@@ -18,7 +18,7 @@ fn usage(home: &TempHome, provider: &str) -> String {
 }
 
 fn now() -> u64 {
-    u64::try_from(now_ms()).expect("clock")
+    now_ms()
 }
 
 /// A finished request on `lane`; `tokens_in` is the prompt total, cache tokens included.
