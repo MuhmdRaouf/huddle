@@ -512,3 +512,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_failed_dial_line_names_target_and_family
 - **Rule:** a dial resolves within 5 s and races its addresses (IPv6 first, a new attempt every 250 ms or at
   once when one fails, 5 s per attempt); a failed dial's line names `target` and `family`, never a host.
+
+## 2026-11-18, Anthropic answers had no token counts
+
+- **What happened:** 18.5% of Anthropic rows had no tokens, and every non-streamed haiku row did.
+- **Cause:** the client's `accept-encoding` reached Anthropic, the answer came compressed, and only an
+  uncompressed success is read for usage.
+- **Guard:** crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_the_upstream_sees_identity_whatever_the_client_offered,
+  crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_a_non_streamed_answer_yields_token_counts,
+  crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_a_streamed_answer_still_yields_token_counts,
+  crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_an_answer_that_arrives_compressed_anyway_passes_untouched
+- **Rule:** the router always asks Anthropic for `identity`, whatever the client offered.

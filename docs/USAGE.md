@@ -29,7 +29,7 @@ How to set huddle up, what every word does, what each file holds, and where to l
 
    The guide asks for the key with the echo off, checks it with the provider, enables the lane and adds the models to `/model` and the agents to `~/.claude/agents/`. A pipe works too: `huddle provider zai key`. The four other providers work the same way. A key the provider refuses is never stored and never replaces a stored one.
 
-A provider model picked in `/model` sends that request through the router to the provider; every `claude-*` request still reaches Anthropic untouched. The router forwards a provider request unchanged except the destination, the key swap and the hop-by-hop headers; a message-threads beta answers 400, and Qwen's `context_management` field is the one body edit.
+A provider model picked in `/model` sends that request through the router to the provider; every `claude-*` request still reaches Anthropic unchanged except the hop-by-hop headers and `accept-encoding: identity`. The router forwards a provider request unchanged except the destination, the key swap and the hop-by-hop headers; a message-threads beta answers 400, and Qwen's `context_management` field is the one body edit.
 
 ## Words
 

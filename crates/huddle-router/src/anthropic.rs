@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use http_body_util::BodyExt;
 use huddle_catalog::routing::Route;
 use hyper::body::{Body, Bytes, Frame, Incoming};
-use hyper::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, UPGRADE};
+use hyper::header::{
+    ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, UPGRADE,
+};
 use hyper::http::request::Parts;
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
@@ -331,7 +333,8 @@ impl AnthropicPath {
     }
 
     /// The upstream call for a body bound for Anthropic: the destination and the announced
-    /// length, the client's headers with the hop-by-hop ones dropped. Nothing else is added.
+    /// length, the client's headers with the hop-by-hop ones dropped, and `accept-encoding:
+    /// identity` in place of the client's, so the answer arrives readable.
     // The err side is the whole answer; the 128-byte move only happens on a failure path.
     #[allow(clippy::result_large_err)]
     fn request(
@@ -351,10 +354,12 @@ impl AnthropicPath {
             RequestBody::Whole(bytes) => bytes.len() as u64,
             RequestBody::Streamed(stream) => stream.len(),
         };
+        let mut headers = forward_headers(&parts.headers, &self.target, len);
+        headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
         Ok(UpstreamRequest {
             url,
             method: parts.method.clone(),
-            headers: forward_headers(&parts.headers, &self.target, len),
+            headers,
             body,
         })
     }
@@ -408,8 +413,9 @@ fn unsent(events: &RequestEvents, answer: Response<RespBody>) -> Response<RespBo
 }
 
 /// How an Anthropic answer is read on its way out: the live feed sees every frame, and the
-/// usage is read only off an uncompressed success, since the client's own `accept-encoding`
-/// reaches Anthropic and a compressed body is not parsed. Bytes and headers are never touched.
+/// usage is read only off an uncompressed success. The router asks Anthropic for `identity`, so
+/// a compressed body comes only from a server that ignores it; it is not parsed and passes
+/// through untouched. Bytes and headers are never changed.
 fn answer_shape(
     answer: &UpstreamAnswer,
     events: &RequestEvents,

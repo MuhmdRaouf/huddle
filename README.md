@@ -382,7 +382,8 @@ panic, so the router's request paths never panic.
    CA in `NODE_EXTRA_CA_CERTS`. A proxy or CA of your own is never touched.
 3. Each enabled provider has one lane. A request picks its lane by catalog id,
    then by the longest model prefix.
-4. A `claude-*` model, or a model no lane claims, reaches Anthropic unchanged.
+4. A `claude-*` model, or a model no lane claims, reaches Anthropic unchanged except the
+   hop-by-hop headers and `accept-encoding: identity`, so its answer is read for tokens.
 5. A provider request is forwarded unchanged except the destination, the key
    swap and the hop-by-hop headers. Qwen's `context_management` field is the one
    body edit.
