@@ -212,6 +212,8 @@ kbd{font-family:var(--mono);font-size:10.5px;padding:0 5px;border:1px solid var(
 
 /* ---------- tables ---------- */
 .tbl{overflow-x:auto;scrollbar-width:thin}
+.tbl.more{mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)}
+.tbl.more.end{mask-image:none}
 table{width:100%;border-collapse:separate;border-spacing:0;font-size:13.5px}
 th{font-size:12px;font-weight:500;color:var(--muted);text-align:left;padding:9px 12px;background:var(--subtle);border-bottom:1px solid var(--line);white-space:nowrap}
 th.sortable{user-select:none}

@@ -252,7 +252,9 @@ function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=
 /* regions: parts of a page that refresh on every snapshot without touching the rest */
 let REG={};
 function reg(name,fn){REG[name]=fn;return `<div class="reg" id="r-${name}">${fn()}</div>`}
-function refresh(){for(const[k,fn]of Object.entries(REG)){const el=document.getElementById('r-'+k);if(!el)continue;const sc=[...el.querySelectorAll('.tbl')].map(t=>t.scrollLeft);if(patch(el,fn()))el.querySelectorAll('.tbl').forEach((t,i)=>{t.scrollLeft=sc[i]||0})}}
+/* a .tbl that hides columns behind a sideways scroll says so with a fade on the cut edge */
+function markScroll(el){el.classList.toggle('more',el.scrollWidth>el.clientWidth+1);el.classList.toggle('end',el.scrollLeft+el.clientWidth>=el.scrollWidth-1)}
+function refresh(){for(const[k,fn]of Object.entries(REG)){const el=document.getElementById('r-'+k);if(!el)continue;const sc=[...el.querySelectorAll('.tbl')].map(t=>t.scrollLeft);if(patch(el,fn()))el.querySelectorAll('.tbl').forEach((t,i)=>{t.scrollLeft=sc[i]||0});el.querySelectorAll('.tbl').forEach(t=>markScroll(t))}}
 const head=(t,d,act)=>`<div class="ph"><div><h1>${t}</h1>${d?`<p>${d}</p>`:''}</div>${act?`<div class="act">${act}</div>`:''}</div>`;
 const secH=(t,extra,more)=>`<div class="sh"><h2>${t}</h2>${extra||''}${more?`<a class="more" href="#${more[0]}">${more[1]}${ic('chev')}</a>`:''}</div>`;
 const F={sess:'all',agents:'all',req:'all',lane:'all',harn:'all',wt:'all',q:{}};
@@ -592,7 +594,7 @@ document.addEventListener('keydown',e=>{
 window.addEventListener('resize',()=>{if(page==='overview')drawChart()});
 
 /* ---------- live: the snapshot is fetched on the refresh clock ---------- */
-function paint(){refresh();shell();if(page==='overview')drawChart();if(DR)renderDrawer(true)}
+function paint(){refresh();shell();document.querySelectorAll('.tbl').forEach(t=>markScroll(t));if(page==='overview')drawChart();if(DR)renderDrawer(true)}
 let first=true;
 function update(s){build(s);loadOvCost();if(first){first=false;render()}else paint()}
 function onSnapshot(s){if(s&&MACH&&!s.sessions)Object.assign(s,MACH);HAVE_RECENT=Array.isArray(s&&s.recent);const n=num(s&&s.now_ms);if(n!=null)OFFSET=n-Date.now();LOST=false;update(s)}
