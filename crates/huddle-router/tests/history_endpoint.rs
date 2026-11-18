@@ -1153,3 +1153,43 @@ async fn x87_a_row_without_usage_is_flagged() {
         .expect("the claude total");
     assert_eq!(claude["n_unknown"], 0, "a fully priced total says zero");
 }
+
+#[tokio::test]
+async fn x99_search_rows_carry_tokens_note() {
+    let rig = rig_seeded(|db| {
+        let t = now();
+        let mut known = row(t - MIN, "claude-opus-5-5", "anthropic", 200);
+        known.tokens_in = Some(10);
+        known.tokens_out = Some(5);
+        let left = row(t - 2 * MIN, "claude-opus-5-5", "anthropic", 499);
+        let mut young = row(t - 3 * MIN, "claude-opus-5-5", "anthropic", 200);
+        young.upstream_id = Some("req_young_secret_id".into());
+        let old_claude = row(t - 3 * 86_400_000, "claude-opus-5-5", "anthropic", 200);
+        let old_glm = row(t - 3 * 86_400_000 - MIN, "glm-5.3", "zai", 200);
+        History::open(db)
+            .expect("open")
+            .insert(&[known, left, young, old_claude, old_glm])
+            .expect("insert");
+    })
+    .await;
+    let v = json(&rig, "view=search&range=7d").await;
+    let rows = v["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 5);
+    let mut codes = Vec::new();
+    for r in rows {
+        let note = r.get("tokens_note").expect("every row has tokens_note");
+        if note.is_null() {
+            assert!(r["tokens_in"].is_number(), "{r}");
+            continue;
+        }
+        let text = note["text"].as_str().expect("text");
+        assert!(!text.contains("req_"), "{text}");
+        println!(
+            "{}",
+            json!({"lane": r["lane"], "status": r["status"], "tokens_note": note})
+        );
+        codes.push(note["code"].as_str().expect("code").to_string());
+    }
+    codes.sort();
+    assert_eq!(codes, ["client_left", "no_usage", "not_in_log", "waiting"]);
+}

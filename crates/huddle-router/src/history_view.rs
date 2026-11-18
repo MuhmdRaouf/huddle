@@ -9,11 +9,14 @@ use std::collections::BTreeMap;
 use huddle_catalog::prices::{
     CLAUDE_PRICES_RETRIEVED, PRICES_RETRIEVED, TokenCounts, cost_usd, is_api_equivalent, price_of,
 };
+use huddle_config::clock::now_ms;
 use huddle_history::{
     Bounds, Cursor, Facet, FacetCounts, Filter, GroupBy, History, HistoryError, Narrow, Page,
     Range, Row, Sort, SortKey, StatusClass, Total, Values,
 };
 use serde_json::{Value, json};
+
+use crate::tokens_note::tokens_note;
 
 const SECOND: u64 = 1_000;
 const MINUTE: u64 = 60 * SECOND;
@@ -667,7 +670,8 @@ pub fn answer(
             facets,
         } => {
             let found = history.search(Filter::clone(filter), *page)?;
-            let rows: Vec<Value> = found.rows.iter().map(row_json).collect();
+            let now = now_ms();
+            let rows: Vec<Value> = found.rows.iter().map(|r| row_json(r, now)).collect();
             let mut out = envelope("search", *window);
             out.insert("total".into(), json!(found.total));
             out.insert("limit".into(), json!(page.limit));
@@ -746,7 +750,8 @@ fn group_name(by: GroupBy) -> &'static str {
     }
 }
 
-fn row_json(row: &Row) -> Value {
+fn row_json(row: &Row, now_ms: u64) -> Value {
+    let note = tokens_note(row, now_ms).map(|(code, text)| json!({"code": code, "text": text}));
     json!({
         "at_ms": row.at_ms, "session": row.session, "project": row.project,
         "agent": row.agent, "model": row.model, "lane": row.lane, "status": row.status,
@@ -754,6 +759,7 @@ fn row_json(row: &Row) -> Value {
         "tokens_in": row.tokens_in, "cache_read": row.cache_read,
         "cache_write": row.cache_write, "tokens_out": row.tokens_out,
         "usage_known": row.tokens_in.is_some(),
+        "tokens_note": note,
         "stop": row.stop, "upstream_id": row.upstream_id,
         "stream": row.stream, "router_us": row.router_us,
         "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,

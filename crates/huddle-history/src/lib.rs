@@ -12,6 +12,9 @@ mod text;
 mod unknown;
 mod writer;
 
+/// How long a row waits for a session log to credit its tokens.
+pub const CREDIT_WAIT_MS: u64 = 3_600_000;
+
 pub use error::HistoryError;
 pub use history::{History, missing_usage_sql};
 pub use query::{

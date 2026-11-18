@@ -26,7 +26,7 @@ pub const FILL_WINDOW_MS: u64 = 86_400_000;
 
 /// How long a fill keeps asking the logs for one id. A row no log credits (another provider's,
 /// a request the client dropped) is left alone after this.
-pub const GIVE_UP_MS: u64 = 3_600_000;
+pub const GIVE_UP_MS: u64 = huddle_history::CREDIT_WAIT_MS;
 
 /// Which window the next fill uses, and whether it starts from a fresh [`FillState`].
 pub struct FillPlan {
