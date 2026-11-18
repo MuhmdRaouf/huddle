@@ -8,15 +8,16 @@ use huddle_router::server::{BODY_LIMIT, ServerLimits, bind, serve};
 use huddle_router::upstream::{UpstreamClient, UpstreamConfig};
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
+    ports::lease,
     temp_home::TempHome,
 };
 use hyper::Uri;
 use rustls::RootCertStore;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::watch;
 
 type Lines = Arc<Mutex<Vec<String>>>;
@@ -88,7 +89,8 @@ async fn wait_line(lines: &Lines, needle: &str) -> String {
 
 #[tokio::test]
 async fn k16_a_failed_connect_names_the_phase_and_the_peer() {
-    let dead = free_port();
+    let dead_lease = lease();
+    let dead = dead_lease.port();
     let (port, notes) = pass_rig(format!("http://127.0.0.1:{dead}"), Duration::from_secs(5)).await;
     exchange(port, get("/v1/code/sessions/x/worker/events/stream")).await;
     let line = wait_line(&notes, "anthropic-pass error").await;
@@ -129,7 +131,8 @@ async fn router_rig(anthropic: &str, tuning: Tuning) -> RouterRig {
     let root = home.root().to_str().expect("utf8").to_string();
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let lines: Lines = Arc::default();
     let sink = lines.clone();
     let config = RouterConfig {
@@ -143,7 +146,6 @@ async fn router_rig(anthropic: &str, tuning: Tuning) -> RouterRig {
         mcp: None,
     };
     let router = Router::with_tuning(config, &[], tuning);
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {
@@ -174,9 +176,19 @@ async fn k16_the_model_path_logs_code_and_phase_on_a_504() {
     assert!(line.contains("phase=headers peer=127.0.0.1:"), "{line}");
 }
 
-/// Answers every request 200 on `port`, once something listens there.
+/// Answers every request 200 on `port`, a number the caller leases and keeps unbound until now.
+/// The bind runs under that lease; `AddrInUse` names a live binder that took the number and so
+/// bypassed the lease scheme.
 async fn serve_ok(port: u16) {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
+    let socket = TcpSocket::new_v4().expect("socket");
+    socket.set_reuseaddr(true).expect("reuseaddr");
+    if let Err(err) = socket.bind(SocketAddr::from(([127, 0, 0, 1], port))) {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            panic!("bind 127.0.0.1:{port}: {err}; the lease scheme was bypassed");
+        }
+        panic!("bind 127.0.0.1:{port}: {err}");
+    }
+    let listener = socket.listen(1024).expect("listen");
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
             tokio::spawn(async move {
@@ -201,7 +213,8 @@ async fn serve_ok(port: u16) {
 
 #[tokio::test]
 async fn k16_the_failing_line_names_phase_and_peer_and_the_recovered_line_the_duration_and_count() {
-    let dead = free_port();
+    let dead_lease = lease();
+    let dead = dead_lease.port();
     let r = router_rig(&format!("http://127.0.0.1:{dead}"), Tuning::default()).await;
     for _ in 0..3 {
         exchange(r.port, post(r.port)).await;
@@ -227,7 +240,8 @@ async fn k16_the_failing_line_names_phase_and_peer_and_the_recovered_line_the_du
 
 #[tokio::test]
 async fn k16_probes_run_only_while_failing_and_stop_on_recovery() {
-    let dead = free_port();
+    let dead_lease = lease();
+    let dead = dead_lease.port();
     let tuning = Tuning {
         probe: ProbeTiming {
             interval: Duration::from_millis(50),

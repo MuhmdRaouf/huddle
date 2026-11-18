@@ -85,3 +85,31 @@ fn t9_two_takers_never_get_the_same_port() {
         let _ = fs::remove_file(dir.join(FIRST.to_string()));
     }
 }
+
+#[test]
+fn x125_the_lease_guard_holds_its_port_until_it_drops() {
+    let home = TempHome::new();
+    let dir = home.root().join("leases");
+    let guard = ports::lease_in(&dir).unwrap();
+    let port = guard.port();
+    assert!(
+        (20000..=29999).contains(&port),
+        "a lease comes from the lease range"
+    );
+    let held = fs::read_to_string(dir.join(port.to_string())).unwrap();
+    assert_eq!(held.trim(), std::process::id().to_string());
+    assert!(
+        ports::free_in(&dir, port, port).is_err(),
+        "no other taker can take a leased port"
+    );
+    drop(guard);
+    assert!(
+        !dir.join(port.to_string()).exists(),
+        "the guard's drop removes the lease file"
+    );
+    assert_eq!(
+        ports::free_in(&dir, port, port).unwrap(),
+        port,
+        "the port is leasable again at once"
+    );
+}

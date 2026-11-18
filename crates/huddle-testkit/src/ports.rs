@@ -44,6 +44,44 @@ pub fn free_port() -> u16 {
     }
 }
 
+/// A leased port held for as long as the guard lives: the lease file names this process while the
+/// guard is alive, and the guard's drop removes it, so the port is leasable again at once.
+pub struct Lease {
+    port: u16,
+    file: PathBuf,
+}
+
+impl Lease {
+    /// The leased port number.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// A port for a child process or a later bind, held by a lease for as long as the guard lives.
+pub fn lease() -> Lease {
+    let dir = lease_dir(std::env::var_os(LEASE_DIR_VAR), &std::env::temp_dir());
+    match lease_in(&dir) {
+        Ok(lease) => lease,
+        Err(err) => panic!("free port: {err}"),
+    }
+}
+
+/// Leases a port from the caller's lease directory.
+pub fn lease_in(dir: &Path) -> io::Result<Lease> {
+    let port = free_in(dir, FIRST_PORT, LAST_PORT)?;
+    Ok(Lease {
+        port,
+        file: dir.join(port.to_string()),
+    })
+}
+
 /// The lease folder: the variable's value when it is an absolute path, else `LEASE_DIR` under `temp`.
 pub fn lease_dir(var: Option<OsString>, temp: &Path) -> PathBuf {
     match var.map(PathBuf::from) {

@@ -6,13 +6,14 @@ use huddle_router::dashboard::DashboardInputs;
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::dispatch::{Router, RouterConfig, Tuning};
 use huddle_router::server::{ServerLimits, bind, serve};
-use huddle_testkit::{ports::free_port, temp_home::TempHome};
+use huddle_testkit::{ports::lease, temp_home::TempHome};
 use hyper::Uri;
 use serde_json::Value;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::watch;
 
 struct Rig {
@@ -28,7 +29,8 @@ async fn rig(anthropic: &str) -> Rig {
     let root = home.root().to_str().expect("utf8").to_string();
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let sunk: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = sunk.clone();
     let router = Router::with_tuning(
@@ -45,7 +47,6 @@ async fn rig(anthropic: &str) -> Rig {
         &[],
         Tuning::default(),
     );
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(Some(admin_support::admin_for(
         &router,
@@ -97,8 +98,19 @@ async fn state(port: u16) -> Value {
     serde_json::from_str(body).expect("json")
 }
 
+/// Answers every request 200 on `port`, a number the caller leases and keeps unbound until now.
+/// The bind runs under that lease; `AddrInUse` names a live binder that took the number and so
+/// bypassed the lease scheme.
 async fn serve_ok(port: u16) {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
+    let socket = TcpSocket::new_v4().expect("socket");
+    socket.set_reuseaddr(true).expect("reuseaddr");
+    if let Err(err) = socket.bind(SocketAddr::from(([127, 0, 0, 1], port))) {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            panic!("bind 127.0.0.1:{port}: {err}; the lease scheme was bypassed");
+        }
+        panic!("bind 127.0.0.1:{port}: {err}");
+    }
+    let listener = socket.listen(1024).expect("listen");
     tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
             tokio::spawn(async move {
@@ -122,7 +134,8 @@ async fn serve_ok(port: u16) {
 
 #[tokio::test]
 async fn k18_the_state_carries_router_events_and_path() {
-    let dead = free_port();
+    let dead_lease = lease();
+    let dead = dead_lease.port();
     let r = rig(&format!("http://127.0.0.1:{dead}")).await;
     let quiet = state(r.port).await;
     assert_eq!(quiet["router"]["path"]["state"], "ok");

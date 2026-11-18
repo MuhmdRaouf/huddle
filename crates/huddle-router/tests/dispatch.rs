@@ -460,8 +460,8 @@ async fn l15_routing_results_are_unchanged() {
 /// one it bound.
 #[tokio::test]
 async fn l49_the_rig_survives_a_taken_port() {
-    let taken = free_port();
-    let holder = std::net::TcpListener::bind(("127.0.0.1", taken)).expect("hold the port");
+    let holder = huddle_testkit::ports::listen();
+    let taken = holder.local_addr().expect("addr").port();
     let queue = Arc::new(Mutex::new(vec![taken]));
     let next = {
         let queue = Arc::clone(&queue);
