@@ -83,6 +83,9 @@ const BUSY_EVERY: Duration = Duration::from_secs(5);
 /// agent and tokens land without a page open: the sessions cache's own freshness.
 const CREDIT_AFTER: Duration = Duration::from_secs(5);
 
+/// The longest a finished request waits for its credit pass while requests keep finishing.
+const CREDIT_MAX_WAIT: Duration = Duration::from_secs(15);
+
 /// How long a credit pass waits for the cache's background read before it asks again.
 const CREDIT_FOLLOW_UP: Duration = Duration::from_secs(1);
 
@@ -188,6 +191,8 @@ pub struct Dashboard {
     hub: Mutex<Option<Arc<Hub>>>,
     /// How long after a finished request the router reads the sessions for its credit.
     credit_after: Duration,
+    /// The longest a finished request waits for the pass while others keep finishing.
+    credit_max_wait: Duration,
     /// How long a credit pass waits before asking again when its ask credited nothing.
     credit_follow_up: Duration,
     /// How many snapshots were built.
@@ -266,6 +271,7 @@ impl Dashboard {
             machine_frame: Mutex::new(None),
             hub: Mutex::new(None),
             credit_after: CREDIT_AFTER,
+            credit_max_wait: CREDIT_MAX_WAIT,
             credit_follow_up: CREDIT_FOLLOW_UP,
             #[cfg(test)]
             builds: std::sync::atomic::AtomicUsize::new(0),
@@ -278,6 +284,12 @@ impl Dashboard {
         self
     }
 
+    /// Sets the longest wait before the credit pass; the default is `CREDIT_MAX_WAIT`.
+    pub fn with_credit_max_wait(mut self, wait: Duration) -> Dashboard {
+        self.credit_max_wait = wait;
+        self
+    }
+
     /// Sets the wait before the credit pass; the default is `CREDIT_AFTER`.
     pub fn with_credit_after(mut self, wait: Duration) -> Dashboard {
         self.credit_after = wait;
@@ -286,9 +298,10 @@ impl Dashboard {
 
     /// Takes one sessions reading after the router has been quiet, so a finished request's
     /// agent and tokens land without a page open. Each finish restarts a wait of `credit_after`;
-    /// when it ends, the pass reads once, and only when a finished request still lacks its
-    /// agent or tokens and no feed is open (an open feed credits already). While requests keep
-    /// finishing, or with nothing pending, nothing is read. The sessions cache answers a stale
+    /// when it ends, or `credit_max_wait` after the first unserved finish, whichever comes
+    /// first, the pass reads once, and only when a finished request still lacks its agent or
+    /// tokens and no feed is open (an open feed credits already). With nothing pending,
+    /// nothing is read. The sessions cache answers a stale
     /// ask with its old reading and reads in the background, so a pass that credited nothing
     /// asks again after `credit_follow_up`, at most twice more. Ends with the drain.
     pub fn credit_after_finishes(self: &Arc<Self>) {
@@ -307,7 +320,9 @@ impl Dashboard {
                 }
                 () = drained(self.drain.clone()) => return,
             }
-            // Each finish restarts the wait: the pass runs once the router has been quiet.
+            // Each finish restarts the quiet wait; the first finish also starts a longest wait.
+            let longest = sleep(self.credit_max_wait);
+            tokio::pin!(longest);
             loop {
                 tokio::select! {
                     changed = finishes.changed() => {
@@ -316,6 +331,7 @@ impl Dashboard {
                         }
                     }
                     () = sleep(self.credit_after) => break,
+                    () = &mut longest => break,
                     () = drained(self.drain.clone()) => return,
                 }
             }
@@ -1367,6 +1383,105 @@ mod l28_tests {
         }
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert_eq!(asks.load(Ordering::Relaxed), 1);
+    }
+
+    /// A dashboard on the cache-like sessions input with a 200 ms quiet wait and a 500 ms
+    /// longest wait; the asks it takes are counted.
+    fn steady() -> (Arc<Dashboard>, Arc<LiveState>, Arc<AtomicUsize>) {
+        let live = Arc::new(LiveState::new(now_ms()));
+        let asks = Arc::new(AtomicUsize::new(0));
+        let inputs = DashboardInputs {
+            sessions: cache_like(Arc::clone(&asks)),
+            ..DashboardInputs::default()
+        };
+        let dashboard = Arc::new(
+            Dashboard::new(Arc::clone(&live), inputs, Arc::new(Vec::new))
+                .with_credit_after(Duration::from_millis(200))
+                .with_credit_max_wait(Duration::from_millis(500))
+                .with_credit_follow_up(Duration::from_millis(20)),
+        );
+        dashboard.credit_after_finishes();
+        (dashboard, live, asks)
+    }
+
+    /// Finishes a request every 50 ms for `total`.
+    async fn finish_steadily(live: Arc<LiveState>, total: Duration) {
+        let end = tokio::time::Instant::now() + total;
+        while tokio::time::Instant::now() < end {
+            finish_request(&live);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn x48_a_finish_is_credited_while_requests_keep_arriving() {
+        let (_dashboard, live, asks) = steady();
+        let load = tokio::spawn(finish_steadily(
+            Arc::clone(&live),
+            Duration::from_millis(1500),
+        ));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(asks.load(Ordering::Relaxed) >= 1, "no pass before 800 ms");
+        let snapshot = live.snapshot(now_ms(), &crate::live::SnapshotInputs::default());
+        let oldest = snapshot.recent.last().expect("the first finished request");
+        assert_eq!(oldest.agent.as_deref(), Some("s1:agent-x"));
+        load.abort();
+    }
+
+    #[tokio::test]
+    async fn x48_a_quiet_router_still_waits_credit_after() {
+        let (_dashboard, live, asks) = steady();
+        finish_request(&live);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(asks.load(Ordering::Relaxed), 0, "too early for a pass");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            asks.load(Ordering::Relaxed) >= 1,
+            "the pass ran at credit_after"
+        );
+    }
+
+    #[tokio::test]
+    async fn x48_a_steady_load_asks_at_most_once_per_max_wait() {
+        let live = Arc::new(LiveState::new(now_ms()));
+        let times = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
+        let tagged = Arc::new(Machine {
+            sessions: vec![session("req_A")],
+            worktrees: Vec::new(),
+        });
+        let inputs = DashboardInputs {
+            sessions: Arc::new({
+                let times = Arc::clone(&times);
+                move || {
+                    if let Ok(mut times) = times.lock() {
+                        times.push(std::time::Instant::now());
+                    }
+                    Arc::clone(&tagged)
+                }
+            }),
+            ..DashboardInputs::default()
+        };
+        let dashboard = Arc::new(
+            Dashboard::new(Arc::clone(&live), inputs, Arc::new(Vec::new))
+                .with_credit_after(Duration::from_millis(200))
+                .with_credit_max_wait(Duration::from_millis(500))
+                .with_credit_follow_up(Duration::from_millis(20)),
+        );
+        dashboard.credit_after_finishes();
+        let load = tokio::spawn(finish_steadily(
+            Arc::clone(&live),
+            Duration::from_millis(2000),
+        ));
+        tokio::time::sleep(Duration::from_millis(2000)).await;
+        load.abort();
+        // A pass is a run of asks less than 100 ms apart.
+        let times = times.lock().expect("the ask times").clone();
+        let passes = times
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i == 0 || t.duration_since(times[i - 1]) > Duration::from_millis(100))
+            .count();
+        assert!((1..=5).contains(&passes), "{passes} passes in 2 s");
     }
 
     #[tokio::test]
