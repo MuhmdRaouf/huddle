@@ -125,6 +125,26 @@ impl Lane {
         model: &str,
     ) -> Response<RespBody> {
         let events = RequestEvents::from_parts(&parts);
+        // The tap's usage lands in `usage_out`; the per-request hook writes it into the
+        // request's event when the answer ends. The watch ends the request as a client that
+        // left when this future is dropped before any answer: during the key wait, the first
+        // byte wait or error judging. A path that ends the request itself finds it already gone.
+        let usage_out: Arc<Mutex<Option<Usage>>> = Arc::new(Mutex::new(None));
+        let hook: Option<OutcomeHook> = events.active().then({
+            let events = events.clone();
+            let usage_out = Arc::clone(&usage_out);
+            move || {
+                Arc::new(move |outcome: AnswerOutcome| {
+                    if let AnswerOutcome::Finished { .. } = outcome {
+                        let usage = lock(&usage_out).clone();
+                        events.set_usage(usage);
+                    }
+                    let (status, error) = event_of(outcome);
+                    events.emit(status, error);
+                }) as OutcomeHook
+            }
+        });
+        let done = OutcomeWatch::new(hook);
         let method = parts.method.as_str();
         let path = parts.uri.path();
         // A message-threads beta has no provider answer; it is refused before anything goes out.
@@ -232,23 +252,6 @@ impl Lane {
             headers,
             body,
         };
-        // The tap's usage lands in `usage_out`; the per-request hook writes it into the
-        // request's event when the answer ends.
-        let usage_out: Arc<Mutex<Option<Usage>>> = Arc::new(Mutex::new(None));
-        let hook: Option<OutcomeHook> = events.active().then({
-            let events = events.clone();
-            let usage_out = Arc::clone(&usage_out);
-            move || {
-                Arc::new(move |outcome: AnswerOutcome| {
-                    if let AnswerOutcome::Finished { .. } = outcome {
-                        let usage = lock(&usage_out).clone();
-                        events.set_usage(usage);
-                    }
-                    let (status, error) = event_of(outcome);
-                    events.emit(status, error);
-                }) as OutcomeHook
-            }
-        });
         events.mark_sent();
         match self.client.send(request).await {
             Err(failure)
@@ -299,7 +302,7 @@ impl Lane {
                             stream_answer(
                                 *answer,
                                 self.client.idle(),
-                                OutcomeWatch::new(hook.clone()),
+                                done,
                                 StreamShape {
                                     prefix,
                                     tap: events.live_tap(None),
@@ -322,7 +325,7 @@ impl Lane {
                     stream_answer(
                         answer,
                         self.client.idle(),
-                        OutcomeWatch::new(hook.clone()),
+                        done,
                         StreamShape {
                             prefix: Bytes::new(),
                             tap: events.live_tap(tap),

@@ -523,3 +523,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_a_streamed_answer_still_yields_token_counts,
   crates/huddle-router/tests/x105_identity_to_anthropic.rs:x105_an_answer_that_arrives_compressed_anyway_passes_untouched
 - **Rule:** the router always asks Anthropic for `identity`, whatever the client offered.
+
+## 2026-11-18, a lane request cancelled before its answer head stayed in flight
+
+- **What happened:** a client that left while the router waited for the provider's key, for its first
+  byte or for the body of an error answer left a request in the dashboard's in-flight list for ever and
+  wrote no history row.
+- **Cause:** the lane created the watch that reports a cancelled request only once the provider's answer
+  head had arrived. hyper drops the handler future when the client leaves, so a drop before that point
+  fired nothing, and only the request's end removes it from the live state.
+- **Guard:** crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_first_byte_wait_leaves_no_entry,
+  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_key_wait_leaves_no_entry,
+  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_error_judging_leaves_no_entry,
+  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_refused_lane_request_keeps_its_own_status
+- **Rule:** a request's outcome watch exists from the first line of the handler, so a dropped future ends
+  the request as a 499. A path that ends the request itself runs first; the watch then finds it gone.
