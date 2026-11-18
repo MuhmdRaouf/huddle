@@ -85,6 +85,7 @@ async fn rig() -> Rig {
             log: Arc::new(|_| {}),
             history: None,
             dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            mcp: None,
         },
         &["zai".to_owned()],
     );

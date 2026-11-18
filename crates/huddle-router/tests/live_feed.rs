@@ -43,6 +43,7 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
             log: Arc::new(|_| {}),
             history: None,
             dashboard: DashboardInputs::default(),
+            mcp: None,
         },
         &["zai".to_string()],
     );

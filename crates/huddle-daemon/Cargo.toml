@@ -12,6 +12,7 @@ huddle-config.workspace = true
 huddle-harness.workspace = true
 huddle-history.workspace = true
 huddle-jobs.workspace = true
+huddle-mcp.workspace = true
 huddle-keystore.workspace = true
 huddle-procs.workspace = true
 huddle-router.workspace = true

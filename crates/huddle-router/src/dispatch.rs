@@ -15,7 +15,6 @@ use crate::dashboard::{Dashboard, DashboardInputs, HISTORY_PATH, LIVE_PATH, STAT
 use crate::keycache::sources_for;
 use crate::lane::{Lane, LaneError, Logger};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
-use crate::mcp_http::{self, McpGuard, with_mcp};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
 use crate::quota::{QuotaFetcher, catalog_urls};
@@ -28,9 +27,7 @@ use crate::trace::Trace;
 use crate::upstream::{FailureCode, IDLE_TIMEOUT, RootsSource, UpstreamClient, log_failures};
 use huddle_catalog::providers::{provider_by_id, provider_ids};
 use huddle_catalog::routing::{ResolvedIds, Route, decide_resolved};
-use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::{env::Env, paths::Paths};
-use huddle_mcp::Machine;
 use huddle_pki::leaf::LeafCache;
 use hyper::Method;
 use hyper::body::Bytes;
@@ -176,7 +173,7 @@ pub fn os_roots(log: &dyn Fn(String)) -> RootCertStore {
 
 /// The router's fixed wiring: the environment, the paths, the port, the Anthropic origin,
 /// where the metadata lines go, the history sink when finished requests are recorded, and what
-/// the dashboard reads from outside the router.
+/// the dashboard reads from outside the router, and the `/mcp` mount when there is one.
 pub struct RouterConfig {
     pub env: Env,
     pub paths: Paths,
@@ -185,7 +182,12 @@ pub struct RouterConfig {
     pub log: Logger,
     pub history: Option<Arc<dyn HistorySink>>,
     pub dashboard: DashboardInputs,
+    /// Mounts `/mcp` on the forward handler; `None` serves no MCP endpoint.
+    pub mcp: Option<McpMount>,
 }
+
+/// A wrapper that takes the forward handler and returns it with `/mcp` mounted.
+pub type McpMount = Arc<dyn Fn(Handler) -> Handler + Send + Sync>;
 
 /// The router: one set of provider lanes, the Anthropic path for every model no lane claims,
 /// and the entry wiring that serves both.
@@ -200,6 +202,7 @@ pub struct Router {
     log: Logger,
     live: Arc<LiveState>,
     dashboard: DashboardInputs,
+    mcp: Option<McpMount>,
     tunnels: Arc<TunnelTracker>,
     connections: Arc<TunnelTracker>,
 }
@@ -357,6 +360,7 @@ impl Router {
                 log,
                 live,
                 dashboard: config.dashboard,
+                mcp: config.mcp,
                 tunnels,
                 connections,
             }
@@ -419,26 +423,10 @@ impl Router {
                 }
             })
         });
-        let token_path = token_path(&self.paths);
-        if let Err(error) = McpToken::ensure(&token_path) {
-            (self.log)(format!("mcp: token {error}; /mcp refuses every request"));
-        }
-        let forward = with_mcp(
-            forward,
-            mcp_http::service(
-                &self.dashboard.version,
-                Machine {
-                    binary: std::env::current_exe().unwrap_or_else(|_| "huddle".into()),
-                    paths: self.paths.clone(),
-                    env: self.env.clone(),
-                    port: self.port,
-                },
-            ),
-            McpGuard {
-                port: self.port,
-                token_path,
-            },
-        );
+        let forward = match &self.mcp {
+            Some(mount) => mount(forward),
+            None => forward,
+        };
         let providers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = {
             let router = Arc::clone(self);
             Arc::new(move || router.providers())

@@ -298,6 +298,7 @@ async fn t5_decrypted_model_requests_reach_the_history() {
             log: Arc::new(|_| {}),
             history: Some(rows.clone()),
             dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            mcp: None,
         },
         &["zai".to_string()],
     );

@@ -111,6 +111,7 @@ async fn rig_with(anthropic_url: &str, extra_env: &[(&str, &str)], enabled: &[St
             log: Arc::new(move |l| sink.lock().unwrap().push(l)),
             history: None,
             dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            mcp: None,
         },
         enabled,
         Tuning {

@@ -15,13 +15,15 @@ use huddle_catalog::providers::provider_ids;
 use huddle_config::atomic::write_atomic;
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
+use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_history::History;
+use huddle_mcp::Machine;
 use huddle_procs::live::start_token;
 use huddle_router::clock::{iso_utc_ms, now_ms};
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
-use huddle_router::dispatch::{Router, RouterConfig};
+use huddle_router::dispatch::{McpMount, Router, RouterConfig};
 use huddle_router::reload::{DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction};
 use huddle_router::server::{ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
@@ -30,6 +32,7 @@ use crate::dashboard_inputs;
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
 use crate::history_upkeep::{self, FILL_WINDOW_MS, FIRST_FILL_WINDOW_MS};
+use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
 use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
@@ -504,6 +507,14 @@ async fn engine(
             log: Arc::clone(&log),
             history: Some(history.clone()),
             dashboard,
+            mcp: Some(mcp_mount(
+                &version,
+                &paths,
+                &cleaned,
+                port,
+                executable.clone(),
+                &log,
+            )),
         },
         &initial_enabled,
     );
@@ -801,6 +812,41 @@ pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
 
 /// The executable this process runs, resolved through symlinks; `None` when the system will not
 /// name it.
+/// The wrapper that mounts `/mcp` on the router's forward handler. The token is made here, and
+/// the tools report `executable` (the running binary) as the one that serves them.
+fn mcp_mount(
+    version: &str,
+    paths: &Paths,
+    env: &Env,
+    port: u16,
+    executable: Option<PathBuf>,
+    log: &Logger,
+) -> McpMount {
+    let token_path = token_path(paths);
+    if let Err(error) = McpToken::ensure(&token_path) {
+        log(format!("mcp: token {error}; /mcp refuses every request"));
+    }
+    let service = mcp_http::service(
+        version,
+        Machine {
+            binary: executable.unwrap_or_else(|| "huddle".into()),
+            paths: paths.clone(),
+            env: env.clone(),
+            port,
+        },
+    );
+    Arc::new(move |forward| {
+        with_mcp(
+            forward,
+            service.clone(),
+            McpGuard {
+                port,
+                token_path: token_path.clone(),
+            },
+        )
+    })
+}
+
 fn executable_resolved() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?;
     Some(path.canonicalize().unwrap_or(path))

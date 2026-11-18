@@ -37,6 +37,7 @@ async fn rig(anthropic: &str) -> Rig {
             log: Arc::new(move |l| sink.lock().unwrap().push(l)),
             history: None,
             dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            mcp: None,
         },
         &[],
         Tuning::default(),

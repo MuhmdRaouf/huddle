@@ -63,6 +63,7 @@ async fn l44_an_idle_router_never_reads_the_trust_store() {
             log: Arc::new(|_| {}),
             history: None,
             dashboard: DashboardInputs::default(),
+            mcp: None,
         },
         &[],
         Tuning::default(),

@@ -95,6 +95,7 @@ async fn rig_with_ports(enabled: &[&str], next_port: impl Fn() -> u16) -> Rig {
         log: Arc::new(|_| {}),
         history: None,
         dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        mcp: None,
     };
     let enabled: Vec<String> = enabled.iter().map(|s| s.to_string()).collect();
     let router = Router::new(config, &enabled);

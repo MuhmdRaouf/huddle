@@ -1,4 +1,4 @@
-//! huddle-router: MCP over HTTP.
+//! huddle-daemon: MCP over HTTP.
 //!
 //! `/mcp` serves the same tools as `huddle mcp`, from the router's own data. The Host guard in
 //! the entry handler has already refused every Host but the loopback and the dashboard hosts, and
@@ -22,7 +22,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 
-use crate::server::{Handler, RespBody, anthropic_error, json_answer};
+use huddle_router::server::{Handler, RespBody, anthropic_error, json_answer};
 
 /// The path the MCP service answers on.
 pub const MCP_PATH: &str = "/mcp";

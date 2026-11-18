@@ -140,6 +140,7 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
         log: Arc::new(|_| {}),
         history: Some(rows.clone()),
         dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        mcp: None,
     };
     let router = Router::new(config, &[]);
     let listener = bind(port).await.expect("bind");

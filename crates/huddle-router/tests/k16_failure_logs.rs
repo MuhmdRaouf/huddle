@@ -140,6 +140,7 @@ async fn router_rig(anthropic: &str, tuning: Tuning) -> RouterRig {
         log: Arc::new(move |l| sink.lock().unwrap().push(l)),
         history: None,
         dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        mcp: None,
     };
     let router = Router::with_tuning(config, &[], tuning);
     let listener = bind(port).await.expect("bind");
