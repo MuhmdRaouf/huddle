@@ -48,6 +48,10 @@ pub enum Step {
         status: u16,
         body: Vec<u8>,
     },
+    /// Writes part of a head (`HTTP/1.1 200 OK\r\ncontent-`) right after the request head,
+    /// before any body byte is read, then ends its side of the socket and drops what the peer
+    /// still sends until the peer closes.
+    PartialHeadThenClose,
 }
 
 impl Step {
@@ -362,7 +366,10 @@ fn serve<S: Read + Write>(mut stream: S, inner: &Inner, conn: usize, fd: RawFd) 
             Step::ReadThenReset(limit) => Some(limit),
             _ => None,
         };
-        if matches!(step, Step::AnswerThenIgnore { .. }) {
+        if matches!(
+            step,
+            Step::AnswerThenIgnore { .. } | Step::PartialHeadThenClose
+        ) {
             request.complete = false;
             request.raw = std::mem::take(&mut pending);
         } else {
@@ -631,6 +638,16 @@ fn run_step<S: Read + Write>(
             Ok(false)
         }
         Step::ReadAllThenClose => Ok(false),
+        Step::PartialHeadThenClose => {
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-")?;
+            stream.flush()?;
+            // SAFETY: `fd` is the open socket of this connection.
+            unsafe {
+                libc::shutdown(fd, libc::SHUT_WR);
+            }
+            hold(stream);
+            Ok(false)
+        }
         Step::ReadThenReset(_) => {
             reset(fd);
             Ok(false)

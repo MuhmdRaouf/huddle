@@ -633,3 +633,19 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_usage_total_names_the_unpriced_requests
 - **Rule:** one cost wording everywhere (`costCell`): a partial cost names how many requests it left
   out, from the row's `unpriced_n`; a group with nothing priced says "no price".
+
+## 2026-11-18, a reused socket that closed after a part of the answer head was retried
+
+- **What happened:** a request on a pooled socket could be sent a second time on a fresh socket after
+  the upstream had already started its answer: a head that arrived in part, then a close, counted as
+  a socket that went away before the request. A reused socket that closed after the whole body was
+  sent ended as a 502 with nothing to tell it from any other `EUPSTREAM`: the router log of
+  2026-11-14 to 2026-11-18 holds 61 such lines, 17 of them `/v1/messages` (3 Anthropic, 14 provider lanes).
+- **Cause:** Anthropic and the provider hosts close idle keep-alive sockets, and a request can be
+  written onto one just as it closes. The retry rule read hyper's incomplete message as "no answer
+  yet", but hyper reports a head cut short the same way.
+- **Guard:** crates/huddle-router/tests/x46_stale_socket.rs:x46_a_part_of_a_head_is_never_retried,
+  crates/huddle-router/tests/x46_stale_socket.rs:x46_a_full_send_on_a_reused_socket_is_counted_not_retried
+- **Rule:** a reused socket is retried once, on a fresh socket, only while the body is not fully sent
+  and no answer byte came back. A close after the full send is final, and its log line ends with
+  `reason=stale-socket-after-full-send`.

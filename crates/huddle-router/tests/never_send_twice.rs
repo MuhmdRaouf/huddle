@@ -1,5 +1,5 @@
 //! Never send twice: a reused socket is retried once, and only before the whole body reached the
-//! transport.
+//! transport and before any byte of an answer came back.
 //!
 //! The tests that push an 8 MiB body through one fake upstream each hold `HEAVY` while they run,
 //! so at most one big body is in flight at a time; several concurrent drains starve a fake's

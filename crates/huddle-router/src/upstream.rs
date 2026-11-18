@@ -13,6 +13,7 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -86,18 +87,22 @@ pub struct Failure {
     pub client_closed: bool,
     /// Where the last attempt ended.
     pub trace: Trace,
+    /// The last attempt rode a reused socket that closed after the whole body was handed over,
+    /// with no answer byte: the upstream may hold the request, so it is final, not retried.
+    pub stale_full_send: bool,
 }
 
 /// One failed attempt's verdict: the code a final report carries, whether the attempt ran on a
 /// pooled socket, whether the body's last byte was handed to the transport, whether the socket
-/// went away mid-request, and whether the body can still be read from byte 0 once the attempt
-/// has ended.
+/// went away mid-request, whether a byte of an answer came back on it, and whether the body can
+/// still be read from byte 0 once the attempt has ended.
 struct AttemptFailure {
     code: FailureCode,
     trace: Trace,
     reused: bool,
     handed_over: bool,
     closed_early: bool,
+    answer_bytes: bool,
     replayable: bool,
 }
 
@@ -107,16 +112,25 @@ impl From<AttemptFailure> for Failure {
             code: f.code,
             client_closed: false,
             trace: f.trace,
+            stale_full_send: stale_full_send(&f),
         }
     }
 }
 
-/// A reused socket earns one retry on a fresh connection, and only before the whole body was
-/// handed over: after it the upstream may hold the whole request, so it is never asked twice. A
+/// A reused socket earns one retry on a fresh connection, and only while the body is not fully
+/// handed over and no byte of an answer came back: after the full send the upstream may hold the
+/// whole request, and after an answer byte it has started on it, so it is never asked twice. A
 /// body that dropped a chunk past its replay prefix cannot be sent again from byte 0, so its
 /// failure is final and the client gets the cut.
 fn retryable(f: &AttemptFailure) -> bool {
-    f.reused && !f.handed_over && f.closed_early && f.replayable
+    f.reused && !f.handed_over && f.closed_early && !f.answer_bytes && f.replayable
+}
+
+/// A reused socket that closed after the whole body was handed over, before any answer byte:
+/// the upstream closed an idle socket while the request was on its way. It is final, and its log
+/// line says so.
+fn stale_full_send(f: &AttemptFailure) -> bool {
+    f.reused && f.handed_over && f.closed_early && !f.answer_bytes
 }
 
 /// Headers that describe one connection, never the message: they are not copied across a hop.
@@ -721,6 +735,60 @@ impl UpstreamIo for TcpStream {}
 
 impl UpstreamIo for TlsStream<TcpStream> {}
 
+/// A socket that adds the length of every read to `read`, so an attempt can tell whether a byte
+/// of an answer came back before the socket failed.
+struct CountedIo<T> {
+    io: T,
+    read: Arc<AtomicU64>,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for CountedIo<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut this.io).poll_read(cx, buf);
+        let got = buf.filled().len().saturating_sub(before);
+        if got > 0 {
+            this.read.fetch_add(got as u64, Ordering::Relaxed);
+        }
+        polled
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for CountedIo<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+}
+
 /// How a socket was dialled: the peer and the time each dial phase took.
 #[derive(Debug, Clone, Copy, Default)]
 struct Dial {
@@ -766,6 +834,8 @@ struct Live {
     task: tokio::task::AbortHandle,
     permit: OwnedSemaphorePermit,
     dial: Dial,
+    /// Every byte the socket has read, across all the requests it carried.
+    read: Arc<AtomicU64>,
 }
 
 struct IdleConn {
@@ -1340,8 +1410,8 @@ impl UpstreamClient {
     }
 
     /// Sends one request upstream: one attempt, then one retry on a fresh, unpooled connection
-    /// when the failure says a reused socket died before the whole body was handed over and the
-    /// body still replays from byte 0.
+    /// when the failure says a reused socket died before the whole body was handed over and
+    /// before any answer byte, and the body still replays from byte 0.
     pub async fn send(&self, req: UpstreamRequest) -> Result<UpstreamAnswer, Failure> {
         let first = match self.attempt(&req, false).await {
             Ok(answer) => return Ok(answer),
@@ -1355,6 +1425,7 @@ impl UpstreamClient {
                 code: FailureCode::ECanceled,
                 client_closed: true,
                 trace: first.trace,
+                stale_full_send: false,
             });
         }
         if retryable(&first) {
@@ -1449,6 +1520,11 @@ impl UpstreamClient {
                 trace: failed.trace,
                 ..dial_failure(FailureCode::EUpstream)
             })?;
+        let read = Arc::new(AtomicU64::new(0));
+        let io = CountedIo {
+            io,
+            read: Arc::clone(&read),
+        };
         let (sender, conn) = handshake(TokioIo::new(io))
             .await
             .map_err(|err| AttemptFailure {
@@ -1464,6 +1540,7 @@ impl UpstreamClient {
             task,
             permit,
             dial,
+            read,
         })
     }
 
@@ -1577,7 +1654,10 @@ impl UpstreamClient {
             task,
             permit,
             dial,
+            read,
         } = live;
+        // Bytes read before this attempt belong to the requests the socket carried earlier.
+        let read_before = read.load(Ordering::Relaxed);
         // Any way out of this attempt but a healthy answer (an error, or the caller dropping the
         // future) ends the connection's task.
         let task = AttemptTask::new(task);
@@ -1658,6 +1738,7 @@ impl UpstreamClient {
                 // stopped reading would keep its task and socket until TCP gave up: `task`
                 // aborts when it drops here.
                 failure.replayable = replayable(&req.body);
+                failure.answer_bytes = read.load(Ordering::Relaxed) > read_before;
                 return Err(failure);
             }
         };
@@ -1679,6 +1760,7 @@ impl UpstreamClient {
             trace: dial.trace(reused, Phase::Headers),
             conn: ConnGuard {
                 dial,
+                read,
                 sender: Some(sender),
                 task: task.release(),
                 pool: Arc::clone(&self.pool),
@@ -1722,6 +1804,7 @@ impl Drop for AttemptTask {
 /// The client's side of an answer: the pooled connection waits in here until `finish` returns it.
 pub struct ConnGuard {
     dial: Dial,
+    read: Arc<AtomicU64>,
     sender: Option<SendRequest<AttemptBody>>,
     task: tokio::task::AbortHandle,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
@@ -1743,6 +1826,7 @@ impl ConnGuard {
     pub fn finish(self) {
         let ConnGuard {
             dial,
+            read,
             sender,
             task,
             permit,
@@ -1769,6 +1853,7 @@ impl ConnGuard {
                     task,
                     permit,
                     dial,
+                    read,
                 },
                 returned_at: Instant::now(),
             },
@@ -1899,6 +1984,7 @@ fn dial_failure(code: FailureCode) -> AttemptFailure {
         reused: false,
         handed_over: false,
         closed_early: false,
+        answer_bytes: false,
         replayable: false,
     }
 }
@@ -1918,6 +2004,7 @@ fn hyper_failure(err: &HyperError, dial: &Dial, reused: bool, handed: &Handed) -
             || err.is_canceled()
             || code == FailureCode::EConnReset
             || code == FailureCode::EPipe,
+        answer_bytes: false,
         replayable: false,
     }
 }
@@ -1931,6 +2018,7 @@ fn timeout_failure(dial: &Dial, reused: bool, handed: &Handed) -> AttemptFailure
         reused,
         handed_over: handed.is_marked(),
         closed_early: false,
+        answer_bytes: false,
         replayable: false,
     }
 }
@@ -1944,6 +2032,7 @@ fn upload_stall(dial: &Dial, reused: bool) -> AttemptFailure {
         reused,
         handed_over: false,
         closed_early: false,
+        answer_bytes: false,
         replayable: false,
     }
 }

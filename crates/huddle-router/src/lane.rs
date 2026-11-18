@@ -261,7 +261,15 @@ impl Lane {
             {
                 let trace = failure.trace.stalled(Side::Client);
                 events.note_attempt(&trace);
-                self.read_failed(FailureCode::ETimedOut, trace, method, path, model, &events)
+                self.read_failed(
+                    FailureCode::ETimedOut,
+                    trace,
+                    false,
+                    method,
+                    path,
+                    model,
+                    &events,
+                )
             }
             Err(failure)
                 if failure.client_closed
@@ -272,7 +280,15 @@ impl Lane {
             }
             Err(failure) => {
                 events.note_attempt(&failure.trace);
-                self.read_failed(failure.code, failure.trace, method, path, model, &events)
+                self.read_failed(
+                    failure.code,
+                    failure.trace,
+                    failure.stale_full_send,
+                    method,
+                    path,
+                    model,
+                    &events,
+                )
             }
             Ok(answer) => {
                 events.note_attempt(&answer.trace);
@@ -424,6 +440,7 @@ impl Lane {
                     return Judged::Replaced(self.read_failed(
                         FailureCode::EAborted,
                         trace.at(Phase::Body),
+                        false,
                         method,
                         path,
                         model,
@@ -434,6 +451,7 @@ impl Lane {
                     return Judged::Replaced(self.read_failed(
                         FailureCode::ETimedOut,
                         trace.at(Phase::Body),
+                        false,
                         method,
                         path,
                         model,
@@ -520,11 +538,14 @@ impl Lane {
     }
 
     /// The answer a request that never got a whole error body gets: the same answer and log
-    /// line a failed upstream call brings.
+    /// line a failed upstream call brings. A reused socket that closed after the full send ends
+    /// the line with its reason.
+    #[allow(clippy::too_many_arguments)]
     fn read_failed(
         &self,
         code: FailureCode,
         trace: Trace,
+        stale_full_send: bool,
         method: &str,
         path: &str,
         model: &str,
@@ -544,7 +565,11 @@ impl Lane {
             model,
             status,
             code,
-            &format!("{}{router}", trace.line()),
+            &format!(
+                "{}{router}{}",
+                trace.line(),
+                crate::anthropic::reason(stale_full_send)
+            ),
         );
         events.emit(status, Some(code.as_str().to_owned()));
         let status = match code {

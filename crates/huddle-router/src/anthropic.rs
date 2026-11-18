@@ -294,6 +294,7 @@ impl AnthropicPath {
                     code: FailureCode::ETimedOut,
                     client_closed: false,
                     trace: failure.trace.stalled(Side::Client),
+                    stale_full_send: false,
                 };
                 let telemetry = events.note_attempt(&failure.trace);
                 done.finish(AnswerOutcome::Failed {
@@ -361,6 +362,7 @@ impl AnthropicPath {
                 code,
                 client_closed: false,
                 trace: Trace::default(),
+                stale_full_send: false,
             })
         })?;
         let len = match &body {
@@ -403,10 +405,11 @@ pub(crate) fn failure_line(
     // three numbers on their own.
     let why = match (answer.extensions().get::<UpstreamFailure>(), telemetry) {
         (Some(f), telemetry) => format!(
-            " error {} {}{}",
+            " error {} {}{}{}",
             f.code.as_str(),
             f.trace.line(),
-            telemetry.map_or_else(String::new, Telemetry::router_suffix)
+            telemetry.map_or_else(String::new, Telemetry::router_suffix),
+            reason(f.stale_full_send)
         ),
         (None, Some(telemetry)) => format!(" {}", telemetry.line()),
         (None, None) => String::new(),
@@ -497,6 +500,7 @@ pub(crate) fn client_stalled_answer() -> Response<RespBody> {
         code: FailureCode::ETimedOut,
         client_closed: false,
         trace: Trace::default().stalled(Side::Client),
+        stale_full_send: false,
     })
 }
 
@@ -789,6 +793,7 @@ fn failed(failure: Failure) -> Response<RespBody> {
         answer.extensions_mut().insert(UpstreamFailure {
             code: failure.code,
             trace: failure.trace,
+            stale_full_send: failure.stale_full_send,
         });
         return answer;
     }
@@ -807,6 +812,7 @@ fn failed(failure: Failure) -> Response<RespBody> {
     answer.extensions_mut().insert(UpstreamFailure {
         code: failure.code,
         trace: failure.trace,
+        stale_full_send: failure.stale_full_send,
     });
     answer
 }
@@ -817,6 +823,16 @@ fn failed(failure: Failure) -> Response<RespBody> {
 pub struct UpstreamFailure {
     pub code: FailureCode,
     pub trace: Trace,
+    /// A reused socket closed after the full send, with no answer byte.
+    pub stale_full_send: bool,
+}
+
+/// The end of a failure line whose reused socket closed after the full send.
+const STALE_FULL_SEND: &str = " reason=stale-socket-after-full-send";
+
+/// The reason a failure line ends with: the stale full send's, else nothing.
+pub(crate) fn reason(stale_full_send: bool) -> &'static str {
+    if stale_full_send { STALE_FULL_SEND } else { "" }
 }
 
 /// What the pass-through needs: the upstream client, the Anthropic origin, the body limit,
@@ -873,8 +889,12 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
                         &method,
                         &path,
                         &host,
-                        stall.code,
-                        stall.trace,
+                        Failure {
+                            code: stall.code,
+                            client_closed: false,
+                            trace: stall.trace,
+                            stale_full_send: false,
+                        },
                     );
                 }
                 return resp;
@@ -897,8 +917,12 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
                 &method,
                 &path,
                 &host,
-                code,
-                Trace::default(),
+                Failure {
+                    code,
+                    client_closed: false,
+                    trace: Trace::default(),
+                    stale_full_send: false,
+                },
             );
         }
     };
@@ -917,15 +941,7 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
         body: RequestBody::Whole(body),
     };
     match ctx.client.send(request).await {
-        Err(failure) => pass_error(
-            &ctx,
-            &started,
-            &method,
-            &path,
-            &host,
-            failure.code,
-            failure.trace,
-        ),
+        Err(failure) => pass_error(&ctx, &started, &method, &path, &host, failure),
         Ok(mut answer) if answer.status == StatusCode::SWITCHING_PROTOCOLS => {
             match (client_tunnel, answer.upgrade.take()) {
                 (Some(client), Some(upstream)) => {
@@ -950,8 +966,12 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
                         &method,
                         &path,
                         &host,
-                        FailureCode::EUpstream,
-                        answer.trace,
+                        Failure {
+                            code: FailureCode::EUpstream,
+                            client_closed: false,
+                            trace: answer.trace,
+                            stale_full_send: false,
+                        },
                     );
                 }
             }
@@ -1002,16 +1022,17 @@ fn pass_error(
     method: &str,
     path: &str,
     host: &str,
-    code: FailureCode,
-    trace: Trace,
+    failure: Failure,
 ) -> Response<RespBody> {
+    let Failure { code, trace, .. } = failure;
     let ms = started.elapsed().as_millis() as u64;
     let refused = code == FailureCode::EPath;
     let path = if refused { "-" } else { path };
     let line = format!(
-        "{method} {path} host={host} \u{2192} anthropic-pass error {} ms={ms} {}",
+        "{method} {path} host={host} \u{2192} anthropic-pass error {} ms={ms} {}{}",
         code.as_str(),
-        trace.line()
+        trace.line(),
+        reason(failure.stale_full_send)
     );
     (ctx.note)(&line);
     if let Some(hook) = &ctx.on_outcome {
@@ -1064,6 +1085,41 @@ mod tests {
 
     fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
         future.poll(&mut Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[test]
+    fn x46_a_stale_full_send_ends_the_model_line_with_its_reason() {
+        let stale = failed(Failure {
+            code: FailureCode::EUpstream,
+            client_closed: false,
+            trace: Trace::default(),
+            stale_full_send: true,
+        });
+        let line = failure_line(
+            "POST",
+            "/v1/messages",
+            "claude-opus-5-5",
+            "anthropic",
+            &stale,
+        );
+        assert!(
+            line.ends_with(" reason=stale-socket-after-full-send"),
+            "{line}"
+        );
+        let other = failed(Failure {
+            code: FailureCode::EUpstream,
+            client_closed: false,
+            trace: Trace::default(),
+            stale_full_send: false,
+        });
+        let line = failure_line(
+            "POST",
+            "/v1/messages",
+            "claude-opus-5-5",
+            "anthropic",
+            &other,
+        );
+        assert!(!line.contains("reason="), "{line}");
     }
 
     #[tokio::test]
