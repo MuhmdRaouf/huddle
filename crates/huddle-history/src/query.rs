@@ -4,7 +4,7 @@ use std::fmt::Write;
 use crate::scan::{Interner, Sums, push_text, text_at};
 
 use rusqlite::types::Value;
-use rusqlite::{Row as SqlRow, params_from_iter};
+use rusqlite::{Row as SqlRow, StatementStatus, params_from_iter};
 
 use crate::error::HistoryError;
 use crate::history::{History, from_db, to_db};
@@ -886,69 +886,191 @@ pub struct FacetCounts {
 }
 
 impl Facet {
-    /// The SQL expression of the value; a missing value is the empty string.
-    fn expression(self) -> String {
+    const ALL: [Facet; 6] = [
+        Facet::Model,
+        Facet::Lane,
+        Facet::Project,
+        Facet::Status,
+        Facet::Reason,
+        Facet::Agent,
+    ];
+
+    /// The column the value comes from.
+    fn column(self) -> &'static str {
         match self {
-            Facet::Model => "COALESCE(model, '')".to_string(),
-            Facet::Lane => "COALESCE(lane, '')".to_string(),
-            Facet::Project => "COALESCE(project, '')".to_string(),
-            Facet::Reason => "COALESCE(reason, '')".to_string(),
-            Facet::Agent => "COALESCE(agent, '')".to_string(),
-            Facet::Status => {
-                format!(
-                    "CASE WHEN {IS_ERROR} THEN 'error' WHEN status = 499 THEN 'left' ELSE 'ok' END"
-                )
-            }
+            Facet::Model => "model",
+            Facet::Lane => "lane",
+            Facet::Project => "project",
+            Facet::Status => "status",
+            Facet::Reason => "reason",
+            Facet::Agent => "agent",
         }
+    }
+}
+
+impl History {
+    /// `search` and `facets` over one snapshot: the total, the page and the facet counts all
+    /// describe the rows that existed when the read began, however many arrive meanwhile.
+    pub fn search_with_facets(
+        &self,
+        filter: Filter,
+        page: Page,
+        names: &[Facet],
+    ) -> Result<(SearchResult, Vec<FacetCounts>), HistoryError> {
+        self.search_then(filter, page, names, || {})
     }
 
-    /// `filter` without this facet's own include and exclude lists.
-    fn without_own(self, filter: &Filter) -> Filter {
-        let mut other = filter.clone();
-        match self {
-            Facet::Model => other.model = Values::default(),
-            Facet::Lane => other.lane = Values::default(),
-            Facet::Project => other.project = Values::default(),
-            Facet::Status => other.status = Values::default(),
-            Facet::Reason => other.reason = Values::default(),
-            Facet::Agent => other.agent = Values::default(),
-        }
-        other
+    /// `search_with_facets`, running `between` after the search and before the facet pass.
+    fn search_then(
+        &self,
+        filter: Filter,
+        page: Page,
+        names: &[Facet],
+        mut between: impl FnMut(),
+    ) -> Result<(SearchResult, Vec<FacetCounts>), HistoryError> {
+        let snapshot = self.conn.unchecked_transaction()?;
+        let found = self.search(filter.clone(), page)?;
+        between();
+        let counts = self.facets(&filter, names)?;
+        snapshot.commit()?;
+        Ok((found, counts))
     }
+}
+
+/// What one facet pass cost SQLite: the statements it prepared and the virtual-machine steps
+/// they ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct PassCost {
+    pub statements: u64,
+    pub vm_steps: u64,
 }
 
 impl History {
     /// For each facet in `names`, its top 20 values under `filter` minus that facet's own
     /// lists. `before` and `sort` do not apply.
+    ///
+    /// A superseded request is not interrupted: one pass is a single read of the range, so
+    /// a shared interrupt handle and a request generation would cost more than the work they
+    /// save. The page drops a stale answer.
     pub fn facets(
         &self,
         filter: &Filter,
         names: &[Facet],
     ) -> Result<Vec<FacetCounts>, HistoryError> {
-        names
+        self.facet_pass(filter, names).map(|(counts, _)| counts)
+    }
+
+    /// One grouped statement over the rows the shared tests keep. Each facet's own tests are a
+    /// bit of `ok` instead of a clause, so a row counts for a facet when every other facet's
+    /// bit is set.
+    fn facet_pass(
+        &self,
+        filter: &Filter,
+        names: &[Facet],
+    ) -> Result<(Vec<FacetCounts>, PassCost), HistoryError> {
+        if names.is_empty() {
+            return Ok((Vec::new(), PassCost::default()));
+        }
+        let Conditions { args, tests } = conditions(filter);
+        let shared: Vec<&str> = tests
             .iter()
-            .map(|facet| {
-                let (clause, args) = where_clause(&facet.without_own(filter));
-                let value = facet.expression();
-                let take = FACET_VALUES + 1;
-                let mut stmt = self.conn.prepare(&format!(
-                    "SELECT {value} AS v, COUNT(*) AS n FROM requests WHERE {clause}
-                     GROUP BY v ORDER BY n DESC, v LIMIT {take}"
-                ))?;
-                let mut values = stmt
-                    .query_map(params_from_iter(args.iter()), |r| {
-                        Ok((r.get::<_, String>(0)?, count(r, 1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
+            .filter(|(owner, _)| owner.is_none())
+            .map(|(_, test)| test.as_str())
+            .collect();
+        let owned: Vec<(Facet, String)> = Facet::ALL
+            .into_iter()
+            .filter_map(|facet| {
+                let own: Vec<&str> = tests
+                    .iter()
+                    .filter(|(owner, _)| *owner == Some(facet))
+                    .map(|(_, test)| test.as_str())
+                    .collect();
+                (!own.is_empty()).then(|| (facet, own.join(" AND ")))
+            })
+            .collect();
+        let bit_of = |facet: Facet| owned.iter().position(|(f, _)| *f == facet);
+        let mut columns: Vec<&str> = names.iter().map(|facet| facet.column()).collect();
+        let ok_at = columns.len();
+        let ok_expression;
+        if !owned.is_empty() {
+            let bits: Vec<String> = owned
+                .iter()
+                .enumerate()
+                .map(|(i, (_, test))| format!("((CASE WHEN {test} THEN 1 ELSE 0 END) << {i})"))
+                .collect();
+            ok_expression = bits.join(" | ");
+            columns.push(&ok_expression);
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM requests WHERE {}",
+            columns.join(", "),
+            shared.join(" AND ")
+        ))?;
+        let mut cost = PassCost {
+            statements: 1,
+            vm_steps: 0,
+        };
+        let every_bit = (1_i64 << owned.len()) - 1;
+        let mut names_seen: Vec<Interner> = names.iter().map(|_| Interner::default()).collect();
+        let mut counted: Vec<HashMap<(usize, i64), u64>> = vec![HashMap::new(); names.len()];
+        {
+            let mut rows = stmt.query(params_from_iter(args.iter()))?;
+            while let Some(r) = rows.next()? {
+                let ok: i64 = if owned.is_empty() { 0 } else { r.get(ok_at)? };
+                for (i, facet) in names.iter().enumerate() {
+                    let id = match facet {
+                        Facet::Status => names_seen[i].id(status_class(r.get(i)?)),
+                        _ => names_seen[i].id(&text_at(r, i)?),
+                    };
+                    *counted[i].entry((id, ok)).or_default() += 1;
+                }
+            }
+        }
+        cost.vm_steps = u64::try_from(stmt.get_status(StatementStatus::VmStep)).unwrap_or_default();
+        let counted: Vec<Vec<(String, u64)>> = names
+            .iter()
+            .zip(counted)
+            .zip(&names_seen)
+            .map(|((facet, found), seen)| {
+                let own = bit_of(*facet).map_or(0, |bit| 1_i64 << bit);
+                let mut per_value: HashMap<usize, u64> = HashMap::new();
+                for ((id, ok), n) in found {
+                    if ok | own == every_bit {
+                        *per_value.entry(id).or_default() += n;
+                    }
+                }
+                per_value
+                    .into_iter()
+                    .map(|(id, n)| (seen.names[id].clone(), n))
+                    .collect()
+            })
+            .collect();
+        let counts = names
+            .iter()
+            .zip(counted)
+            .map(|(facet, mut values)| {
+                values.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 let cut = values.len() as u64 > FACET_VALUES;
                 values.truncate(FACET_VALUES as usize);
-                Ok(FacetCounts {
+                FacetCounts {
                     facet: *facet,
                     values,
                     cut,
-                })
+                }
             })
-            .collect()
+            .collect();
+        Ok((counts, cost))
+    }
+}
+
+/// The facet value of a status code, the class `Facet::Status` expresses in SQL.
+fn status_class(status: i64) -> &'static str {
+    if status == 0 || (status >= 400 && status != 499) {
+        "error"
+    } else if status == 499 {
+        "left"
+    } else {
+        "ok"
     }
 }
 
@@ -962,23 +1084,30 @@ fn status_test(class: &StatusClass) -> Option<&'static str> {
     }
 }
 
-/// The WHERE clause for a filter and its numbered arguments. Only column names and `?N` marks
-/// are formatted into the text; every value is a bound argument.
-fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
+/// A filter as AND-ed tests over numbered arguments. Only column names and `?N` marks are
+/// formatted into the text; every value is a bound argument.
+struct Conditions {
+    args: Vec<Value>,
+    /// The tests in the order `where_clause` writes them, each with the facet it belongs to;
+    /// `None` for a test no facet owns (range, session, bounds, prefix).
+    tests: Vec<(Option<Facet>, String)>,
+}
+
+fn conditions(filter: &Filter) -> Conditions {
     let mut args = vec![
         Value::Integer(to_db(filter.range.from_ms)),
         Value::Integer(to_db(filter.range.to_ms)),
     ];
-    let mut clause = String::from("at_ms >= ?1 AND at_ms < ?2");
+    let mut tests = vec![(None, String::from("at_ms >= ?1 AND at_ms < ?2"))];
     let texts = [
-        ("model", &filter.model),
-        ("lane", &filter.lane),
-        ("session", &filter.session),
-        ("agent", &filter.agent),
-        ("project", &filter.project),
-        ("reason", &filter.reason),
+        ("model", Some(Facet::Model), &filter.model),
+        ("lane", Some(Facet::Lane), &filter.lane),
+        ("session", None, &filter.session),
+        ("agent", Some(Facet::Agent), &filter.agent),
+        ("project", Some(Facet::Project), &filter.project),
+        ("reason", Some(Facet::Reason), &filter.reason),
     ];
-    for (column, values) in texts {
+    for (column, facet, values) in texts {
         for (keyword, names) in [("IN", &values.include), ("NOT IN", &values.exclude)] {
             if names.is_empty() {
                 continue;
@@ -990,9 +1119,9 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
                     format!("?{}", args.len())
                 })
                 .collect();
-            clause.push_str(&format!(
-                " AND COALESCE({column}, '') {keyword} ({})",
-                marks.join(",")
+            tests.push((
+                facet,
+                format!("COALESCE({column}, '') {keyword} ({})", marks.join(",")),
             ));
         }
     }
@@ -1003,10 +1132,10 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
         .filter_map(status_test)
         .collect();
     if !included.is_empty() {
-        clause.push_str(&format!(" AND ({})", included.join(" OR ")));
+        tests.push((Some(Facet::Status), format!("({})", included.join(" OR "))));
     }
     for test in filter.status.exclude.iter().filter_map(status_test) {
-        clause.push_str(&format!(" AND NOT {test}"));
+        tests.push((Some(Facet::Status), format!("NOT {test}")));
     }
     let bounded = [
         ("dur_ms", &filter.dur),
@@ -1018,7 +1147,7 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
         for (operator, end) in [(">=", bounds.lo), ("<=", bounds.hi)] {
             if let Some(value) = end {
                 args.push(Value::Integer(to_db(value)));
-                clause.push_str(&format!(" AND {expression} {operator} ?{}", args.len()));
+                tests.push((None, format!("{expression} {operator} ?{}", args.len())));
             }
         }
     }
@@ -1028,14 +1157,21 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
         args.push(Value::Text(format!("%/{}%", escape_like(prefix))));
         let after_slash = args.len();
         let columns = ["model", "session", "agent", "upstream_id", "project"];
-        let mut tests: Vec<String> = columns
+        let mut likes: Vec<String> = columns
             .iter()
             .map(|column| format!("{column} LIKE ?{at_start} ESCAPE '\\'"))
             .collect();
-        tests.push(format!("project LIKE ?{after_slash} ESCAPE '\\'"));
-        clause.push_str(&format!(" AND ({})", tests.join(" OR ")));
+        likes.push(format!("project LIKE ?{after_slash} ESCAPE '\\'"));
+        tests.push((None, format!("({})", likes.join(" OR "))));
     }
-    (clause, args)
+    Conditions { args, tests }
+}
+
+/// The WHERE clause for a filter and its numbered arguments.
+fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
+    let Conditions { args, tests } = conditions(filter);
+    let texts: Vec<&str> = tests.iter().map(|(_, test)| test.as_str()).collect();
+    (texts.join(" AND "), args)
 }
 
 /// `text` with the LIKE wildcards and the escape character made literal.
@@ -1080,5 +1216,273 @@ mod tests {
             2,
             "{plan:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod x133 {
+    use std::collections::BTreeMap;
+
+    use huddle_testkit::temp_home::TempHome;
+    use rusqlite::StatementStatus;
+
+    use super::{
+        FACET_VALUES, Facet, FacetCounts, Filter, IS_ERROR, Page, StatusClass, Values, count,
+        params_from_iter, where_clause,
+    };
+    use crate::history::History;
+    use crate::row::{Range, Row};
+
+    const ALL_FACETS: [Facet; 6] = Facet::ALL;
+
+    fn db(home: &TempHome) -> std::path::PathBuf {
+        home.root().join("scratch/history/huddle.db")
+    }
+
+    fn all() -> Range {
+        Range {
+            from_ms: 0,
+            to_ms: u64::MAX / 2,
+        }
+    }
+
+    /// A row whose columns cycle through a few values and, on a stride, are NULL.
+    fn varied(i: u64, models: u64) -> Row {
+        Row {
+            at_ms: 1_000 + i,
+            model: format!("model-{}", (i / 4) % models),
+            lane: ["zai", "kimi", "anthropic", "deepseek"][(i % 4) as usize].into(),
+            status: [200, 0, 499, 500, 401, 399, 429][(i % 7) as usize],
+            dur_ms: 50 + i % 500,
+            session: (!i.is_multiple_of(11)).then(|| format!("session-{}", i % 3)),
+            project: (!i.is_multiple_of(13)).then(|| format!("project-{}", i % 5)),
+            agent: (!i.is_multiple_of(5)).then(|| format!("agent-{}", i % 6)),
+            reason: i
+                .is_multiple_of(9)
+                .then(|| ["timeout", "rate limit"][(i % 2) as usize].into()),
+            ..Row::default()
+        }
+    }
+
+    fn history_of(rows: u64, models: u64) -> (TempHome, History) {
+        let home = TempHome::new();
+        let mut history = History::open(&db(&home)).expect("open");
+        let rows: Vec<Row> = (0..rows).map(|i| varied(i, models)).collect();
+        history.insert(&rows).expect("insert");
+        (home, history)
+    }
+
+    /// The facet counts as one statement per facet, each over the filter minus its own lists.
+    /// Returns the counts and the virtual-machine steps of all the statements.
+    fn old_facets(history: &History, filter: &Filter, names: &[Facet]) -> (Vec<FacetCounts>, u64) {
+        let mut steps = 0;
+        let counts = names
+            .iter()
+            .map(|facet| {
+                let (clause, args) = where_clause(&without_own(*facet, filter));
+                let value = expression(*facet);
+                let take = FACET_VALUES + 1;
+                let mut stmt = history
+                    .conn
+                    .prepare(&format!(
+                        "SELECT {value} AS v, COUNT(*) AS n FROM requests WHERE {clause}
+                         GROUP BY v ORDER BY n DESC, v LIMIT {take}"
+                    ))
+                    .expect("prepare");
+                let mut values = stmt
+                    .query_map(params_from_iter(args.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, count(r, 1)?))
+                    })
+                    .expect("query")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("rows");
+                steps += u64::try_from(stmt.get_status(StatementStatus::VmStep)).unwrap_or(0);
+                let cut = values.len() as u64 > FACET_VALUES;
+                values.truncate(FACET_VALUES as usize);
+                FacetCounts {
+                    facet: *facet,
+                    values,
+                    cut,
+                }
+            })
+            .collect();
+        (counts, steps)
+    }
+
+    /// The SQL expression of a facet's value; a missing value is the empty string.
+    fn expression(facet: Facet) -> String {
+        match facet {
+            Facet::Model => "COALESCE(model, '')".to_string(),
+            Facet::Lane => "COALESCE(lane, '')".to_string(),
+            Facet::Project => "COALESCE(project, '')".to_string(),
+            Facet::Reason => "COALESCE(reason, '')".to_string(),
+            Facet::Agent => "COALESCE(agent, '')".to_string(),
+            Facet::Status => format!(
+                "CASE WHEN {IS_ERROR} THEN 'error' WHEN status = 499 THEN 'left' ELSE 'ok' END"
+            ),
+        }
+    }
+
+    /// `filter` without a facet's own include and exclude lists.
+    fn without_own(facet: Facet, filter: &Filter) -> Filter {
+        let mut other = filter.clone();
+        match facet {
+            Facet::Model => other.model = Values::default(),
+            Facet::Lane => other.lane = Values::default(),
+            Facet::Project => other.project = Values::default(),
+            Facet::Status => other.status = Values::default(),
+            Facet::Reason => other.reason = Values::default(),
+            Facet::Agent => other.agent = Values::default(),
+        }
+        other
+    }
+
+    fn strings(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn x133_six_facets_take_one_statement() {
+        let (_home, history) = history_of(100_000, 7);
+        let (counts, cost) = history
+            .facet_pass(&Filter::new(all()), &ALL_FACETS)
+            .expect("pass");
+        assert_eq!(counts.len(), 6);
+        assert_eq!(cost.statements, 1, "statements: {}", cost.statements);
+    }
+
+    #[test]
+    fn x133_the_pass_does_a_fraction_of_the_old_work() {
+        let (_home, history) = history_of(100_000, 7);
+        let filter = Filter::new(all());
+        let (_, old_steps) = old_facets(&history, &filter, &ALL_FACETS);
+        let (_, cost) = history.facet_pass(&filter, &ALL_FACETS).expect("pass");
+        eprintln!(
+            "X133 vm_steps: old {old_steps} over 6 statements, new {} over {}",
+            cost.vm_steps, cost.statements
+        );
+        assert!(
+            cost.vm_steps * 3 <= old_steps,
+            "new {} steps against old {old_steps}",
+            cost.vm_steps
+        );
+    }
+
+    #[test]
+    fn x133_answers_match_the_per_facet_queries() {
+        let (_home, history) = history_of(2_000, 7);
+        let mut cases: Vec<(&str, Filter)> = vec![("no filter", Filter::new(all()))];
+        let mut with = |label, edit: &dyn Fn(&mut Filter)| {
+            let mut filter = Filter::new(all());
+            edit(&mut filter);
+            cases.push((label, filter));
+        };
+        with("include a model", &|f| {
+            f.model = Values::is("model-2".into())
+        });
+        with("exclude a lane", &|f| {
+            f.lane.exclude = strings(&["zai"]);
+        });
+        with("include two facets", &|f| {
+            f.model = Values::is("model-1".into());
+            f.lane = Values::is("kimi".into());
+        });
+        with("include one value of one facet and exclude another", &|f| {
+            f.project.include = strings(&["project-1", "project-2"]);
+            f.agent.exclude = strings(&["agent-1"]);
+        });
+        with("the unknown value included", &|f| {
+            f.model.include = strings(&[""]);
+            f.project.include = strings(&[""]);
+            f.agent.include = strings(&[""]);
+            f.reason.include = strings(&[""]);
+        });
+        with("the unknown value excluded", &|f| {
+            f.project.exclude = strings(&[""]);
+            f.agent.exclude = strings(&[""]);
+            f.reason.exclude = strings(&[""]);
+        });
+        with("status classes included", &|f| {
+            f.status.include = vec![StatusClass::Ok, StatusClass::ClientLeft];
+        });
+        with("a status class excluded", &|f| {
+            f.status.exclude = vec![StatusClass::Error];
+            f.reason.include = strings(&["timeout"]);
+        });
+        with("session, prefix and a duration bound", &|f| {
+            f.session = Values::is("session-1".into());
+            f.q = Some("model-".into());
+            f.dur.lo = Some(100);
+            f.dur.hi = Some(400);
+        });
+        for (label, filter) in &cases {
+            let (old, _) = old_facets(&history, filter, &ALL_FACETS);
+            let new = history.facets(filter, &ALL_FACETS).expect("facets");
+            assert_eq!(new, old, "{label}");
+            for facet in ALL_FACETS {
+                let one = history.facets(filter, &[facet]).expect("facets");
+                let (expected, _) = old_facets(&history, filter, &[facet]);
+                assert_eq!(one, expected, "{label}: {facet:?} alone");
+            }
+        }
+    }
+
+    #[test]
+    fn x133_the_top_20_cut_matches_the_per_facet_queries() {
+        for models in [25, 20, 21, 5] {
+            let (_home, history) = history_of(2_000, models);
+            let mut filter = Filter::new(all());
+            filter.lane = Values::is("zai".into());
+            let (old, _) = old_facets(&history, &filter, &ALL_FACETS);
+            let new = history.facets(&filter, &ALL_FACETS).expect("facets");
+            assert_eq!(new, old, "{models} models");
+            let model = &new[0];
+            assert_eq!(model.cut, models > 20, "{models} models");
+            assert_eq!(model.values.len() as u64, models.min(20), "{models} models");
+        }
+    }
+
+    #[test]
+    fn x133_counts_and_facets_agree_while_rows_arrive() {
+        let home = TempHome::new();
+        let mut reader = History::open(&db(&home)).expect("open");
+        let rows: Vec<Row> = (0..300).map(|i| varied(i, 4)).collect();
+        reader.insert(&rows).expect("insert");
+        let mut writer = History::open(&db(&home)).expect("open writer");
+        let mut arrived = 0;
+        let (found, counts) = reader
+            .search_then(
+                Filter::new(all()),
+                Page {
+                    limit: 10,
+                    offset: 0,
+                },
+                &[Facet::Lane, Facet::Model],
+                || {
+                    let more: Vec<Row> = (300..350).map(|i| varied(i, 4)).collect();
+                    writer.insert(&more).expect("insert while reading");
+                    arrived += more.len();
+                },
+            )
+            .expect("search");
+        assert_eq!(arrived, 50);
+        assert_eq!(found.total, 300);
+        for facet in &counts {
+            let sum: u64 = facet.values.iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, found.total, "{:?}", facet.facet);
+        }
+        let later = reader
+            .search_with_facets(
+                Filter::new(all()),
+                Page {
+                    limit: 1,
+                    offset: 0,
+                },
+                &[Facet::Lane],
+            )
+            .expect("search");
+        assert_eq!(later.0.total, 350);
+        let by_lane: BTreeMap<_, _> = later.1[0].values.iter().cloned().collect();
+        assert_eq!(by_lane.values().sum::<u64>(), 350);
     }
 }

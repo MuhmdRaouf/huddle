@@ -94,3 +94,31 @@ fn x60_agent_totals_sum_to_the_session_total() {
         session.tok_out
     );
 }
+
+#[test]
+fn x133_a_stored_main_agent_and_a_null_agent_share_one_key() {
+    let home = TempHome::new();
+    let mut history = open(&home);
+    history
+        .insert(&[
+            Row {
+                session: Some("s1".into()),
+                agent: Some("s1:main".into()),
+                tokens_in: Some(10),
+                tokens_out: Some(1),
+                ..row(1_000, "m")
+            },
+            Row {
+                session: Some("s1".into()),
+                agent: None,
+                tokens_in: Some(20),
+                tokens_out: Some(2),
+                ..row(1_001, "m")
+            },
+        ])
+        .expect("insert");
+    let totals = history.totals(all(), GroupBy::Agent).expect("totals");
+    assert_eq!(keys(&totals), ["s1:main"]);
+    let main = find(&totals, "s1:main");
+    assert_eq!((main.n, main.tok_in, main.tok_out), (2, 30, 3));
+}

@@ -20,6 +20,11 @@ fn varied(i: u64) -> Row {
     r.lane = ["anthropic", "zai", "kimi"][(i % 3) as usize].into();
     r.session = (!i.is_multiple_of(17)).then(|| format!("session-{}", i % 7));
     r.project = (!i.is_multiple_of(23)).then(|| format!("project-{}", i % 4));
+    r.agent = match i % 3 {
+        0 => None,
+        1 => r.session.as_ref().map(|s| format!("{s}:main")),
+        _ => Some(format!("agent-{}", i % 5)),
+    };
     r.ttft_ms = (!i.is_multiple_of(29)).then_some(100 + (i * 7919) % 4000);
     r.tokens_in = (!i.is_multiple_of(31)).then_some(1000 + i % 500);
     r.cache_read = Some(i % 400);

@@ -1010,6 +1010,53 @@ async fn x59_facets_ride_on_the_search_answer() {
 }
 
 #[tokio::test]
+async fn x133_the_endpoint_answers_from_one_snapshot() {
+    let mut db = None;
+    let rig = rig_seeded(|path| {
+        db = Some(path.to_path_buf());
+        let t = now();
+        let rows: Vec<Row> = (0..3_000u64)
+            .map(|i| row(t - 20 * MIN + i, "glm-5.3", "zai", 200))
+            .collect();
+        History::open(path)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+    })
+    .await;
+    let db = db.expect("db path");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut history = History::open(&db).expect("open writer");
+            let mut at = now() - 10 * MIN;
+            while !stop.load(Ordering::SeqCst) {
+                at += 1;
+                history
+                    .insert(&[row(at, "glm-5.3", "zai", 200)])
+                    .expect("insert while answering");
+            }
+        })
+    };
+    for _ in 0..40 {
+        let answer = json(&rig, "view=search&range=24h&limit=1&facets=lane,model").await;
+        let total = answer["total"].as_u64().expect("total");
+        for facet in ["lane", "model"] {
+            let sum: u64 = answer["facets"][facet]
+                .as_array()
+                .expect("facet")
+                .iter()
+                .filter_map(|v| v["n"].as_u64())
+                .sum();
+            assert_eq!(sum, total, "{facet} facet disagrees with the total");
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    writer.join().expect("writer");
+}
+
+#[tokio::test]
 async fn x59_a_cut_facet_is_named_in_facets_cut() {
     let rig = rig_seeded(|db| {
         let t = now();

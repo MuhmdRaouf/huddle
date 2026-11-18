@@ -669,7 +669,11 @@ pub fn answer(
             page,
             facets,
         } => {
-            let found = history.search(Filter::clone(filter), *page)?;
+            let (found, counts) = if facets.is_empty() {
+                (history.search(Filter::clone(filter), *page)?, Vec::new())
+            } else {
+                history.search_with_facets(Filter::clone(filter), *page, facets)?
+            };
             let now = now_ms();
             let rows: Vec<Value> = found.rows.iter().map(|r| row_json(r, now)).collect();
             let mut out = envelope("search", *window);
@@ -679,7 +683,6 @@ pub fn answer(
             out.insert("next".into(), json!(found.next.map(|c| c.to_string())));
             out.insert("rows".into(), Value::Array(rows));
             if !facets.is_empty() {
-                let counts = history.facets(filter, facets)?;
                 let cut: Vec<&str> = counts
                     .iter()
                     .filter(|c| c.cut)
