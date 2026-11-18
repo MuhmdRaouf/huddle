@@ -5,47 +5,46 @@ function attnList(){const all=attnItems(),u=unsetProviders();
  const quiet=u?`<div class="attn-row quiet"><div class="what"><div class="m">${u} provider${u>1?'s':''} not set up (optional)</div></div><a class="btn sm" href="#providers">Providers</a></div>`:'';
  const more=all.length>5?`<div class="attn-row quiet"><div class="what"><div class="m">${all.length-5} more</div></div><a class="btn sm" href="#needs-you">Show all</a></div>`:'';
  return (all.length?rows:`<div class="allclear">${ic('check')} Nothing needs you.</div>`)+more+recovered()+quiet}
-const OV={cost:null,at:0};
-function loadOvCost(){if(!liveRange()||page!=='overview'||rfFresh(OV.at))return;OV.at=Date.now();
- hget(HQ+'totals&by=model&range=15m').then(d=>{OV.cost=d;refresh()},()=>{})}
 const provOf=m=>{const k=MODELS.find(x=>x.id===m);if(k&&k.lane)return k.lane;
  const L=LANES.find(l=>l.id!=='anthropic'&&String(l.match).split(',').some(p=>{p=p.trim();return p.endsWith('*')&&m.startsWith(p.slice(0,-1))}));return L?L.id:'anthropic'};
 const PORDER=['anthropic','zai','deepseek','kimi','minimax','qwen'];
 const provCol=id=>`var(--c${(PORDER.indexOf(id)<0?PORDER.length:PORDER.indexOf(id))%6+1})`;
 const swp=id=>`<span class="sw" data-css="background:${provCol(id)}"></span>`;
 function planCard(name,h5,wk){const p=h5&&num(h5.used_pct)!=null?h5.used_pct:null,w=wk&&num(wk.used_pct)!=null?Math.round(wk.used_pct)+'%':'not reported';
- return {k:name,v:p!=null?Math.round(p):'—',small:'% · 5 h',meter:p,mk:p>=90?'max':p>=80?'hi':'',d:`week ${w} · resets ${h5&&num(h5.resets_ms)!=null?'in '+dur(h5.resets_ms-NOW):'—'}`}}
+ return {k:name,p:p!=null?Math.round(p):null,w,r:h5&&num(h5.resets_ms)!=null?'in '+dur(h5.resets_ms-NOW):'—'}}
 function planCards(){const ps=SNAP.providers&&typeof SNAP.providers==='object'?SNAP.providers:{},out=[];
  const ids=Object.keys(ps).filter(id=>{const q=quotaOf(id);return q&&q.kind==='plan'&&arr(q.windows).some(w=>num(w.used_pct)!=null)}).sort((a,b)=>(b==='anthropic')-(a==='anthropic'));
  ids.forEach(id=>{const w=arr(quotaOf(id).windows);out.push(planCard(provName(id)+' plan',w.find(x=>/5 h/.test(x.name)),w.find(x=>/7 d|week/i.test(x.name))))});
  if(PLAN){if(!ids.includes('anthropic'))out.unshift(planCard('Claude plan',{used_pct:PLAN.h5,resets_ms:PLAN.h5r},{used_pct:PLAN.wk}))}
  return out}
-function errorSplit(rows){const by={};rows.forEach(r=>{if(r.err){const p=provOf(r.id);by[p]=(by[p]||0)+r.err}});
- return Object.entries(by).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([p,n])=>`${esc(provName(p))} ${n}`).join(' · ')}
-function overviewKpis(){const live=liveRange();if(!live&&!HIST.tot)return `<div class="card pad">${checking()}</div>`;
- let rows,reqs,tok,tin,cr,cw,span,sp,spT,deltaR,deltaT,c499=0;const b=ser().b;
- if(live){rows=MODELS;reqs=sum(rows.map(m=>m.n));const l5=BK.slice(20),p5=BK.slice(10,20);span=5*MIN/SEC;
-  tin=sum(rows.map(m=>m.tin));cr=sum(rows.map(m=>m.cr));cw=sum(rows.map(m=>m.cw));tok=sum(l5.map(x=>x.tok));
-  deltaR=deltaH(sum(l5.map(x=>x.n)),sum(p5.map(x=>x.n)),null);deltaT=deltaH(sum(l5.map(x=>x.tok)),sum(p5.map(x=>x.tok)),null);
-  reqs=sum(l5.map(x=>x.n));c499=n0(RCNT().cancelled_15m)}
- else{rows=histRows();reqs=sum(rows.map(r=>r.n));tin=sum(rows.map(r=>r.tin));cr=sum(rows.map(r=>r.cr));cw=sum(rows.map(r=>r.cw));tok=tin+sum(rows.map(r=>r.out));
-  span=Math.max(1,((num(HIST.bk&&HIST.bk.to_ms)||NOW)-(num(HIST.bk&&HIST.bk.from_ms)||NOW-rangeMin()*MIN))/SEC);deltaR=deltaT=''}
- const total=sum(rows.map(r=>r.n)),errs=sum(rows.map(r=>r.err)),split=tokSplit(tin,cr,cw);
- const wp=f=>wavg(rows.filter(r=>f(r)!=null),f,r=>r.n),p50=live?wp(r=>r.p50):num(HIST.tot&&HIST.tot.ttft_p50),p95=live?wp(r=>r.p95):num(HIST.tot&&HIST.tot.ttft_p95);
- const ct=live?OV.cost:HIST.tot,cRows=arr(ct&&ct.totals),cost=sum(cRows.map(t=>n0(t.cost_usd))),unpriced=sum(cRows.filter(t=>t.priced===false).map(t=>n0(t.n)));
- const subs=AGENTS.filter(a=>a.type!=='main'),run=subs.filter(a=>a.state==='running').length;
- const needs=SESS.filter(s=>s.state==='needs_you').length,work=SESS.filter(s=>sstate(s)!=='idle').length;
- const cards=[
-  {k:'Sessions',v:work,small:`of ${SESS.length}`,d:needs?`<span class="warnc">${needs} need${needs>1?'':'s'} you</span>`:'none need you'},
-  {k:'Requests',v:rate(reqs/span),small:'/s',delta:deltaR,sp:b.map(x=>x.n),d:`${fmt(total)} in ${live?'15 min':rangeText()}`},
-  {k:'Tokens',v:rate(tok/span),small:'tokens/s',delta:deltaT,sp:b.map(x=>x.tok),color:'var(--teal)',d:tin?`${Math.round(split.hit*100)}% read from cache`:'—'},
-  {k:'Cost',v:ct?usd(cost):'—',d:ct?(unpriced?`API price · ${fmt(unpriced)} requests not priced`:`API price · ${live?'last 15 min':rangeText()}`):'Checking…'},
-  {k:'Time to first token',v:p50!=null?Math.round(p50):'—',small:'ms p50',sp:b.map(x=>x.p50),color:'var(--mauve)',d:p95!=null?`p95 ${Math.round(p95)} ms`:'—'},
-  {k:'Errors',v:errs,sp:b.map(x=>x.err),color:'var(--bad)',d:errs?errorSplit(rows):live?`none · ${c499} cancelled (not errors)`:'none'},
-  ...planCards()];
- const fillers=[{k:'Agents running',v:run,small:`of ${subs.length}`,d:'subagents'},{k:'Jobs',v:JOBS.filter(j=>j.state==='running').length,small:'running',d:`${JOBS.filter(j=>j.state==='awaiting_review').length} to review`}];
- while(cards.length<8&&fillers.length)cards.push(fillers.shift());
- return `<div class="card kpis k8">${kpiGrid(cards.slice(0,8))}</div>`}
+/* the Overview opens with the four questions of the research: what needs me, is it healthy,
+ what is running, what has it cost. The rate reads the history totals, never the request ring */
+const OV={lane:null,laneBad:false,cost:null,costBad:false,at:0};
+function loadOvCost(){if(page!=='overview'||rfFresh(OV.at))return;OV.at=Date.now();
+ hget(HQ+'totals&by=lane&range=15m').then(d=>{OV.lane=d;refresh()},()=>{OV.lane=null;OV.laneBad=true;refresh()});
+ hget(HQ+'totals&by=model&from='+startOfDay(NOW)+'&to='+NOW+'&'+tzQuery()).then(d=>{OV.cost=d;refresh()},()=>{OV.cost=null;OV.costBad=true;refresh()})}
+function ovRows(){
+ const items=attnItems(),needs=needsCount(),top=items[0];
+ const bad=provRows().filter(x=>x.status[0]==='bad');
+ const lane=arr(OV.lane&&OV.lane.totals),le=sum(lane.map(t=>n0(t.err))),ln=sum(lane.map(t=>n0(t.n)));
+ const rate=OV.lane?`${fmt(le)} of ${fmt(ln)} · ${errPctText({n:ln,err:le})}`:OV.laneBad?'<span title="History could not be read">—</span>':'Checking…';
+ const work=SESS.filter(s=>skey(s)==='working'||skey(s)==='background').length;
+ const subs=AGENTS.filter(a=>a.type!=='main'&&a.state==='running').length;
+ const fly=REQS.filter(r=>r.status==null).length;
+ const today=arr(OV.cost&&OV.cost.totals),inrange=liveRange()?[]:arr(HIST.tot&&HIST.tot.totals);
+ const noPrice={};today.concat(inrange).forEach(t=>{if(t.priced===false)noPrice[t.key]=1});
+ const un=Object.keys(noPrice).length;
+ let cost;
+ if(!OV.cost)cost=OV.costBad?'<span title="History could not be read">—</span>':'Checking…';
+ else{cost=`${usd(sum(today.map(t=>n0(t.cost_usd))))} today`;
+  if(!liveRange())cost+=` · ${usd(sum(inrange.map(t=>n0(t.cost_usd))))} in ${rangeText()}`;
+  if(un)cost+=` · partial: ${un} model${un>1?'s':''} ${un>1?'have':'has'} no list price`}
+ const plan=planCards()[0];
+ const q=(tag,body,sub,href)=>`<a class="attn-row ovrow" href="${href}"><span class="tag off">${tag}</span><div class="what"><div class="t">${body}</div>${sub?`<div class="m">${sub}</div>`:''}</div>${ic('chev')}</a>`;
+ return q('Needs you',needs?`${needs} item${needs>1?'s':''} · ${top?esc(top.t):'…'}`:'Nothing needs you.','','#needs-you')
+  +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${rate}`,'','#errors')
+  +q('Running',`${work} session${work===1?'':'s'} · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight`,'','#sessions')
+  +q('Cost',cost,plan?`${esc(plan.k)} ${plan.p!=null?plan.p+'%':'not reported'} · 5 h, resets ${plan.r}`:'','#usage')}
 const CH={metric:'req',focus:null,hover:null};
 const CM={
  req:{label:'Requests',val:b=>b.n,agg:bs=>sum(bs.map(b=>b.n)),f:v=>fmt(v),up:null,stack:1},
@@ -110,7 +109,8 @@ const upCell=()=>num(SNAP.started_ms)!=null?dur(NOW-SNAP.started_ms):'—';
 const cpuCell=()=>RT.cpu!=null?RT.cpu.toFixed(1)+'%':'—';
 PAGES.overview={title:'Overview',body:()=>
  head('Overview',liveRange()?'What huddle sees right now, kept in memory.':`Requests, tokens and cost for ${rangeText()}, from the history database. Sessions, jobs and providers below stay live.`)+
- reg('rstat',rangeStatus)+reg('kpis',overviewKpis)+
+ `<div class="card">${reg('qrows',ovRows)}</div>`+
+ reg('rstat',rangeStatus)+
  `<section>${secH('Needs you',reg('attn-n',()=>`<span class="note">${needsCount()} items</span>`),['needs-you','Show all'])}<div class="card">${reg('attn',attnList)}</div></section>`+
  `<section>${secH('Traffic',reg('bw',()=>`<span class="note">${liveRange()?'30-second':dur(ser().bw)} buckets, by provider</span>`),['requests','All requests'])}<div class="card chart">${reg('mtabs',mtabs)}<div class="chart-body"><div class="plot"><svg id="chart" role="img" aria-label="Traffic by provider over the selected range"></svg><div class="tip" id="tip"></div></div><div class="split">${reg('bars',bars)}</div></div></div></section>`+
  `<div class="g2e"><section>${secH('Providers',null,['providers','Details'])}<div class="card list">${reg('lanesmini',lanesMini)}</div></section>`+

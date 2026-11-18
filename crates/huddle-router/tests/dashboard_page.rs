@@ -497,7 +497,7 @@ fn k14_optional_providers_fold_into_one_quiet_row() {
         !items.contains("is not set up"),
         "an unset provider is no item"
     );
-    let list = page_between("function attnList()", "function overviewKpis");
+    let list = page_between("function attnList()", "const provOf=");
     assert!(list.contains("not set up (optional)"));
     assert!(list.contains("href=\"#providers\""));
     assert!(list.contains("Nothing needs you."));
@@ -744,7 +744,6 @@ fn d6_live_and_history_split_tokens_the_same() {
         "function buildRequests",
         "function buildModels",
         "function histRows",
-        "function overviewKpis",
     ] {
         let start = PAGE.find(site).unwrap_or_else(|| panic!("{site}"));
         let body = &PAGE[start..PAGE.len().min(start + 2500)];
@@ -1431,42 +1430,26 @@ fn d10_live_tail_pauses_while_scrolled() {
 }
 
 #[test]
-fn d7_cards_come_first_in_a_full_grid() {
+fn d7_the_overview_opens_with_the_four_rows() {
     let overview = page_between("PAGES.overview={", "after:()=>{bindChart()");
     let header = overview.find("head('Overview'").expect("header");
-    let kpis = overview.find("reg('kpis'").expect("kpis");
+    let rows = overview.find("reg('qrows'").expect("four rows");
     let needs = overview.find("secH('Needs you'").expect("needs you");
     let chart = overview.find("secH('Traffic'").expect("traffic");
     let provs = overview.find("secH('Providers'").expect("providers");
     let sess = overview.find("secH('Top sessions'").expect("top sessions");
-    assert!(header < kpis && kpis < needs && needs < chart && chart < provs);
+    assert!(header < rows && rows < needs && needs < chart && chart < provs);
     assert!(chart < sess, "the working sessions close the page");
-    let cards = page_between("function overviewKpis()", "const CH=");
-    assert!(cards.contains("kpis k8"), "eight cards in one grid class");
-    assert!(cards.contains(".slice(0,8)"), "never more than eight");
-    for label in [
-        "'Sessions'",
-        "'Requests'",
-        "'Tokens'",
-        "'Cost'",
-        "'Time to first token'",
-        "'Errors'",
-    ] {
-        assert!(cards.contains(label), "card {label}");
-    }
-    assert!(cards.contains("API price"), "the cost card says API price");
-    assert!(
-        cards.contains("planCards()"),
-        "plan cards come from the quota"
-    );
-    assert!(cards.contains("fillers"), "a short row fills to eight");
     let css = include_str!("../src/dashboard/style.css");
-    assert!(css.contains(".kpis.k8{grid-template-columns:repeat(4,"));
+    assert!(
+        css.contains("a.attn-row{"),
+        "the rows reuse the attn-row layout"
+    );
 }
 
 #[test]
 fn d7_needs_you_shows_five_then_show_all() {
-    let list = page_between("function attnList()", "function overviewKpis");
+    let list = page_between("function attnList()", "const provOf=");
     assert!(list.contains(".slice(0,5)"), "at most five items");
     assert!(list.contains("Show all"), "a Show all link");
     assert!(list.contains("#needs-you"), "it opens the Needs you page");
@@ -1548,6 +1531,282 @@ fn d7_overview_providers_use_the_providers_page_status() {
     assert!(
         core.contains("RT.path.state==='failing'"),
         "a failing Anthropic path reads Failing"
+    );
+}
+
+/// Runs the Overview's four-question block (`const OV=` up to `const CH=`) in bun, with the page
+/// globals the block reads passed in. `make(s)` returns `{rows, OV, load, s}`; `s.fetched` records
+/// every URL `loadOvCost` asks for, and `s.responses` maps a URL to its stub answer.
+fn run_ov_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let block = serde_json::to_string(&page_between("const OV=", "const CH=")).expect("block");
+    let script = format!(
+        "const BLOCK={block};\n\
+         const num=v=>typeof v==='number'&&isFinite(v)?v:null;\n\
+         const arr=v=>Array.isArray(v)?v:[];\n\
+         const n0=v=>num(v)||0;\n\
+         const sum=a=>a.reduce((x,y)=>x+y,0);\n\
+         const fmt=n=>num(n)==null?'—':n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));\n\
+         const usd=v=>num(v)==null?'—':'$'+(v>0&&v<0.01?v.toFixed(4):v.toFixed(2));\n\
+         const esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}}[c]));\n\
+         const errT=t=>{{if(!t.n)return '0.0%';const p=t.err/t.n*100;return (p>0&&p<0.1?p.toFixed(2):p.toFixed(1))+'%'}};\n\
+         const skey=s=>['needs_you','working','background','your_turn','done','idle'].includes(s.state)?s.state:'idle';\n\
+         const ic=n=>`<svg class=\"i i-${{n}}\"></svg>`;\n\
+         function make(s){{\n\
+          s.fetched=[];\n\
+          const made=new Function('needsCount','attnItems','provRows','planCards','errPctText','skey',\n\
+           'LOST','SESS','AGENTS','REQS','HIST','liveRange','rangeText','NOW','page',\n\
+           'sum','n0','arr','fmt','usd','esc','ic','HQ','hget','refresh','rfFresh','startOfDay','tzQuery',\n\
+           BLOCK+';return {{rows:ovRows,OV:OV,load:loadOvCost}}')(\n\
+            s.needsCount||(()=>(s.attnItems?s.attnItems().length:0)),s.attnItems||(()=>[]),\n\
+            s.provRows||(()=>[]),s.planCards||(()=>[]),errT,skey,\n\
+            !!s.LOST,s.SESS||[],s.AGENTS||[],s.REQS||[],s.HIST||{{}},()=>!!s.live,\n\
+            ()=>s.range||'the last 7 days',s.NOW||1794614400000,s.page||'overview',\n\
+            sum,n0,arr,fmt,usd,esc,ic,\n\
+            '/huddle-router/history?view=',\n\
+            u=>{{s.fetched.push(u);const r=s.responses&&s.responses[u];return r!=null?Promise.resolve(r):Promise.reject(new Error('no stub for '+u))}},\n\
+            ()=>{{}},()=>false,t=>s.NOW||1794614400000,()=>'tz_offset_min=120');\n\
+          return {{rows:made.rows,OV:made.OV,load:made.load,s:s}};\n\
+         }}\n\
+         (async()=>{{{body}}})();"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+#[test]
+fn x71_the_four_rows_answer_in_order() {
+    let block = page_between("const OV=", "const CH=");
+    assert!(
+        block.contains("function ovRows("),
+        "one renderer for the rows"
+    );
+    let v = run_ov_script(
+        "const m=make({attnItems:()=>[\n\
+          {tag:'Anthropic',t:'Anthropic is not answering',k:'bad'},\n\
+          {tag:'Jobs',t:'1 job waits for review',k:'warn'}],\n\
+         provRows:()=>[{status:['ok','Working']},{status:['bad','Failing']}],\n\
+         planCards:()=>[{k:'Claude plan',p:23,r:'in 3 h'}],\n\
+         SESS:[{state:'working'},{state:'background'},{state:'your_turn'},{state:'idle'}],\n\
+         AGENTS:[{type:'main',state:'running'},{type:'sub',state:'running'},{type:'sub',state:'running'},{type:'sub',state:'done'}],\n\
+         REQS:[{status:200},{status:null},{status:null}],live:true});\n\
+         m.OV.lane={totals:[{key:'zai',n:120,err:3},{key:'anthropic',n:0,err:0}]};\n\
+         m.OV.cost={totals:[{key:'a',n:10,cost_usd:1.5,priced:true},{key:'b',n:4,cost_usd:0,priced:false}]};\n\
+         const html=m.rows();\n\
+         const at=q=>html.indexOf('<span class=\"tag off\">'+q+'</span>');\n\
+         const hrefs=[...html.matchAll(/href=\"#([a-z-]+)\"/g)].map(x=>x[1]);\n\
+         console.log(JSON.stringify({html,needs:at('Needs you'),health:at('Healthy'),run:at('Running'),cost:at('Cost'),hrefs}));",
+    );
+    let html = v["html"].as_str().expect("html");
+    for name in ["needs", "health", "run", "cost"] {
+        assert!(v[name].as_i64().unwrap() >= 0, "the {name} row renders");
+    }
+    let (needs, health, run, cost) = (
+        v["needs"].as_i64().unwrap(),
+        v["health"].as_i64().unwrap(),
+        v["run"].as_i64().unwrap(),
+        v["cost"].as_i64().unwrap(),
+    );
+    assert!(
+        needs < health && health < run && run < cost,
+        "the four questions answer in order"
+    );
+    let hrefs: Vec<&str> = v["hrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hrefs,
+        ["needs-you", "errors", "sessions", "usage"],
+        "each row opens its page"
+    );
+    assert!(
+        html.contains("2 items · Anthropic is not answering"),
+        "needs you names the count and the top item: {html}"
+    );
+    assert!(
+        html.contains("Router up · 1 provider failing · 3 of 120 · 2.5%"),
+        "health reads router, providers and the 15 minute rate: {html}"
+    );
+    assert!(
+        html.contains("2 sessions · 2 subagents running · 2 in flight"),
+        "running reads sessions, subagents and requests in flight: {html}"
+    );
+    assert!(
+        html.contains("$1.50 today · partial: 1 model has no list price"),
+        "cost reads today's API price and says partial: {html}"
+    );
+    assert!(
+        html.contains("Claude plan 23% · 5 h, resets in 3 h"),
+        "the cost row carries the plan line: {html}"
+    );
+}
+
+#[test]
+fn x71_cost_says_partial_when_a_model_has_no_price() {
+    let v = run_ov_script(
+        "const m=make({live:false,range:'the last 7 days',HIST:{tot:{totals:[\n\
+          {key:'b',n:1,cost_usd:0,priced:false},{key:'d',n:3,cost_usd:3,priced:true}]}}});\n\
+         m.OV.cost={totals:[{key:'a',n:5,cost_usd:2,priced:true},{key:'b',n:1,cost_usd:0,priced:false},{key:'c',n:2,cost_usd:0,priced:false}]};\n\
+         const html=m.rows();\n\
+         const m2=make({live:false,range:'the last 7 days',HIST:{tot:{totals:[{key:'a',n:5,cost_usd:2,priced:true}]}}});\n\
+         m2.OV.cost={totals:[{key:'a',n:5,cost_usd:2,priced:true}]};\n\
+         const priced=m2.rows();\n\
+         console.log(JSON.stringify({html,priced}));",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("$2.00 today · $3.00 in the last 7 days"),
+        "today and the range are both priced: {html}"
+    );
+    assert!(
+        html.contains("partial: 2 models have no list price"),
+        "the same model counts once across today and range: {html}"
+    );
+    let priced = v["priced"].as_str().expect("priced");
+    assert!(
+        !priced.contains("partial"),
+        "a fully priced set says nothing about partial: {priced}"
+    );
+}
+
+#[test]
+fn x71_your_turn_is_not_working() {
+    let block = page_between("const OV=", "const CH=");
+    assert!(
+        block.contains("skey(s)==='working'||skey(s)==='background'"),
+        "the running count keeps to working and background"
+    );
+    assert!(!block.contains("sstate("), "the folded state is not used");
+    let v = run_ov_script(
+        "const m=make({SESS:[{state:'working'},{state:'your_turn'},{state:'your_turn'},{state:'background'}],live:true});\n\
+         const html=m.rows();\n\
+         console.log(JSON.stringify({html}));",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("2 sessions"),
+        "a session that ended its turn is not working: {html}"
+    );
+    assert!(!html.contains("4 sessions"), "{html}");
+}
+
+#[test]
+fn x71_an_unknown_plan_percentage_reads_not_reported_and_draws_no_bar() {
+    let block = page_between("const OV=", "const CH=");
+    assert!(!block.contains("meter"), "the rows draw no meter bar");
+    let card = page_between("function planCard(", "function planCards");
+    assert!(
+        card.contains("Math.round(p):null"),
+        "an unknown percentage stays null"
+    );
+    assert!(card.contains("not reported"), "the week reads not reported");
+    let v = run_ov_script(
+        "const m=make({planCards:()=>[{k:'Claude plan',p:null,r:'—'}],live:true});\n\
+         const html=m.rows();\n\
+         console.log(JSON.stringify({html,bar:html.includes('meter')||html.includes('width:'),zero:html.includes('Claude plan 0%')}));",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("Claude plan not reported · 5 h, resets —"),
+        "an unknown percentage reads not reported: {html}"
+    );
+    assert!(!v["bar"].as_bool().unwrap(), "no bar is drawn: {html}");
+    assert!(!v["zero"].as_bool().unwrap(), "never a 0: {html}");
+}
+
+#[test]
+fn x71_the_error_rate_comes_from_the_history_totals_not_the_ring() {
+    let block = page_between("const OV=", "const CH=");
+    assert!(
+        block.contains("totals&by=lane&range=15m"),
+        "loadOvCost asks the lane totals"
+    );
+    assert!(
+        block.contains("totals&by=model&from=") && block.contains("tzQuery()"),
+        "loadOvCost asks today's totals with the zone offset"
+    );
+    for ring in ["RCNT", "BK", "recent"] {
+        assert!(!block.contains(ring), "{ring} is not the rate's source");
+    }
+    let v = run_ov_script(
+        "const m=make({REQS:[{status:500},{status:200},{status:null}],live:true});\n\
+         m.OV.lane={totals:[{key:'zai',n:100,err:2}]};\n\
+         m.OV.cost={totals:[{key:'a',n:100,cost_usd:1,priced:true}]};\n\
+         const html=m.rows();\n\
+         m.load();\n\
+         console.log(JSON.stringify({html,fetched:m.s.fetched}));",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("2 of 100 · 2.0%"),
+        "the rate sums the lane totals: {html}"
+    );
+    assert!(!html.contains("500"), "no request row leaks in: {html}");
+    let fetched: Vec<&str> = v["fetched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        fetched
+            .iter()
+            .any(|u| u.ends_with("totals&by=lane&range=15m")),
+        "{fetched:?}"
+    );
+    assert!(
+        fetched.iter().any(|u| u.contains("totals&by=model&from=")
+            && u.contains("to=")
+            && u.contains("tz_offset_min=120")),
+        "{fetched:?}"
+    );
+}
+
+#[test]
+fn x71_the_kpi_grid_is_gone() {
+    let overview = include_str!("../src/dashboard/pages/overview.js");
+    assert!(
+        !overview.contains("overviewKpis"),
+        "the KPI builder is deleted"
+    );
+    assert!(
+        !overview.contains("errorSplit"),
+        "its error split is deleted"
+    );
+    assert!(
+        !overview.contains("kpiGrid"),
+        "the Overview builds no KPI grid"
+    );
+    assert!(!overview.contains("reg('kpis'"), "no kpis region");
+    let css = include_str!("../src/dashboard/style.css");
+    assert!(!css.contains(".kpis.k8"), "the k8 grid style is deleted");
+    let body = page_between("PAGES.overview=", "after:()=>{bindChart()");
+    assert!(body.contains("reg('qrows'"), "the four rows region stays");
+    assert!(
+        !body.contains("card kpis"),
+        "the page opens with the rows card"
     );
 }
 
@@ -1923,7 +2182,10 @@ fn j1_models_page_reads_ttft_from_totals() {
         !rows.contains("Math.max(l.p95"),
         "a range p95 is never the max of bucket p95s"
     );
-    assert!(PAGE.contains("p95=live?wp(r=>r.p95):num(HIST.tot&&HIST.tot.ttft_p95)"));
+    assert!(
+        PAGE.contains("const RM=()=>liveRange()?MODELS:histRows()"),
+        "live reads the ring's rows, history the totals rows"
+    );
 }
 
 #[test]
