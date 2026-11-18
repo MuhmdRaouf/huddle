@@ -3,7 +3,7 @@ use huddle_config::paths::Paths;
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
 use huddle_pki::leaf::LeafCache;
 use huddle_router::connect::{
-    ConnectCtx, Decrypt, DialFn, DrainOutcome, TunnelTracker, connect_handler,
+    ConnectCtx, Decrypt, DialFn, DrainOutcome, TUNNEL_IDLE, TunnelTracker, connect_handler,
 };
 use huddle_router::dispatch::{Router, RouterConfig};
 use huddle_router::live::HistorySink;
@@ -70,6 +70,7 @@ async fn rig(dir: PathBuf, seen: Arc<Mutex<Vec<String>>>, dial: Option<DialFn>) 
     ));
     let tunnels = TunnelTracker::new();
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         log: Arc::new(|_| {}),
         env: Env::with(&[]),
         dial,

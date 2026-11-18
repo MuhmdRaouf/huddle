@@ -4,7 +4,7 @@ use huddle_config::env::Env;
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
 use huddle_pki::leaf::LeafCache;
 use huddle_router::anthropic::{AnthropicPath, STREAM_HEAD_BYTES};
-use huddle_router::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
+use huddle_router::connect::{ConnectCtx, Decrypt, TUNNEL_IDLE, TunnelTracker, connect_handler};
 use huddle_router::server::{BODY_LIMIT, Handler, ServerLimits, bind, full_body, serve};
 use huddle_router::upstream::{
     IDLE_TIMEOUT, REPLAY_PREFIX, RequestBody, SEND_WINDOW, StreamedBody, UpstreamClient,
@@ -135,6 +135,7 @@ async fn rig_with_lane(
     let intercept = path.intercept_handler();
     let leaf = Arc::new(LeafCache::new(dir, Arc::new(|_| {})));
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         log: Arc::new(|_| {}),
         env: Env::with(&[]),
         dial: None,

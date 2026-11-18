@@ -14,7 +14,7 @@ use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -39,8 +39,8 @@ use crate::dial;
 use crate::lane::Logger;
 use crate::server::{Handler, RespBody, ServerLimits, anthropic_error, empty_body};
 use crate::trace::{Phase as DialPhase, Target, Trace};
-use crate::upstream::FailureCode;
-use crate::watched::Watched;
+use crate::upstream::{FailureCode, IDLE_TIMEOUT};
+use crate::watched::{Watched, quiet_for};
 
 /// A direct dial to a name that resolves nowhere gives up after this long.
 const LOCAL_DIAL_DEADLINE: Duration = Duration::from_secs(10);
@@ -49,6 +49,10 @@ const LOCAL_DIAL_DEADLINE: Duration = Duration::from_secs(10);
 /// router cannot tell an idle keep-alive tunnel from a quiet one, and a client retries on the
 /// router that took over.
 pub const DRAIN_QUIET: Duration = Duration::from_secs(3);
+
+/// A blind tunnel or WebSocket relay that moves no byte in either direction for this long is
+/// closed: it equals the silence the router allows an upstream answer.
+pub const TUNNEL_IDLE: Duration = IDLE_TIMEOUT;
 
 /// A blind tunnel through a proxy gives the proxy this long to answer CONNECT.
 const PROXY_DIAL_DEADLINE: Duration = Duration::from_secs(600);
@@ -103,6 +107,8 @@ pub struct ConnectCtx {
     pub decrypt: Option<Arc<Decrypt>>,
     /// Where the line of a CONNECT answered 502 goes.
     pub log: Logger,
+    /// A blind tunnel that moves no byte for this long is closed.
+    pub idle: Duration,
 }
 
 /// Serves a CONNECT. Called only for CONNECT. A refusal or a failed dial answers before any 200,
@@ -164,6 +170,7 @@ async fn connect(
         // it.
         let guard = ctx.tunnels.track();
         let mut phase_rx = ctx.tunnels.phase_signal();
+        let idle = ctx.idle;
         tokio::spawn(async move {
             let _guard = guard;
             let Ok(upgraded) = upgraded.await else {
@@ -177,6 +184,7 @@ async fn connect(
                 _ = tokio::io::copy_bidirectional(&mut client, &mut target) => {}
                 _ = phase_rx.wait_for(|phase| *phase == Phase::Closing) => {}
                 _ = quiet_while_draining(quiet_rx, &activity) => {}
+                _ = quiet_for(&activity, idle) => {}
             }
         });
     }
@@ -251,15 +259,7 @@ async fn quiet_while_draining(mut phase_rx: watch::Receiver<Phase>, activity: &A
     {
         return std::future::pending().await;
     }
-    let mut seen = activity.load(Ordering::Relaxed);
-    loop {
-        tokio::time::sleep(DRAIN_QUIET).await;
-        let now = activity.load(Ordering::Relaxed);
-        if now == seen {
-            return;
-        }
-        seen = now;
-    }
+    quiet_for(activity, DRAIN_QUIET).await
 }
 
 /// Drives one HTTP/1.1 connection to its end. On a drain the answer in flight finishes and an

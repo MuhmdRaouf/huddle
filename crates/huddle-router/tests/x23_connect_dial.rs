@@ -1,5 +1,5 @@
 use huddle_config::env::Env;
-use huddle_router::connect::{ConnectCtx, DialFn, TunnelTracker, connect_handler};
+use huddle_router::connect::{ConnectCtx, DialFn, TUNNEL_IDLE, TunnelTracker, connect_handler};
 use huddle_router::server::{ServerLimits, bind, serve};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,6 +11,7 @@ const TARGET: &str = "secret-host.example:443";
 
 async fn router(dial: Option<DialFn>, lines: Arc<Mutex<Vec<String>>>) -> u16 {
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         log: Arc::new(move |l| lines.lock().expect("lines").push(l)),
         env: Env::with(&[]),
         dial,

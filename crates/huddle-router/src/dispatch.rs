@@ -389,6 +389,7 @@ impl Router {
             env: self.env.clone(),
             dial: None,
             log: Arc::clone(&self.log),
+            idle: self.client.idle(),
             tunnels: Arc::clone(&self.tunnels),
             decrypt: Some(Arc::new(Decrypt::new(
                 Arc::new(LeafCache::new(

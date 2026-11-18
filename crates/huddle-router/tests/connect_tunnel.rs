@@ -1,5 +1,7 @@
 use huddle_config::env::Env;
-use huddle_router::connect::{ConnectCtx, DialFn, DrainOutcome, TunnelTracker, connect_handler};
+use huddle_router::connect::{
+    ConnectCtx, DialFn, DrainOutcome, TUNNEL_IDLE, TunnelTracker, connect_handler,
+};
 use huddle_router::server::{ServerLimits, bind, serve};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +31,7 @@ fn dial_to(port: u16) -> DialFn {
 
 async fn router(dial: Option<DialFn>, tunnels: Arc<TunnelTracker>) -> u16 {
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         log: Arc::new(|_| {}),
         env: Env::with(&[]),
         dial,
@@ -268,6 +271,7 @@ async fn l61_a_failed_connect_dial_logs_one_line() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         env: Env::with(&[]),
         dial: Some(refused),
         tunnels: TunnelTracker::new(),
@@ -303,6 +307,7 @@ async fn l62_a_dial_failure_names_its_code() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();
     let ctx = Arc::new(ConnectCtx {
+        idle: TUNNEL_IDLE,
         env: Env::with(&[]),
         dial: Some(refused),
         tunnels: TunnelTracker::new(),
