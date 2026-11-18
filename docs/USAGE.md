@@ -69,7 +69,7 @@ Inside Claude Code the plugin's commands run the words for you. The launcher ans
 
 | Path | What writes it | Who reads it |
 |---|---|---|
-| `~/.config/huddle/config.toml` | `setup --install` writes the commented defaults once; `add-dashboard-host` and `remove-dashboard-host` edit `dashboard.hosts` in place, keeping your comments; `capture` sets `[capture] enabled`; you edit `[history] keep_days` (90 by default) and `[capture] keep_days` (7) and `max_mb` (2048) | The daemon |
+| `~/.config/huddle/config.toml` | `setup --install` writes the commented defaults once; `add-dashboard-host` and `remove-dashboard-host` edit `dashboard.hosts` in place, keeping your comments; `capture` sets `[capture] enabled`; you edit `[history] keep_days` (90 by default), `[router] http2` (`true` by default: HTTP/2 to Anthropic when it offers it; `false` keeps HTTP/1.1; read at router start) and `[capture] keep_days` (7) and `max_mb` (2048) | The daemon |
 | `~/.config/huddle/providers.toml` | `provider <p> setup` and `remove`: the enabled providers, edited in place | The daemon, re-read every 2 s |
 | `~/.config/huddle/harnesses.toml` | You: one entry per extra CLI | `setup`, `run`, `status`, the driver |
 | `~/.local/share/huddle/bin/` | The launcher on `/huddle:setup`: `huddle-<version>` and the `huddle` link to it | Every word and hook |

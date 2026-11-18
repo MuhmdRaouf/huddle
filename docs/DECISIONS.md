@@ -140,3 +140,13 @@ The loopback alone lets any local process call every tool, `huddle_run` included
 - The tools need the router up: it is the one process that already holds the history and the quota.
 - The server is named `huddle`, so tool names read `mcp__plugin_huddle_huddle__huddle_run`.
 - The `headersHelper` finds the binary the way the session hook does: `HUDDLE_DATA_HOME`, else `XDG_DATA_HOME/huddle`, else `~/.local/share/huddle`. It reads the variables inside `sh`, because Claude Code expands `${...}` in the file before the shell sees it.
+
+## D18: HTTP/2 to the API host only
+
+The router offers `h2` by ALPN to the Anthropic host alone, and only when `[router] http2` is on (the default). One HTTP/2 connection carries every session's requests as streams, so a burst neither dials once per request nor meets a stale pooled socket. A cold burst dials once: the first request leads the dial and the rest wait for it, then ride its connection; a host that answers with HTTP/1.1 is remembered and dials side by side as before.
+
+- Provider lanes stay on HTTP/1.1: their hosts are many, their traffic is small, and each has its own failure rules.
+- A WebSocket upgrade cannot ride HTTP/2, so it dials HTTP/1.1 in a pool of its own.
+- One stream's failure never ends the shared connection; a connection that is no longer ready leaves the pool and the next request dials a new one.
+- A request body that stops short (a cancelled or stalled upload) ends its stream with a reset, never with `END_STREAM`, so the API host never takes a cut body for a whole one.
+- The pre-dial when a decrypted tunnel opens leads the host's dial too: the requests that arrive meanwhile ride its connection.

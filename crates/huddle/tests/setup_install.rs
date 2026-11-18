@@ -220,6 +220,7 @@ fn t2_install_writes_config_toml_with_defaults_and_never_rewrites_it() {
     assert_eq!(first.status.code(), Some(0));
     let text = fs::read_to_string(&config).expect("config.toml");
     assert!(text.contains("keep_days = 90"), "{text}");
+    assert!(text.contains("http2 = true"), "{text}");
     assert!(text.contains('#'), "{text}");
 
     fs::write(&config, "[history]\nkeep_days = 7\n").expect("edit");

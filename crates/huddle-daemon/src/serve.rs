@@ -26,7 +26,7 @@ use huddle_procs::fds;
 use huddle_procs::live::start_token;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dashboard::{Dashboard, DashboardInputs};
-use huddle_router::dispatch::{McpMount, Router, RouterConfig};
+use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
 use huddle_router::health::FdGauge;
 use huddle_router::keycache::sources_for;
 use huddle_router::quota::{QuotaFetcher, catalog_urls};
@@ -43,6 +43,7 @@ use crate::periodic::{Job, Runner, Schedule};
 use crate::reload::{
     CaptureState, CaptureWatch, DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction,
 };
+use crate::router_settings;
 use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
 use crate::start::{RouterRecord, read_record, spawn_serve};
@@ -511,7 +512,13 @@ async fn engine(
         Err(error) => log(format!("huddle-router: history: {error}")),
     }
     let history = Arc::new(HistoryBridge::start(&history_db));
-    let router = Router::new(
+    let http2 = tokio::task::spawn_blocking({
+        let config = dashboard_hosts::config_path(&paths);
+        move || router_settings::http2_enabled(&config)
+    })
+    .await
+    .unwrap_or(true);
+    let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
             paths: paths.clone(),
@@ -530,6 +537,10 @@ async fn engine(
             )),
         },
         &initial_enabled,
+        Tuning {
+            http2,
+            ..Tuning::default()
+        },
     );
     // The lines logged before the router existed join the dashboard's recent events, and the
     // lines after them reach it through the router's own log.

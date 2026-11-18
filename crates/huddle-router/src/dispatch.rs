@@ -137,11 +137,13 @@ fn human_duration(ms: u64) -> String {
     }
 }
 
-/// The router's timings a test may shorten: the probe's rounds and the upstream silence budget.
+/// The router's timings a test may shorten, the probe's rounds and the upstream silence budget,
+/// and whether the API host is offered HTTP/2 (`[router] http2`).
 #[derive(Debug, Clone, Copy)]
 pub struct Tuning {
     pub probe: ProbeTiming,
     pub idle: std::time::Duration,
+    pub http2: bool,
 }
 
 impl Default for Tuning {
@@ -149,6 +151,7 @@ impl Default for Tuning {
         Tuning {
             probe: ProbeTiming::default(),
             idle: IDLE_TIMEOUT,
+            http2: true,
         }
     }
 }
@@ -259,7 +262,8 @@ impl Router {
         let roots = log_failures(roots_of(&log), Arc::clone(&log));
         let client = Arc::new(
             UpstreamClient::lazy(config.env.clone(), tuning.idle, roots)
-                .with_api_host(&config.anthropic_url),
+                .with_api_host(&config.anthropic_url)
+                .with_http2(tuning.http2),
         );
         let tunnels = TunnelTracker::new();
         let connections = TunnelTracker::new();

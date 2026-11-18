@@ -10,6 +10,7 @@ pub mod output;
 pub mod periodic;
 pub mod read_cache;
 pub mod reload;
+pub mod router_settings;
 pub mod rss;
 pub mod serve;
 pub mod singleton;

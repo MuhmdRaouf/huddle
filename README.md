@@ -413,6 +413,10 @@ panic, so the router's request paths never panic.
    then by the longest model prefix.
 4. A `claude-*` model, or a model no lane claims, reaches Anthropic unchanged except the
    hop-by-hop headers and `accept-encoding: identity`, so its answer is read for tokens.
+   When Anthropic offers HTTP/2, every session's requests share one HTTP/2 connection;
+   otherwise each request rides its own HTTP/1.1 socket. `[router] http2 = false` in
+   `config.toml` keeps HTTP/1.1, from the next router start. A WebSocket upgrade and every
+   provider lane always use HTTP/1.1.
 5. A provider request is forwarded unchanged except the destination, the key
    swap and the hop-by-hop headers. Qwen's `context_management` field is the one
    body edit.

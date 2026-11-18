@@ -1,11 +1,13 @@
 //! huddle-router: upstream.
 //!
-//! The keep-alive HTTP/1.1 client for upstream calls. One request is one attempt on a pooled or
-//! fresh connection, retried once on a fresh connection when a reused socket died before the
-//! whole body was handed over; the body goes out in small frames so the last-byte moment is
-//! known; transport failures carry errno-style codes. The proxy environment applies: a target
-//! whose proxy variable names a proxy rides a CONNECT tunnel, and a value naming huddle-router
-//! itself is no proxy.
+//! The keep-alive client for upstream calls: HTTP/2 to the API host when it offers `h2` by ALPN,
+//! with every request a stream of one shared connection, and HTTP/1.1 everywhere else, one
+//! request per pooled socket. One request is one attempt on a pooled or fresh connection,
+//! retried once on a fresh connection when a reused socket died before the whole body was
+//! handed over; the body goes out in small frames so the last-byte moment is known; transport
+//! failures carry errno-style codes. The proxy environment applies: a target whose proxy
+//! variable names a proxy rides a CONNECT tunnel, and a value naming huddle-router itself is no
+//! proxy.
 
 use std::collections::{HashMap, VecDeque};
 use std::error::Error as StdError;
@@ -13,7 +15,7 @@ use std::fmt;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -23,16 +25,18 @@ use crate::trace::{Conn, Phase, Side, Target, Trace};
 use huddle_config::env::Env;
 use huddle_config::paths::DEFAULT_ROUTER_PORT;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::client::conn::http1::{SendRequest, handshake};
-use hyper::header::{CONNECTION, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Error as HyperError, Method, Request, StatusCode, Uri};
-use hyper_util::rt::TokioIo;
+use hyper::client::conn::{http1, http2};
+use hyper::header::{
+    CONNECTION, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue, UPGRADE,
+};
+use hyper::{Error as HyperError, Method, Request, Response, StatusCode, Uri};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, mpsc, watch};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
@@ -46,6 +50,10 @@ const API_IDLE_PER_HOST: usize = 64;
 const MAX_IDLE_TOTAL: usize = 256;
 /// An idle connection older than this is discarded when another returns and on checkout.
 const IDLE_CONN_TTL: Duration = Duration::from_secs(90);
+/// The streams one HTTP/2 connection carries at once before the next request dials another:
+/// RFC 9113 asks servers to allow at least 100, and a stream past the peer's limit would queue
+/// silently instead of starting.
+const MAX_STREAMS_PER_CONN: usize = 100;
 /// The largest body slice handed to the wire in one frame.
 const FRAME: usize = 64 * 1024;
 
@@ -718,6 +726,9 @@ impl Body for AttemptBody {
                 Poll::Ready(Some(Ok(Frame::data(chunk))))
             }
             Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            // A pump that ends short was stopped: an error makes HTTP/2 reset the stream, where
+            // a clean end would send END_STREAM on a short body.
+            Poll::Ready(None) if this.sent < this.total => Poll::Ready(Some(Err(BodyDropped))),
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => {
                 this.handed.wait_for_chunk();
@@ -832,20 +843,111 @@ impl Dial {
     }
 }
 
+/// The request side of a connection: one request at a time on HTTP/1.1, a stream per request on
+/// a shared HTTP/2 connection.
+enum Sender {
+    Http1(http1::SendRequest<AttemptBody>),
+    Http2(http2::SendRequest<AttemptBody>),
+}
+
+impl Sender {
+    fn is_ready(&self) -> bool {
+        match self {
+            Sender::Http1(sender) => sender.is_ready(),
+            Sender::Http2(sender) => sender.is_ready(),
+        }
+    }
+
+    /// Waits until the connection task can carry a request; an error means it closed.
+    async fn ready(&mut self) -> Result<(), HyperError> {
+        match self {
+            Sender::Http1(sender) => sender.ready().await,
+            Sender::Http2(sender) => sender.ready().await,
+        }
+    }
+
+    /// Whether other requests ride the same connection at the same time.
+    fn is_shared(&self) -> bool {
+        matches!(self, Sender::Http2(_))
+    }
+
+    async fn send_request(
+        &mut self,
+        request: Request<AttemptBody>,
+    ) -> Result<Response<Incoming>, HyperError> {
+        match self {
+            Sender::Http1(sender) => sender.send_request(request).await,
+            Sender::Http2(sender) => sender.send_request(request).await,
+        }
+    }
+}
+
 /// A connected socket's sender, the task that drives it, its pool permit and how it was dialled.
 struct Live {
-    sender: SendRequest<AttemptBody>,
-    /// Ends the connection's task; a failed attempt aborts it so the socket closes at once.
+    sender: Sender,
+    /// Ends the connection's task; a failed HTTP/1.1 attempt aborts it so the socket closes at
+    /// once. A shared HTTP/2 connection's task is never aborted by one stream.
     task: tokio::task::AbortHandle,
-    permit: OwnedSemaphorePermit,
+    /// One permit per connection: every stream of a shared connection holds the same one.
+    permit: Arc<OwnedSemaphorePermit>,
     dial: Dial,
     /// Every byte the socket has read, across all the requests it carried.
     read: Arc<AtomicU64>,
+    /// The open-stream count this request holds on a shared connection; `None` on HTTP/1.1.
+    stream: Option<StreamSlot>,
+}
+
+/// One open stream of a shared connection: it counts while it lives.
+struct StreamSlot(Arc<AtomicUsize>);
+
+impl StreamSlot {
+    fn open(streams: &Arc<AtomicUsize>) -> StreamSlot {
+        streams.fetch_add(1, Ordering::Relaxed);
+        StreamSlot(Arc::clone(streams))
+    }
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct IdleConn {
     live: Live,
     returned_at: Instant,
+}
+
+/// An HTTP/2 connection that stays in the pool while it is ready; each request rides a clone of
+/// its sender as one stream.
+struct SharedConn {
+    sender: http2::SendRequest<AttemptBody>,
+    task: tokio::task::AbortHandle,
+    permit: Arc<OwnedSemaphorePermit>,
+    dial: Dial,
+    read: Arc<AtomicU64>,
+    /// The streams open on it now.
+    streams: Arc<AtomicUsize>,
+    /// When a stream last started on it; past the idle time it leaves the pool.
+    last_used: Instant,
+}
+
+impl SharedConn {
+    fn has_room(&self) -> bool {
+        self.streams.load(Ordering::Relaxed) < MAX_STREAMS_PER_CONN
+    }
+
+    fn stream(&mut self) -> Live {
+        self.last_used = Instant::now();
+        Live {
+            sender: Sender::Http2(self.sender.clone()),
+            task: self.task.clone(),
+            permit: Arc::clone(&self.permit),
+            dial: self.dial,
+            read: Arc::clone(&self.read),
+            stream: Some(StreamSlot::open(&self.streams)),
+        }
+    }
 }
 
 /// A dial that failed: the error and where the attempt stood.
@@ -856,17 +958,28 @@ struct DialError {
 
 struct HostPool {
     idle: Vec<IdleConn>,
+    /// The host's HTTP/2 connections; one, unless one stopped being ready or filled up and
+    /// another was dialled.
+    shared: Vec<SharedConn>,
     permits: Arc<Semaphore>,
     /// Set while a pre-dial for this host is running.
     warming: bool,
+    /// Set while one request dials an HTTP/2-offering connection; the requests that arrive
+    /// meanwhile wait for its end and ride its connection, so a burst dials once.
+    dialing: Option<watch::Receiver<()>>,
+    /// The host answered an HTTP/2 offer with HTTP/1.1: its dials run side by side, unled.
+    http1_only: bool,
 }
 
 impl HostPool {
     fn new() -> HostPool {
         HostPool {
             idle: Vec::new(),
+            shared: Vec::new(),
             permits: Arc::new(Semaphore::new(MAX_CONNS_PER_HOST)),
             warming: false,
+            dialing: None,
+            http1_only: false,
         }
     }
 }
@@ -881,6 +994,31 @@ impl Drop for WarmingGuard<'_> {
     fn drop(&mut self) {
         if let Some(host) = lock_pools(self.pool).get_mut(self.key) {
             host.warming = false;
+        }
+    }
+}
+
+/// What the pool offers an attempt: a connection to ride, the end of another request's dial to
+/// wait for, the lead of the host's next dial, or a dial of its own.
+enum Claim {
+    Ride(Live),
+    Wait(watch::Receiver<()>),
+    Lead(DialLead),
+    Dial,
+}
+
+/// The lead of an HTTP/2-offering dial: dropping it, whatever the dial's outcome, wakes every
+/// request waiting on it.
+struct DialLead {
+    pool: Arc<Mutex<HashMap<String, HostPool>>>,
+    key: String,
+    _done: watch::Sender<()>,
+}
+
+impl Drop for DialLead {
+    fn drop(&mut self) {
+        if let Some(host) = lock_pools(&self.pool).get_mut(&self.key) {
+            host.dialing = None;
         }
     }
 }
@@ -902,6 +1040,7 @@ fn push_idle(
 ) {
     for pool in pools.values_mut() {
         pool.idle.retain(|idle| idle.returned_at.elapsed() <= ttl);
+        pool.shared.retain(|conn| conn.last_used.elapsed() <= ttl);
     }
     let host = pools.entry(key).or_insert_with(HostPool::new);
     host.idle.push(conn);
@@ -1318,9 +1457,16 @@ pub fn log_failures(source: RootsSource, log: Arc<dyn Fn(String) + Send + Sync>)
     })
 }
 
-/// The TLS client config: ready at build, or read from a [`RootsSource`] by the first TLS dial.
+/// The two TLS client configs over the same roots: one offers `h2` and `http/1.1` by ALPN, the
+/// other `http/1.1` only.
+struct Connectors {
+    http2: TlsConnector,
+    http1: TlsConnector,
+}
+
+/// The TLS client configs: ready at build, or read from a [`RootsSource`] by the first TLS dial.
 struct TlsSlot {
-    connector: OnceCell<TlsConnector>,
+    connector: OnceCell<Connectors>,
     source: Option<RootsSource>,
 }
 
@@ -1344,7 +1490,7 @@ impl TlsSlot {
     /// waiting on it, fails that request as `ECERT`, and is not kept: the next call reads again.
     /// A `tls_connector` that yields nothing fails the request as an upstream error and is
     /// not a trust-store failure.
-    async fn get(&self) -> io::Result<&TlsConnector> {
+    async fn get(&self) -> io::Result<&Connectors> {
         let Some(source) = &self.source else {
             return self
                 .connector
@@ -1391,6 +1537,8 @@ pub struct UpstreamClient {
     idle: Duration,
     idle_ttl: Duration,
     api_origin: Option<String>,
+    /// Whether the API host is offered HTTP/2.
+    http2: bool,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     resolver: Resolver,
     tls_deadline: Duration,
@@ -1404,6 +1552,7 @@ impl UpstreamClient {
             idle: cfg.idle,
             idle_ttl: IDLE_CONN_TTL,
             api_origin: None,
+            http2: true,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
@@ -1419,6 +1568,7 @@ impl UpstreamClient {
             idle,
             idle_ttl: IDLE_CONN_TTL,
             api_origin: None,
+            http2: true,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
@@ -1431,11 +1581,25 @@ impl UpstreamClient {
         self
     }
 
+    /// The same client offering HTTP/2 to the API host when `on`, HTTP/1.1 only when not.
+    pub fn with_http2(mut self, on: bool) -> UpstreamClient {
+        self.http2 = on;
+        self
+    }
+
+    /// Whether the host `key` names is the API host.
+    fn is_api(&self, key: &str) -> bool {
+        self.api_origin
+            .as_ref()
+            .is_some_and(|origin| key.starts_with(origin.as_str()))
+    }
+
     /// How many idle sockets the pool keeps for the host `key` names.
     fn idle_cap(&self, key: &str) -> usize {
-        match &self.api_origin {
-            Some(origin) if key.starts_with(origin.as_str()) => API_IDLE_PER_HOST,
-            _ => MAX_IDLE_PER_HOST,
+        if self.is_api(key) {
+            API_IDLE_PER_HOST
+        } else {
+            MAX_IDLE_PER_HOST
         }
     }
 
@@ -1492,28 +1656,105 @@ impl UpstreamClient {
         fresh: bool,
     ) -> Result<UpstreamAnswer, AttemptFailure> {
         let proxy = proxy_for(&req.url, &self.env);
-        let Some(key) = pool_key(&req.url, proxy.as_ref()) else {
+        let Some(mut key) = pool_key(&req.url, proxy.as_ref()) else {
             return Err(dial_failure(FailureCode::EUpstream));
         };
-        if !fresh && let Some(conn) = self.checkout(&key) {
-            return self.drive(conn.live, true, true, &key, req).await;
+        let mut offer_http2 = self.http2 && self.is_api(&key);
+        // A WebSocket cannot ride HTTP/2: an upgrade dials HTTP/1.1, in a pool of its own.
+        if offer_http2 && req.headers.contains_key(UPGRADE) {
+            offer_http2 = false;
+            key.push_str("|h1");
         }
-        let live = self.fresh(&key, &req.url, proxy.as_ref()).await?;
-        self.drive(live, false, !fresh, &key, req).await
-    }
-
-    /// Pops the most recently returned idle connection that is within its idle time and ready to
-    /// carry a request; a socket the upstream closed reads as not ready and is discarded here,
-    /// without a byte sent.
-    fn checkout(&self, key: &str) -> Option<IdleConn> {
-        let mut pools = lock_pools(&self.pool);
-        let host = pools.get_mut(key)?;
-        while let Some(conn) = host.idle.pop() {
-            if conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready() {
-                return Some(conn);
+        if fresh {
+            let live = self
+                .fresh(&key, &req.url, proxy.as_ref(), offer_http2)
+                .await?;
+            return self.drive(live, false, false, &key, req).await;
+        }
+        let mut claim = self.claim(&key, offer_http2);
+        if let Claim::Wait(mut done) = claim {
+            // Ends when the leading dial does, whatever its outcome.
+            let _ = done.changed().await;
+            claim = self.claim(&key, false);
+        }
+        match claim {
+            Claim::Ride(live) => self.drive(live, true, true, &key, req).await,
+            Claim::Lead(lead) => {
+                let mut live = self.fresh(&key, &req.url, proxy.as_ref(), true).await?;
+                // Shared before its task first runs, the connection would read as not ready to
+                // the waiters and be discarded; a closed one is left to fail this request alone.
+                if live.sender.ready().await.is_ok() {
+                    self.share(&key, &mut live);
+                }
+                drop(lead);
+                self.drive(live, false, true, &key, req).await
+            }
+            Claim::Wait(_) | Claim::Dial => {
+                let live = self
+                    .fresh(&key, &req.url, proxy.as_ref(), offer_http2)
+                    .await?;
+                self.drive(live, false, true, &key, req).await
             }
         }
-        None
+    }
+
+    /// A stream of a ready HTTP/2 connection with room, else the most recently returned idle socket that
+    /// is within its idle time and ready; a connection the upstream closed reads as not ready
+    /// and is discarded here, without a byte sent. With nothing to ride and `lead` set, the first
+    /// request leads the host's dial and the rest wait for it.
+    fn claim(&self, key: &str, lead: bool) -> Claim {
+        let mut pools = lock_pools(&self.pool);
+        let host = match pools.get_mut(key) {
+            Some(host) => host,
+            None if !lead => return Claim::Dial,
+            None => pools.entry(key.to_owned()).or_insert_with(HostPool::new),
+        };
+        host.shared
+            .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+        if let Some(conn) = host.shared.iter_mut().find(|conn| conn.has_room()) {
+            return Claim::Ride(conn.stream());
+        }
+        while let Some(conn) = host.idle.pop() {
+            if conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready() {
+                return Claim::Ride(conn.live);
+            }
+        }
+        if !lead || host.http1_only {
+            return Claim::Dial;
+        }
+        if let Some(done) = &host.dialing {
+            return Claim::Wait(done.clone());
+        }
+        let (done, waiting) = watch::channel(());
+        host.dialing = Some(waiting);
+        Claim::Lead(DialLead {
+            pool: Arc::clone(&self.pool),
+            key: key.to_owned(),
+            _done: done,
+        })
+    }
+
+    /// Puts a led dial's HTTP/2 connection in the pool for the requests that follow, its first
+    /// stream counted; an HTTP/1.1 answer marks the host so its later dials run unled.
+    fn share(&self, key: &str, live: &mut Live) {
+        let mut pools = lock_pools(&self.pool);
+        let host = pools.entry(key.to_owned()).or_insert_with(HostPool::new);
+        match &live.sender {
+            Sender::Http2(sender) => {
+                let streams = Arc::new(AtomicUsize::new(0));
+                live.stream = Some(StreamSlot::open(&streams));
+                host.shared.push(SharedConn {
+                    sender: sender.clone(),
+                    task: live.task.clone(),
+                    permit: Arc::clone(&live.permit),
+                    dial: live.dial,
+                    read: Arc::clone(&live.read),
+                    streams,
+                    last_used: Instant::now(),
+                });
+            }
+            Sender::Http1(_) => host.http1_only = true,
+        }
     }
 
     /// The client's silence budget: the answer side applies the same budget after the head,
@@ -1536,37 +1777,57 @@ impl UpstreamClient {
         host.idle.retain(|conn| {
             conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
         });
-        host.idle.len()
+        host.shared
+            .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+        host.idle.len() + host.shared.len()
     }
 
     /// Dials one connection to `url`'s host and pools it once its connection task is ready to
-    /// carry a request, unless the host already has an idle socket or another pre-dial is
-    /// running. A dial error is dropped, except a handshake that hit its deadline, which the
-    /// caller hears of: the first real request dials again and reports any other failure with
-    /// its trace.
+    /// carry a request, unless the host already has an idle or shared connection, another
+    /// pre-dial is running or a request leads a dial. An HTTP/2-offering pre-dial leads the
+    /// host's dial, so the requests that arrive meanwhile ride its connection. A dial error is
+    /// dropped, except a handshake that hit its deadline, which the caller hears of: the first
+    /// real request dials again and reports any other failure with its trace.
     pub async fn warm(&self, url: &Uri) -> WarmEnd {
         let proxy = proxy_for(url, &self.env);
         let Some(key) = pool_key(url, proxy.as_ref()) else {
             return WarmEnd::Skipped;
         };
-        // The idle check and the flag share one lock section, so two pre-dials never both see
-        // an empty pool with no pre-dial running.
-        {
+        let mut offer_http2 = self.http2 && self.is_api(&key);
+        // The pool check and the claim share one lock section, so two pre-dials never both see
+        // an empty pool with no dial running.
+        let _lead = {
             let mut pools = lock_pools(&self.pool);
             let host = pools.entry(key.clone()).or_insert_with(HostPool::new);
             host.idle.retain(|conn| {
                 conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
             });
-            if host.warming || !host.idle.is_empty() {
+            host.shared
+                .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+            if host.warming
+                || host.dialing.is_some()
+                || !host.idle.is_empty()
+                || !host.shared.is_empty()
+            {
                 return WarmEnd::Skipped;
             }
             host.warming = true;
-        }
+            offer_http2 &= !host.http1_only;
+            offer_http2.then(|| {
+                let (done, waiting) = watch::channel(());
+                host.dialing = Some(waiting);
+                DialLead {
+                    pool: Arc::clone(&self.pool),
+                    key: key.clone(),
+                    _done: done,
+                }
+            })
+        };
         let _warming = WarmingGuard {
             pool: &self.pool,
             key: &key,
         };
-        let mut live = match self.fresh(&key, url, proxy.as_ref()).await {
+        let mut live = match self.fresh(&key, url, proxy.as_ref(), offer_http2).await {
             Ok(live) => live,
             Err(failed)
                 if failed.code == FailureCode::ETimedOut && failed.trace.phase == Phase::Tls =>
@@ -1579,6 +1840,12 @@ impl UpstreamClient {
         // before then, the next look at the pool would discard it and dial again.
         if live.sender.ready().await.is_err() {
             return WarmEnd::Skipped;
+        }
+        if offer_http2 {
+            self.share(&key, &mut live);
+        }
+        if matches!(live.sender, Sender::Http2(_)) {
+            return WarmEnd::Pooled;
         }
         let mut pools = lock_pools(&self.pool);
         push_idle(
@@ -1594,12 +1861,14 @@ impl UpstreamClient {
         WarmEnd::Pooled
     }
 
-    /// Dials a new connection, holding a pool permit for the socket's whole life.
+    /// Dials a new connection, holding a pool permit for the socket's whole life. With
+    /// `offer_http2`, TLS offers `h2` and the connection speaks HTTP/2 when the upstream takes it.
     async fn fresh(
         &self,
         key: &str,
         url: &Uri,
         proxy: Option<&ProxyTarget>,
+        offer_http2: bool,
     ) -> Result<Live, AttemptFailure> {
         let permits = {
             let mut pools = lock_pools(&self.pool);
@@ -1616,8 +1885,8 @@ impl UpstreamClient {
         let Some((host, port, is_tls)) = target_parts(url) else {
             return Err(dial_failure(FailureCode::EUpstream));
         };
-        let (io, dial) = self
-            .connect(proxy, host, port, is_tls)
+        let (io, dial, http2) = self
+            .connect(proxy, host, port, is_tls, offer_http2)
             .await
             .map_err(|failed| AttemptFailure {
                 code: classify_io(&failed.error),
@@ -1629,34 +1898,50 @@ impl UpstreamClient {
             io,
             read: Arc::clone(&read),
         };
-        let (sender, conn) = handshake(TokioIo::new(io))
-            .await
-            .map_err(|err| AttemptFailure {
-                trace: dial.trace(false, Phase::Send),
-                ..dial_failure(classify(&err))
-            })?;
-        let task = tokio::spawn(async move {
-            let _ = conn.with_upgrades().await;
-        })
-        .abort_handle();
+        let handshake_failed = |err: HyperError| AttemptFailure {
+            trace: dial.trace(false, Phase::Send),
+            ..dial_failure(classify(&err))
+        };
+        let (sender, task) = if http2 {
+            let (sender, conn) = http2::Builder::new(TokioExecutor::new())
+                .timer(TokioTimer::new())
+                .handshake(TokioIo::new(io))
+                .await
+                .map_err(handshake_failed)?;
+            let task = tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            (Sender::Http2(sender), task.abort_handle())
+        } else {
+            let (sender, conn) = http1::handshake(TokioIo::new(io))
+                .await
+                .map_err(handshake_failed)?;
+            let task = tokio::spawn(async move {
+                let _ = conn.with_upgrades().await;
+            });
+            (Sender::Http1(sender), task.abort_handle())
+        };
         Ok(Live {
             sender,
             task,
-            permit,
+            permit: Arc::new(permit),
             dial,
             read,
+            stream: None,
         })
     }
 
     /// Resolves the host, dials each address in turn and, for https, completes the TLS
-    /// handshake, timing each phase.
+    /// handshake, timing each phase. The flag says whether TLS settled on `h2`, which only an
+    /// `offer_http2` dial can.
     async fn connect(
         &self,
         proxy: Option<&ProxyTarget>,
         host: &str,
         port: u16,
         is_tls: bool,
-    ) -> Result<(Box<dyn UpstreamIo>, Dial), DialError> {
+        offer_http2: bool,
+    ) -> Result<(Box<dyn UpstreamIo>, Dial, bool), DialError> {
         let mut dial = Dial::default();
         let mut trace = Trace::default().at(Phase::Connect);
         let tcp = match proxy {
@@ -1676,13 +1961,18 @@ impl UpstreamClient {
         };
         trace = dial.trace(false, Phase::Tls);
         if !is_tls {
-            return Ok((Box::new(tcp), dial));
+            return Ok((Box::new(tcp), dial, false));
         }
-        let tls = self
+        let connectors = self
             .tls
             .get()
             .await
             .map_err(|error| DialError { error, trace })?;
+        let tls = if offer_http2 {
+            &connectors.http2
+        } else {
+            &connectors.http1
+        };
         let name = ServerName::try_from(host.to_owned()).map_err(|_| DialError {
             error: io::Error::new(
                 ErrorKind::InvalidInput,
@@ -1699,7 +1989,8 @@ impl UpstreamClient {
             })?
             .map_err(|error| DialError { error, trace })?;
         dial.tls_ms = Some(elapsed_ms(started));
-        Ok((Box::new(stream), dial))
+        let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2".as_slice());
+        Ok((Box::new(stream), dial, http2))
     }
 
     /// DNS, then the resolved addresses raced; the peer of a failure is the last address tried.
@@ -1762,17 +2053,26 @@ impl UpstreamClient {
             permit,
             dial,
             read,
+            stream,
         } = live;
-        // Bytes read before this attempt belong to the requests the socket carried earlier.
+        // Bytes read before this attempt belong to the requests the socket carried earlier; on a
+        // shared connection the other streams' bytes count too.
         let read_before = read.load(Ordering::Relaxed);
+        let shared = sender.is_shared();
         // Any way out of this attempt but a healthy answer (an error, or the caller dropping the
-        // future) ends the connection's task.
-        let task = AttemptTask::new(task);
+        // future) ends an HTTP/1.1 connection's task. A shared connection carries other streams,
+        // so one stream's end never ends it.
+        let task = AttemptTask::new(task, !shared);
         let total = match &req.body {
             RequestBody::Whole(bytes) => bytes.len() as u64,
             RequestBody::Streamed(stream) => stream.len(),
         };
-        let origin = origin_form(&req.url).map_err(dial_failure)?;
+        // HTTP/2 carries the scheme and authority as pseudo-headers, so it takes the absolute URL.
+        let target = if shared {
+            req.url.clone()
+        } else {
+            origin_form(&req.url).map_err(dial_failure)?
+        };
         let handed = Arc::new(Handed::default());
         let (frames, rx) = mpsc::channel(1);
         let wire = AttemptBody {
@@ -1784,10 +2084,14 @@ impl UpstreamClient {
         if total == 0 {
             handed.mark();
         }
-        let mut builder = Request::builder().method(req.method.clone()).uri(origin);
+        let mut builder = Request::builder().method(req.method.clone()).uri(target);
         let wire_request = match builder.headers_mut() {
             Some(slot) => {
                 *slot = req.headers.clone();
+                if shared {
+                    // `:authority` names the host on HTTP/2.
+                    slot.remove(HOST);
+                }
                 builder
                     .body(wire)
                     .map_err(|_| dial_failure(FailureCode::EUpstream))?
@@ -1800,7 +2104,7 @@ impl UpstreamClient {
         let source = pump_source(&req.body);
         let pumping = tokio::spawn(pump(source, frames));
         // A cancelled attempt aborts the pump with it.
-        let pump_task = AttemptTask::new(pumping.abort_handle());
+        let pump_task = AttemptTask::new(pumping.abort_handle(), true);
         let mut sender = sender;
         let exchange = async {
             // The body goes out while the head may already arrive: an early head ends the wait.
@@ -1878,6 +2182,7 @@ impl UpstreamClient {
                 permit: Some(permit),
                 reused,
                 poolable,
+                _stream: stream,
             },
         })
     }
@@ -1891,8 +2196,9 @@ struct AttemptTask {
 }
 
 impl AttemptTask {
-    fn new(task: tokio::task::AbortHandle) -> AttemptTask {
-        AttemptTask { task, armed: true }
+    /// `armed` says whether dropping it aborts the task.
+    fn new(task: tokio::task::AbortHandle, armed: bool) -> AttemptTask {
+        AttemptTask { task, armed }
     }
 
     fn release(mut self) -> tokio::task::AbortHandle {
@@ -1913,24 +2219,27 @@ impl Drop for AttemptTask {
 pub struct ConnGuard {
     dial: Dial,
     read: Arc<AtomicU64>,
-    sender: Option<SendRequest<AttemptBody>>,
+    sender: Option<Sender>,
     task: tokio::task::AbortHandle,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     idle_ttl: Duration,
     idle_cap: usize,
     key: String,
-    permit: Option<OwnedSemaphorePermit>,
+    permit: Option<Arc<OwnedSemaphorePermit>>,
     /// Whether the request ran on a socket checked out of the pool.
     pub reused: bool,
     /// Whether `finish` returns the socket to the pool; a fresh retry socket never pools.
     poolable: bool,
+    /// The stream this answer holds open on a shared connection, until the guard goes.
+    _stream: Option<StreamSlot>,
 }
 
 impl ConnGuard {
     /// Returns the connection to the pool; call only after the body reached its end. A socket
     /// the upstream closed, and a fresh retry socket, never pool: their sender and permit drop,
     /// and their socket closes. A socket hyper has not marked ready yet still pools; the pool's
-    /// readers discard it when it reads as not ready.
+    /// readers discard it when it reads as not ready. An HTTP/2 stream returns nothing: its
+    /// connection never left the pool.
     pub fn finish(self) {
         let ConnGuard {
             dial,
@@ -1948,7 +2257,7 @@ impl ConnGuard {
         let (Some(sender), Some(permit)) = (sender, permit) else {
             return;
         };
-        if !poolable {
+        if !poolable || sender.is_shared() {
             return;
         }
         let mut pools = lock_pools(&pool);
@@ -1962,6 +2271,7 @@ impl ConnGuard {
                     permit,
                     dial,
                     read,
+                    stream: None,
                 },
                 returned_at: Instant::now(),
             },
@@ -2016,14 +2326,19 @@ async fn pump(source: PumpSource, frames: mpsc::Sender<Result<Bytes, BodyDropped
     }
 }
 
-fn tls_connector(roots: RootCertStore) -> Option<TlsConnector> {
+fn tls_connector(roots: RootCertStore) -> Option<Connectors> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .ok()?;
-    Some(TlsConnector::from(Arc::new(
-        builder.with_root_certificates(roots).with_no_client_auth(),
-    )))
+    let mut http1 = builder.with_root_certificates(roots).with_no_client_auth();
+    let mut http2 = http1.clone();
+    http1.alpn_protocols = vec![b"http/1.1".to_vec()];
+    http2.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Some(Connectors {
+        http2: TlsConnector::from(Arc::new(http2)),
+        http1: TlsConnector::from(Arc::new(http1)),
+    })
 }
 
 /// The errno-style code for a send failure: whatever the error chain names, `EUPSTREAM` otherwise
@@ -2170,6 +2485,48 @@ fn elapsed_ms(since: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn x52_a_body_whose_pump_stops_short_ends_in_an_error() {
+        use http_body_util::BodyExt;
+        let (frames, rx) = mpsc::channel(1);
+        let mut body = AttemptBody {
+            rx,
+            sent: 0,
+            total: 6,
+            handed: Arc::new(Handed::default()),
+        };
+        frames
+            .send(Ok(Bytes::from_static(b"ab")))
+            .await
+            .expect("send");
+        drop(frames);
+        let first = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(first.into_data().ok(), Some(Bytes::from_static(b"ab")));
+        assert!(
+            matches!(body.frame().await, Some(Err(BodyDropped))),
+            "a short body never ends cleanly"
+        );
+    }
+
+    #[tokio::test]
+    async fn x52_a_whole_body_ends_cleanly() {
+        use http_body_util::BodyExt;
+        let (frames, rx) = mpsc::channel(1);
+        let mut body = AttemptBody {
+            rx,
+            sent: 0,
+            total: 2,
+            handed: Arc::new(Handed::default()),
+        };
+        frames
+            .send(Ok(Bytes::from_static(b"ab")))
+            .await
+            .expect("send");
+        drop(frames);
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert!(body.frame().await.is_none());
+    }
 
     #[test]
     fn l63_upstream_url_keeps_the_base_origin_or_refuses() {

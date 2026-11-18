@@ -26,6 +26,11 @@ hosts = []
 # Days of request history to keep.
 keep_days = 90
 
+[router]
+# Speak HTTP/2 to the Anthropic API when it offers it; false keeps HTTP/1.1.
+# Read when the router starts.
+http2 = true
+
 [capture]
 # Store each request's text for the dashboard. huddle capture on and off edit this line.
 enabled = false

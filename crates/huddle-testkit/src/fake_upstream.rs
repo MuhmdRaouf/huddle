@@ -1,15 +1,25 @@
 //! A scripted HTTP and TLS upstream that records what it receives.
 
+use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use http_body_util::BodyExt;
+use hyper::body::{Body, Bytes, Frame, Incoming};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use tokio::sync::mpsc;
+use tokio_rustls::TlsAcceptor;
 
 /// What the fake does with one request, chosen by the plan closure.
 #[derive(Clone, Debug)]
@@ -158,6 +168,10 @@ pub struct Recorded {
     pub complete: bool,
     /// The peer closed while the fake was still writing its answer.
     pub aborted: bool,
+    /// Why the body read failed on an h2 stream, its error chain joined: a reset the client
+    /// sent reads "stream error received", a fault the fake caught itself "stream error
+    /// detected". `None` on HTTP/1.1 and for a whole body.
+    pub body_error: Option<String>,
     pub received_at: Instant,
     pub first_body_byte_at: Option<Instant>,
     /// 1-based connection number, in accept order.
@@ -180,6 +194,8 @@ struct Inner {
     plan: Box<Plan>,
     requests: Mutex<Vec<Recorded>>,
     connections: AtomicUsize,
+    /// The ALPN protocol each connection settled on, with its connection number.
+    negotiated: Mutex<Vec<(usize, String)>>,
     received_bytes: AtomicUsize,
     stop: AtomicBool,
     ca_der: Vec<u8>,
@@ -219,6 +235,35 @@ impl FakeUpstream {
             Err(err) => panic!("fake tls upstream: {err}"),
         };
         start_server(Box::new(plan), Some((config, der)))
+    }
+
+    /// A TLS server like `start_tls` that offers `h2` and `http/1.1` by ALPN and serves the
+    /// protocol each connection settles on. It runs `Step::Answer`, `Sse`, `SseHeadThenSilence`
+    /// and `ReadAllThenHold`; any other step answers 501.
+    pub async fn start_tls_h2<F>(plan: F) -> FakeUpstream
+    where
+        F: Fn(usize, usize) -> Step + Send + Sync + 'static,
+    {
+        let (config, der) = match tls_config() {
+            Ok(pair) => pair,
+            Err(err) => panic!("fake tls upstream: {err}"),
+        };
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        start_h2_server(Box::new(plan), Arc::new(config), der)
+    }
+
+    /// The ALPN protocol each connection settled on, in connection order; an empty string for a
+    /// connection that settled on none. Only `start_tls_h2` records them.
+    pub fn negotiated(&self) -> Vec<String> {
+        let mut seen = self
+            .inner
+            .negotiated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        seen.sort_by_key(|(conn, _)| *conn);
+        seen.into_iter().map(|(_, protocol)| protocol).collect()
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -310,6 +355,7 @@ fn start_server(plan: Box<Plan>, tls: Option<TlsSetup>) -> FakeUpstream {
         plan,
         requests: Mutex::new(Vec::new()),
         connections: AtomicUsize::new(0),
+        negotiated: Mutex::new(Vec::new()),
         received_bytes: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
         ca_der,
@@ -447,6 +493,7 @@ fn read_head<S: Read>(
             raw: Vec::new(),
             complete: true,
             aborted: false,
+            body_error: None,
             received_at: Instant::now(),
             first_body_byte_at: None,
             connection: 0,
@@ -719,4 +766,269 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// How long a held h2 stream or a silent answer waits before the fake lets it go.
+const H2_HOLD: Duration = Duration::from_secs(30);
+
+fn start_h2_server(plan: Box<Plan>, config: Arc<ServerConfig>, ca_der: Vec<u8>) -> FakeUpstream {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(err) => panic!("fake upstream bind: {err}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(addr) => addr,
+        Err(err) => panic!("fake upstream addr: {err}"),
+    };
+    if let Err(err) = listener.set_nonblocking(true) {
+        panic!("fake upstream nonblocking: {err}");
+    }
+    let inner = Arc::new(Inner {
+        addr,
+        plan,
+        requests: Mutex::new(Vec::new()),
+        connections: AtomicUsize::new(0),
+        negotiated: Mutex::new(Vec::new()),
+        received_bytes: AtomicUsize::new(0),
+        stop: AtomicBool::new(false),
+        ca_der,
+        scheme: "https",
+        host: "localhost",
+    });
+    let accepting = Arc::downgrade(&inner);
+    let acceptor = TlsAcceptor::from(config);
+    thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(accept_h2(listener, accepting, acceptor));
+    });
+    FakeUpstream { inner }
+}
+
+/// Accepts until the server stops; each connection runs on its own task, which the runtime ends
+/// when this loop returns.
+async fn accept_h2(listener: TcpListener, inner: Weak<Inner>, acceptor: TlsAcceptor) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+        return;
+    };
+    loop {
+        let accepted = listener.accept().await;
+        let Some(alive) = inner.upgrade() else {
+            return;
+        };
+        let Ok((stream, _)) = accepted else {
+            // Out of descriptors, say: wait a moment rather than spin.
+            drop(alive);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        };
+        if alive.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let conn = alive.connections.fetch_add(1, Ordering::SeqCst) + 1;
+        drop(alive);
+        tokio::spawn(serve_h2_connection(
+            stream,
+            Weak::clone(&inner),
+            conn,
+            acceptor.clone(),
+        ));
+    }
+}
+
+async fn serve_h2_connection(
+    stream: tokio::net::TcpStream,
+    inner: Weak<Inner>,
+    conn: usize,
+    acceptor: TlsAcceptor,
+) {
+    let _ = stream.set_nodelay(true);
+    let Ok(tls) = acceptor.accept(stream).await else {
+        return;
+    };
+    let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+    let is_h2 = alpn.as_deref() == Some(b"h2".as_slice());
+    let protocol = alpn
+        .map(|alpn| String::from_utf8_lossy(&alpn).into_owned())
+        .unwrap_or_default();
+    if let Some(alive) = inner.upgrade() {
+        alive
+            .negotiated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((conn, protocol));
+    }
+    let count = Arc::new(AtomicUsize::new(0));
+    let service = service_fn(move |req| {
+        let number = count.fetch_add(1, Ordering::SeqCst) + 1;
+        answer_h2(req, Weak::clone(&inner), conn, number)
+    });
+    let io = TokioIo::new(tls);
+    if is_h2 {
+        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(io, service)
+            .await;
+    } else {
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(io, service)
+            .await;
+    }
+}
+
+/// Records one request with its whole body, then answers it as its step says.
+async fn answer_h2(
+    req: Request<Incoming>,
+    inner: Weak<Inner>,
+    conn: usize,
+    number: usize,
+) -> Result<Response<FakeBody>, Infallible> {
+    let Some(alive) = inner.upgrade() else {
+        return Ok(status_only(503));
+    };
+    let step = (alive.plan)(conn, number);
+    let received_at = Instant::now();
+    let (parts, body) = req.into_parts();
+    let (body, complete, body_error) = match body.collect().await {
+        Ok(collected) => (collected.to_bytes().to_vec(), true, None),
+        Err(err) => (Vec::new(), false, Some(error_chain(&err))),
+    };
+    alive.received_bytes.fetch_add(body.len(), Ordering::SeqCst);
+    let recorded = Recorded {
+        method: parts.method.to_string(),
+        path: parts
+            .uri
+            .path_and_query()
+            .map(|path| path.as_str().to_string())
+            .unwrap_or_default(),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect(),
+        first_body_byte_at: (!body.is_empty()).then(Instant::now),
+        body,
+        raw: Vec::new(),
+        complete,
+        aborted: false,
+        body_error,
+        received_at,
+        connection: conn,
+    };
+    alive
+        .requests
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(recorded);
+    // A held answer must not keep the server alive past its last handle.
+    drop(alive);
+    Ok(respond_h2(step).await)
+}
+
+/// An error and its sources, joined with ": ".
+fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+async fn respond_h2(step: Step) -> Response<FakeBody> {
+    match step {
+        Step::Answer {
+            status,
+            headers,
+            body,
+            ..
+        } => {
+            let (tx, rx) = mpsc::channel(1);
+            let _ = tx.try_send(Ok(Bytes::from(body)));
+            response(status, &headers, FakeBody { rx })
+        }
+        Step::Sse { chunks, gap, cut } => {
+            let (tx, rx) = mpsc::channel(1);
+            tokio::spawn(async move {
+                for chunk in chunks {
+                    if tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(gap).await;
+                }
+                if cut {
+                    let _ = tx.send(Err(io::Error::other("cut"))).await;
+                }
+            });
+            response(200, &sse_headers(), FakeBody { rx })
+        }
+        Step::SseHeadThenSilence => {
+            let (tx, rx) = mpsc::channel::<Result<Bytes, io::Error>>(1);
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tx.closed() => {}
+                    _ = tokio::time::sleep(H2_HOLD) => {}
+                }
+            });
+            response(200, &sse_headers(), FakeBody { rx })
+        }
+        Step::ReadAllThenHold => {
+            tokio::time::sleep(H2_HOLD).await;
+            status_only(503)
+        }
+        _ => status_only(501),
+    }
+}
+
+fn response(status: u16, headers: &[(String, String)], body: FakeBody) -> Response<FakeBody> {
+    let mut builder = Response::builder().status(status);
+    for (name, value) in headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    match builder.body(body) {
+        Ok(response) => response,
+        Err(_) => status_only(500),
+    }
+}
+
+fn status_only(status: u16) -> Response<FakeBody> {
+    let (_, rx) = mpsc::channel(1);
+    let mut response = Response::new(FakeBody { rx });
+    if let Ok(status) = hyper::StatusCode::from_u16(status) {
+        *response.status_mut() = status;
+    }
+    response
+}
+
+/// An answer body fed from a channel: each item is one data frame, an error resets the stream,
+/// and the channel's end ends the body.
+struct FakeBody {
+    rx: mpsc::Receiver<Result<Bytes, io::Error>>,
+}
+
+impl Body for FakeBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        match self.get_mut().rx.poll_recv(cx) {
+            Poll::Ready(Some(Ok(chunk))) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
