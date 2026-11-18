@@ -1673,6 +1673,18 @@ fn d12_finished_jobs_stay_visible() {
 }
 
 #[test]
+fn x28_zero_files_is_not_unknown() {
+    assert!(
+        JOBS_JS.contains("j.files!=null?"),
+        "the Changes cell treats 0 files as a count, not as unknown"
+    );
+    assert!(
+        !JOBS_JS.contains("j.files?<span"),
+        "a truthiness test on files reads 0 as unknown"
+    );
+}
+
+#[test]
 fn d13_harness_failures_say_why() {
     let state = fixture();
     let rows = state["harnesses"]["rows"].as_array().expect("rows");

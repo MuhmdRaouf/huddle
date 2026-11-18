@@ -457,3 +457,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-jobs/tests/overview.rs:x10_a_dead_job_ends_at_its_last_update
 - **Rule:** a `dead` row ends at the job record's last update (`updated_at`) unless an attempt
   recorded a real end; a running or queued job with a live driver carries no end time.
+
+## 2026-11-18, a job with zero changed files showed the unknown dash
+
+- **What happened:** the Jobs page's Changes cell rendered `—` for a job whose diff was known to
+  be empty, the same dash a job with no recorded diff shows, so "0 files" and "we don't know"
+  looked identical.
+- **Cause:** the cell tested the file count for truthiness (`j.files?`), and in JavaScript `0` is
+  falsy, so the count that means "none" took the unknown branch.
+- **Guard:** crates/huddle-router/tests/dashboard_page.rs:x28_zero_files_is_not_unknown
+- **Rule:** a count cell branches on presence (`!= null`), never on truthiness; `null` alone
+  means unknown.
