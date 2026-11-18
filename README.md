@@ -222,6 +222,17 @@ fetches nothing on a timer; refresh-now and a range change still fetch. A hidden
 tab fetches nothing and fetches once when it shows again. The choice is remembered
 in the browser and shared by every page.
 
+The pages that show the recent requests (Requests, Errors, Agents, Router and an open sheet) do not
+refetch the whole list. The page keeps the 200 newest rows by id and asks for the rows created or
+changed after the newest `rev` it holds: `GET /huddle-router/state?recent_after=<rev>&boot=<started_ms>` answers only
+those rows, and `/huddle-router/live?recent_after=<rev>` sends the shared slim `snapshot` event and then
+a small `rows` event of the same kind for that tab. A row's `rev` moves when it is created and when its
+agent or tokens are credited from the session logs. `boot` is the start time of the router that numbered the `rev`: when it is not this router's (or the `rev` is above its
+newest) the answer is the whole ring with `recent_reset`, so a restarted router never mixes with the old rows. A value
+that is not a number is a 400. The tables of
+Requests, Sessions and Agents patch row by row: a row that did not change keeps its place on the page,
+so a text selection or a hover stays, and a new row fades in once (not with reduced motion).
+
 `Realtime` opens one event stream instead of a timer: the router pushes the snapshot
 when it changes (at most four times a second, a keep-alive every 15 seconds) and
 refresh-now is greyed out while it is on. If the stream drops, the picker reads

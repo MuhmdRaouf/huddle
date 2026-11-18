@@ -165,6 +165,9 @@ pub struct RouterStats {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RecentRow {
     pub id: u64,
+    /// Moves to a new number from the ring's counter when the row is created and when its agent
+    /// or tokens are credited, so a feed sends a row again when it changes.
+    pub rev: u64,
     pub at_ms: u64,
     pub session: Option<String>,
     pub model: String,
@@ -229,6 +232,17 @@ impl Recent {
     fn is_withheld(&self) -> bool {
         self.withheld
     }
+
+    /// Keeps the rows created or changed after `rev`, in ring order. A `rev` above `current`, or
+    /// a `rev` from another router (`other_boot`), is no position in this ring: the whole ring
+    /// stays and the answer is true (a reset).
+    pub fn keep_after(&mut self, rev: u64, current: u64, other_boot: bool) -> bool {
+        if other_boot || rev > current {
+            return true;
+        }
+        self.rows.retain(|row| row.rev > rev);
+        false
+    }
 }
 
 impl From<Vec<RecentRow>> for Recent {
@@ -274,6 +288,11 @@ pub struct Snapshot {
     pub recent: Recent,
     /// What pages derive from `recent`, present with or without the rows.
     pub recent_counts: RecentCounts,
+    /// The newest `rev` in the ring; 0 while the ring is empty.
+    pub recent_rev: u64,
+    /// The asked-for `rev` is above `recent_rev`, so `recent` holds the whole ring.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recent_reset: bool,
     pub in_flight: Vec<InFlightRow>,
     pub jobs: Vec<JobRow>,
     /// `sessions` and `worktrees`, held by reference to the reading they came from.
@@ -370,6 +389,7 @@ pub fn snapshot(live: &LiveState, now_ms: u64, inputs: &SnapshotInputs) -> Snaps
         buckets,
         models,
         recent_counts,
+        recent_rev,
         errors_5m,
         last_error,
         read_seq,
@@ -407,6 +427,8 @@ pub fn snapshot(live: &LiveState, now_ms: u64, inputs: &SnapshotInputs) -> Snaps
         lanes,
         recent: Recent::from(recent),
         recent_counts,
+        recent_rev,
+        recent_reset: false,
         in_flight,
         jobs: inputs.jobs.clone(),
         machine: MachineView {
@@ -578,6 +600,7 @@ mod tests {
                 "lanes",
                 "recent",
                 "recent_counts",
+                "recent_rev",
                 "in_flight",
                 "jobs",
                 "router",
@@ -634,6 +657,7 @@ mod tests {
             keys(&json["recent"][0]),
             sorted(&[
                 "id",
+                "rev",
                 "at_ms",
                 "session",
                 "model",

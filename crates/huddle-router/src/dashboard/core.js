@@ -7,9 +7,47 @@ const LASTHTML=new WeakMap(), FOCUS_KEYS=['data-copy','data-sort','data-open','d
 function focusSelector(el){if(el.id)return '#'+CSS.escape(el.id);for(const a of FOCUS_KEYS){const v=el.getAttribute(a);if(v!==null)return `[${a}="${CSS.escape(v)}"]`}return null}
 function patch(el,html){if(LASTHTML.get(el)===html)return false;
  const a=document.activeElement,keep=a&&el.contains(a)&&a!==el?{sel:focusSelector(a),s:a.selectionStart,e:a.selectionEnd}:null;
- setHtml(el,html);LASTHTML.set(el,html);
+ if(!keyedPatch(el,html)){setHtml(el,html);if(html.includes(' data-k="'))SKEL.set(el,skel(html))}
+ LASTHTML.set(el,html);
  if(keep&&keep.sel){const n=el.querySelector(keep.sel);if(n){n.focus({preventScroll:true});if(keep.s!=null){try{n.setSelectionRange(keep.s,keep.e)}catch(e){}}}}
  return true}
+/* A region whose markup differs from the last one only inside its keyed tbody rows is patched row by row:
+   a row with the same markup keeps its node, so a selection or a hover inside it stays. */
+const SKEL=new WeakMap();
+const skel=h=>h.replace(/<tbody>[\s\S]*?<\/tbody>/g,'<tbody></tbody>');
+function keyedPatch(el,html){
+ if(!html.includes(' data-k="')||SKEL.get(el)!==skel(html))return false;
+ const t=document.createElement('div');setHtml(t,html);
+ const olds=el.querySelectorAll('tbody'),news=t.querySelectorAll('tbody');
+ if(olds.length!==news.length)return false;
+ olds.forEach((o,i)=>{const had=o.children.length>0;
+  patchRows(o,[...news[i].children]).forEach(n=>{if(had)n.classList.add('rin')})});
+ return true}
+/* rg:start */
+/* The recent rows by id, each replaced only by a row with a newer rev. RING.rev is the newest rev merged and only
+   rises: the next fetch asks for the rows after it. RING.boot is the start time of the router that numbered them.
+   Only a reset, or a snapshot from a router with another start time, starts the map over; an older answer merges per row. */
+const RING={m:new Map(),rev:0,boot:null},RING_MAX=200;
+function ringMerge(s){
+ const rev=num(s.recent_rev),boot=num(s.started_ms);
+ if(s.recent_reset||(boot!=null&&RING.boot!=null&&boot!==RING.boot)){RING.m.clear();RING.rev=0}
+ if(boot!=null)RING.boot=boot;
+ arr(s.recent).forEach(x=>{const o=RING.m.get(x.id);if(!o||n0(x.rev)>=n0(o.rev))RING.m.set(x.id,x)});
+ if(rev!=null)RING.rev=Math.max(RING.rev,rev);
+ [...RING.m.keys()].sort((a,b)=>b-a).slice(RING_MAX).forEach(k=>RING.m.delete(k))}
+/* what a fetch sends: the newest rev held and the router that numbered it */
+const ringQuery=()=>'recent_after='+RING.rev+(RING.boot!=null?'&boot='+RING.boot:'');
+const ringList=()=>[...RING.m.values()].sort((a,b)=>b.id-a.id);
+/* Makes tb's children the rows of `fresh`, in order: a row whose key and markup hash (data-v) match keeps its node, a changed
+   row is replaced where it stands, a new row is inserted, a missing row is removed. Returns the inserted nodes. */
+function patchRows(tb,fresh){
+ const have=new Map();[...tb.children].forEach(r=>{const k=r.dataset&&r.dataset.k;if(k!=null)have.set(k,r)});
+ const added=[],out=fresh.map(n=>{const o=n.dataset&&n.dataset.k!=null?have.get(n.dataset.k):null;
+  if(o&&o.dataset.v===n.dataset.v)return o;added.push(n);return n});
+ const keep=new Set(out);[...tb.children].forEach(r=>{if(!keep.has(r))r.remove()});
+ out.forEach((n,i)=>{if(tb.children[i]!==n)tb.insertBefore(n,tb.children[i]||null)});
+ return added}
+/* rg:end */
 const num=v=>typeof v==='number'&&isFinite(v)?v:null;
 const arr=v=>Array.isArray(v)?v:[];
 const n0=v=>num(v)||0;
@@ -243,13 +281,16 @@ const who=r=>r.s?`<div>${esc(r.s.project||r.s.name)} <span class="mono faint">${
 
 /* table: one component for every list; columns are sortable when they carry a sort key */
 const SORT={};
+/* a row's markup as a short signature, so a patch tells a changed row from an unchanged one */
+const rowSig=h=>{let x=5381;for(let i=0;i<h.length;i++)x=(x*33^h.charCodeAt(i))>>>0;return h.length.toString(36)+x.toString(36)};
 function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=rows.slice();
  /* nosort: the caret shows a sort the server applied; the rows arrive in that order */
  if(st&&!opt.nosort){const c=cols.find(c=>c.k===st.k);if(c&&c.v)rs.sort((a,b)=>{const x=c.v(a),y=c.v(b);return (x>y?1:x<y?-1:0)*st.d})}
  if(opt.limit)rs=rs.slice(0,opt.limit);
  const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
  const tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
-  return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`}).join('')
+  const tr=`<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`;
+  return opt.key?tr.replace('<tr',`<tr data-k="${esc(opt.key(r))}" data-v="${rowSig(tr)}"`):tr}).join('')
   :`<tr><td colspan="${cols.length}" class="empty">${opt.empty||'Nothing here yet'}</td></tr>`;
  return `<div class="tbl"><table${opt.stack?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
 
@@ -612,6 +653,8 @@ function paint(){refresh();shell();document.querySelectorAll('.tbl').forEach(t=>
 let first=true;
 function update(s){build(s);loadOvCost();if(first){first=false;render()}else paint()}
 function onSnapshot(s){if(s&&MACH&&!s.sessions)Object.assign(s,MACH);HAVE_RECENT=Array.isArray(s&&s.recent);const n=num(s&&s.now_ms);if(n!=null)OFFSET=n-Date.now();LOST=false;update(s)}
+/* the recent rows are the ring: a fetch carries the rows after RING.rev, a stream snapshot none (its rows event follows) */
+function ringIn(s,fromStream){if(s&&(Array.isArray(s.recent)||(fromStream&&STREAM_FULL))){if(Array.isArray(s.recent))ringMerge(s);else ringMerge({started_ms:s.started_ms});s.recent=ringList()}return s}
 /* tk:start */
 /* the 2 s tick moves only the clock and the relative times the marked spans hold: no build, no
    region render. A snapshot inside the last 2 s already painted them, a hidden tab holds no timer,
@@ -636,9 +679,9 @@ function needRecent(){if(RF.refit(wantRecent()!==STREAM_FULL))return;if(wantRece
 /* pages that list or count the recent rows, and an open sheet, poll the full snapshot */
 const RECENT_PAGES=['requests','errors','agents','router'];
 const wantRecent=()=>RECENT_PAGES.includes(page)||!!DR;
-function stateUrl(){const q=[wantRecent()?'':'recent=0',page==='harnesses'?'harnesses=fresh':''].filter(Boolean);return '/huddle-router/state'+(q.length?'?'+q.join('&'):'')}
+function stateUrl(){const q=[wantRecent()?ringQuery():'recent=0',page==='harnesses'?'harnesses=fresh':''].filter(Boolean);return '/huddle-router/state'+(q.length?'?'+q.join('&'):'')}
 let HAVE_RECENT=false,STREAM_FULL=false;
-function getState(){if(document.visibilityState==='hidden')return;return fetch(stateUrl(),{cache:'no-store'}).then(r=>r.json()).then(onSnapshot,()=>{LOST=true;update(SNAP)})}
+function getState(){if(document.visibilityState==='hidden')return;return fetch(stateUrl(),{cache:'no-store'}).then(r=>r.json()).then(s=>onSnapshot(ringIn(s)),()=>{LOST=true;update(SNAP)})}
 /* ---------- refresh: one clock for the live snapshot and the history panels ---------- */
 /* rf:start */
 const RF_CHOICES=[['off','Off',0],['rt','Realtime',1e3],['1s','1s',1e3],['5s','5s',5e3],['10s','10s',1e4],['30s','30s',3e4],['1m','1m',6e4],['5m','5m',3e5],['15m','15m',9e5],['30m','30m',18e5],['1h','1h',36e5]].map(([k,t,ms])=>({k,t,ms}));
@@ -692,8 +735,9 @@ const rfFresh=at=>{const age=Date.now()-at;return HMODE===2?false:HMODE===1?age<
 const pageLoaders=()=>({usage:[loadUsage],providers:[loadProviders],overview:[loadOvCost],requests:[loadReqCost,reqTick,reqCause],agents:[loadAgentTotals]}[page]||[]);
 function refreshHistory(manual){HMODE=manual?2:1;try{loadHistory();loadTotals();pageLoaders().forEach(f=>f())}finally{HMODE=0}}
 /* the stream is slim unless the open page shows the rows */
-function openStream(cb){STREAM_FULL=wantRecent();const es=new EventSource('/huddle-router/live'+(STREAM_FULL?'':'?recent=0'));
- es.onopen=cb.ok;es.onerror=cb.fail;es.addEventListener('evicted',cb.evicted);es.addEventListener('machine',e=>{try{MACH=JSON.parse(e.data)}catch(x){}});es.addEventListener('snapshot',e=>{try{onSnapshot(JSON.parse(e.data))}catch(x){}});return es}
+function openStream(cb){STREAM_FULL=wantRecent();const es=new EventSource('/huddle-router/live'+(STREAM_FULL?'?'+ringQuery():'?recent=0'));
+ es.onopen=cb.ok;es.onerror=cb.fail;es.addEventListener('evicted',cb.evicted);es.addEventListener('machine',e=>{try{MACH=JSON.parse(e.data)}catch(x){}});es.addEventListener('snapshot',e=>{try{onSnapshot(ringIn(JSON.parse(e.data),true))}catch(x){}});
+ es.addEventListener('rows',e=>{try{const d=JSON.parse(e.data);ringMerge({recent:d.rows,recent_rev:d.rev,recent_reset:d.reset});if(STREAM_FULL&&SNAP){SNAP.recent=ringList();HAVE_RECENT=true;update(SNAP)}}catch(x){}});return es}
 const RF=rfMake({open:openStream,later:(f,ms)=>setTimeout(f,ms),changed:()=>{menuLabel('refresh');renderRefNow()},store:{getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v)},visible:()=>document.visibilityState!=='hidden',every:(f,ms)=>setInterval(f,ms),cancel:clearInterval,state:getState,history:refreshHistory,floor:histFloor});
 MENUS.refresh={label:'Refresh interval',opts:()=>RF.choices().map(c=>({k:c.k,t:c.k===RF.key()?RF.label():c.t})),cur:()=>RF.key(),pick:k=>RF.set(k)};
 function renderRefNow(){const b=$('#refnow');if(!b)return;const off=RF.nowDisabled();b.classList.toggle('off',off);if(off)b.setAttribute('aria-disabled','true');else b.removeAttribute('aria-disabled');b.title=RF.nowTitle()}

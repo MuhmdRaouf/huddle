@@ -91,6 +91,7 @@ pub struct LiveCopy {
     pub buckets: Buckets,
     pub models: Vec<ModelRow>,
     pub recent_counts: RecentCounts,
+    pub recent_rev: u64,
     pub errors_5m: u32,
     pub last_error: Option<LastError>,
     pub read_seq: u64,
@@ -150,6 +151,8 @@ const PENDING_READS: u8 = 3;
 
 struct Inner {
     next_id: u64,
+    /// The newest `rev` handed to a recent row.
+    rev: u64,
     active: HashMap<u64, Active>,
     recent: VecDeque<RecentRow>,
     lanes: HashMap<String, LaneStats>,
@@ -205,6 +208,7 @@ impl LiveState {
             started_ms,
             inner: Mutex::new(Inner {
                 next_id: 1,
+                rev: 0,
                 active: HashMap::new(),
                 recent: VecDeque::new(),
                 lanes: HashMap::new(),
@@ -384,6 +388,25 @@ impl LiveState {
         }
     }
 
+    /// The recent rows created or changed after `after`, newest first, with the ring's newest
+    /// `rev`. An `after` above that `rev`, or a `boot` (the start time of the router that gave the
+    /// client its `after`) that is not this router's, is no position in this ring: the whole ring
+    /// comes back and the last value is true. Only the newer rows are copied, under one hold of
+    /// the mutex.
+    pub fn recent_since(&self, after: u64, boot: Option<u64>) -> (u64, Vec<RecentRow>, bool) {
+        let inner = lock(&self.inner);
+        if after > inner.rev || boot.is_some_and(|boot| boot != self.started_ms) {
+            return (inner.rev, inner.recent.iter().cloned().collect(), true);
+        }
+        let rows = inner
+            .recent
+            .iter()
+            .filter(|row| row.rev > after)
+            .cloned()
+            .collect();
+        (inner.rev, rows, false)
+    }
+
     /// Counts one more reading that left each still-untagged row without its agent or tokens,
     /// so a row the logs never name stops counting as awaiting credit once a whole credit pass
     /// (`PENDING_READS` asks) has tried.
@@ -418,6 +441,7 @@ impl LiveState {
             models,
             lanes,
             unread,
+            rev,
             ..
         } = &mut *inner;
         for tag in tags.values().map(|(_, tag)| tag) {
@@ -435,6 +459,14 @@ impl LiveState {
                 continue;
             };
             let usage = tag.usage;
+            let before = (
+                row.agent.is_some(),
+                row.tokens_in,
+                row.cache_read,
+                row.cache_write,
+                row.tokens_out,
+                row.stop.is_some(),
+            );
             if row.agent.is_none() || row.tokens_out.is_none() {
                 credits.push(Credit {
                     upstream_id: tag.request_id.to_string(),
@@ -460,6 +492,18 @@ impl LiveState {
             row.tokens_out = row.tokens_out.or(Some(usage.output));
             if row.stop.is_none() {
                 row.stop = tag.stop.as_deref().map(str::to_string);
+            }
+            let after = (
+                row.agent.is_some(),
+                row.tokens_in,
+                row.cache_read,
+                row.cache_write,
+                row.tokens_out,
+                row.stop.is_some(),
+            );
+            if after != before {
+                *rev += 1;
+                row.rev = *rev;
             }
         }
         for series in models.values_mut() {
@@ -525,6 +569,7 @@ impl LiveState {
         let buckets = stats::buckets(&inner.models, now_ms);
         let models = stats::model_rows(&inner.models, now_ms);
         let recent_counts = recent_counts::count(&inner.models, now_ms);
+        let recent_rev = inner.rev;
         let errors_5m = inner.error_times.len() as u32;
         let last_error = inner.last_error.clone();
         drop(inner);
@@ -540,6 +585,7 @@ impl LiveState {
             buckets,
             models,
             recent_counts,
+            recent_rev,
             errors_5m,
             last_error,
             events,
@@ -640,8 +686,10 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
             reason: reason.clone(),
         });
     }
+    inner.rev += 1;
     let row = RecentRow {
         id,
+        rev: inner.rev,
         at_ms: finish.now_ms,
         session,
         model: active.model,

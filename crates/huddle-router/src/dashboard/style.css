@@ -123,6 +123,8 @@ kbd{font-family:var(--mono);font-size:10.5px;padding:0 5px;border:1px solid var(
 .dot.warn.pulse{color:color-mix(in srgb,var(--warn) 55%,transparent)}
 .dot.acc.pulse{color:color-mix(in srgb,var(--accent) 55%,transparent)}
 @keyframes p{0%{box-shadow:0 0 0 0 currentColor}70%{box-shadow:0 0 0 6px transparent}100%{box-shadow:0 0 0 0 transparent}}
+@keyframes rin{from{opacity:0}to{opacity:1}}
+tr.rin{animation:rin .4s ease-out}
 .pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;padding:0 8px 0 6px;border-radius:999px;white-space:nowrap;line-height:21px}
 .pill svg.i{width:13px;height:13px;stroke-width:2.4}
 .pill .dot{margin:0 1px}

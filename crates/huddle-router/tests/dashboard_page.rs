@@ -6013,3 +6013,153 @@ fn x69_there_is_no_models_page_object() {
         "the Models badge stays until X70 moves it"
     );
 }
+
+/// Runs the ring and the keyed row patch (the `rg:start`..`rg:end` block of `core.js`) in bun;
+/// `body` sees `RING`, `ringMerge`, `ringList`, `patchRows` and `node(key, html)`, `parent(nodes)`,
+/// a tiny stand-in for the DOM: `parent.children` is live, `insertBefore` moves a node and
+/// `remove` takes it out of its parent.
+fn run_ring_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let block =
+        serde_json::to_string(&marked_block("/* rg:start */", "/* rg:end */")).expect("block");
+    let script = format!(
+        "const BLOCK={block};\n\
+         const num=v=>typeof v==='number'&&isFinite(v)?v:null,arr=v=>Array.isArray(v)?v:[],n0=v=>num(v)||0;\n\
+         const {{RING,ringMerge,ringList,patchRows}}=new Function('num','arr','n0',BLOCK+';return {{RING,ringMerge,ringList,patchRows}}')(num,arr,n0);\n\
+         const node=(k,html)=>{{const n={{dataset:k==null?{{}}:{{k,v:html}},html,parent:null}};\n\
+          n.remove=()=>{{if(n.parent){{n.parent.children.splice(n.parent.children.indexOf(n),1);n.parent=null}}}};return n}};\n\
+         const parent=nodes=>{{const p={{children:[]}};\n\
+          p.insertBefore=(n,ref)=>{{n.remove();const i=ref?p.children.indexOf(ref):p.children.length;p.children.splice(i,0,n);n.parent=p}};\n\
+          nodes.forEach(n=>p.insertBefore(n,null));return p}};\n\
+         const keys=p=>p.children.map(n=>n.dataset.k+':'+n.html);\n\
+         (async()=>{{{body}}})();"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+#[test]
+fn x66_the_ring_merges_by_rev_and_resets() {
+    let v = run_ring_script(
+        r"const row=(id,rev,agent)=>({id,rev,agent:agent||null});
+         ringMerge({recent:[row(2,2),row(1,1)],recent_rev:2,started_ms:100});
+         const first=ringList().map(r=>r.id+':'+r.rev);
+         ringMerge({recent:[row(1,3,'a'),row(3,4)],recent_rev:4,started_ms:100});
+         const merged=ringList().map(r=>r.id+':'+r.rev+':'+r.agent);
+         ringMerge({recent:[row(1,1,'stale')],recent_rev:1,started_ms:100});
+         const stale=RING.m.get(1).agent;
+         const outOfOrder=ringList().map(r=>r.id)+'|'+RING.rev;
+         ringMerge({recent:[row(9,1)],recent_rev:1,recent_reset:true,started_ms:100});
+         const reset=ringList().map(r=>r.id);
+         const resetRev=RING.rev;
+         ringMerge({recent:[row(5,6)],recent_rev:6,started_ms:100});
+         ringMerge({started_ms:200});
+         const afterBoot=ringList().length+'|'+RING.rev+'|'+RING.boot;
+         ringMerge({recent:[row(1,1)],recent_rev:1,started_ms:200});
+         const newRouter=ringList().map(r=>r.id)+'|'+RING.rev;
+         const rows=[];for(let i=1;i<=250;i++)rows.push(row(i,i));
+         ringMerge({recent:rows,recent_rev:250,recent_reset:true,started_ms:200});
+         console.log(JSON.stringify({first,merged,stale,outOfOrder,reset,resetRev,afterBoot,newRouter,
+          cap:ringList().length,newest:ringList()[0].id,oldest:ringList()[199].id,rev:RING.rev}))",
+    );
+    assert_eq!(v["first"], serde_json::json!(["2:2", "1:1"]));
+    assert_eq!(
+        v["merged"],
+        serde_json::json!(["3:4:null", "2:2:null", "1:3:a"]),
+        "a newer rev replaces its row, a new id joins"
+    );
+    assert_eq!(v["stale"], "a", "an older rev never replaces a newer row");
+    assert_eq!(
+        v["outOfOrder"], "3,2,1|4",
+        "an out-of-order answer keeps the ring and never lowers the rev"
+    );
+    assert_eq!(
+        v["reset"],
+        serde_json::json!([9]),
+        "a reset clears the map first"
+    );
+    assert_eq!(v["resetRev"], 1);
+    assert_eq!(
+        v["afterBoot"], "0|0|200",
+        "a snapshot of another start time starts the map over"
+    );
+    assert_eq!(v["newRouter"], "1|1");
+    assert_eq!(v["cap"], 200);
+    assert_eq!(v["newest"], 250);
+    assert_eq!(v["oldest"], 51);
+    assert_eq!(v["rev"], 250);
+}
+
+#[test]
+fn x66_an_unchanged_row_keeps_its_node() {
+    let v = run_ring_script(
+        r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>');
+         const p=parent([a,b]);
+         const added=patchRows(p,[node('a','<tr>a</tr>'),node('b','<tr>b</tr>')]);
+         console.log(JSON.stringify({sameA:p.children[0]===a,sameB:p.children[1]===b,added:added.length}))",
+    );
+    assert_eq!(v["sameA"], true);
+    assert_eq!(v["sameB"], true);
+    assert_eq!(v["added"], 0);
+}
+
+#[test]
+fn x66_a_changed_row_is_replaced_in_place() {
+    let v = run_ring_script(
+        r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>'),c=node('c','<tr>c</tr>');
+         const p=parent([a,b,c]);
+         const b2=node('b','<tr>b changed</tr>');
+         const added=patchRows(p,[node('a','<tr>a</tr>'),b2,node('c','<tr>c</tr>')]);
+         console.log(JSON.stringify({keys:keys(p),keptA:p.children[0]===a,keptC:p.children[2]===c,
+          replaced:p.children[1]===b2,oldGone:b.parent===null,added:added.length}))",
+    );
+    assert_eq!(
+        v["keys"],
+        serde_json::json!(["a:<tr>a</tr>", "b:<tr>b changed</tr>", "c:<tr>c</tr>"])
+    );
+    assert_eq!(v["keptA"], true);
+    assert_eq!(v["keptC"], true);
+    assert_eq!(v["replaced"], true);
+    assert_eq!(v["oldGone"], true);
+    assert_eq!(v["added"], 1, "only the changed row is new");
+}
+
+#[test]
+fn x66_order_follows_the_new_rows() {
+    let v = run_ring_script(
+        r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>'),c=node('c','<tr>c</tr>'),e=node(null,'<tr>empty</tr>');
+         const p=parent([e,a,b,c]);
+         const added=patchRows(p,[node('n','<tr>n</tr>'),node('c','<tr>c</tr>'),node('a','<tr>a</tr>')]);
+         console.log(JSON.stringify({keys:keys(p),keptA:p.children[2]===a,keptC:p.children[1]===c,
+          bGone:b.parent===null,emptyGone:e.parent===null,added:added.length,len:p.children.length}))",
+    );
+    assert_eq!(
+        v["keys"],
+        serde_json::json!(["n:<tr>n</tr>", "c:<tr>c</tr>", "a:<tr>a</tr>"])
+    );
+    assert_eq!(v["keptA"], true);
+    assert_eq!(v["keptC"], true);
+    assert_eq!(v["bGone"], true, "a missing row is removed");
+    assert_eq!(v["emptyGone"], true, "an unkeyed row is removed");
+    assert_eq!(v["added"], 1);
+    assert_eq!(v["len"], 3);
+}

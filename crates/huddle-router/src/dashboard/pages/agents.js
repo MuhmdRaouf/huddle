@@ -55,7 +55,7 @@ function agCounts(){const e=LV.agents;if(!e)return null;const out={};
   const c={};lapply(rest,AGENTS,AGET).forEach(a=>{const v=AGET[k](a);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
-const agTable=rows=>table('agents',AG_PAGE_COLS,rows,{row:a=>'session:'+a.s.id,sort:{k:'state',d:1},stack:1,empty:'No agents match'});
+const agTable=rows=>table('agents',AG_PAGE_COLS,rows,{key:a=>a.s.id+':'+a.id,row:a=>'session:'+a.s.id,sort:{k:'state',d:1},stack:1,empty:'No agents match'});
 function agPanel(){const e=LV.agents,st=e?e.st:{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
  const rows=lapply(st,AGENTS,AGET);
  if(e){e.counts=agCounts();ldraw(e.id)}

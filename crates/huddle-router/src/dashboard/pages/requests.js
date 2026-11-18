@@ -97,7 +97,7 @@ function reqPanel(){const st=reqSt(),d=HS.data;
  const note=HS.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:d?'':`<div class="legendrow">${checking()}</div>`;
  const pill=HS.new>0?`<button type="button" class="rnew" data-rnew role="status">${HS.new.toLocaleString('en-US')} new</button>`:'';
  return (pill?`<div class="rnewrow">${pill}</div>`:'')+reqResults(st)+
-  table('req',REQ_COLS,reqRows(st),{row:r=>'request:'+r.id,sort:reqClientSort()||{k:'time',d:-1},nosort:!reqClientSort(),stack:1,
+  table('req',REQ_COLS,reqRows(st),{key:r=>r.id,row:r=>'request:'+r.id,sort:reqClientSort()||{k:'time',d:-1},nosort:!reqClientSort(),stack:1,
    empty:d?'No requests match these filters':HS.err?'No data':'Loading…'})+note+clampNote(d)+pricesLine(d)}
 PAGES.requests={title:'Requests',after:()=>{if(reqSt().view==='cause'){loadProviders();loadErrors()}},
  body:()=>{const st=reqStart();

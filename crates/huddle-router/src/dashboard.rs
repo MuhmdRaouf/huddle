@@ -27,7 +27,8 @@ use crate::history_view::{self, Query, Refusal};
 use crate::join;
 use crate::live::{LaneMeta, LiveState};
 use crate::live_view::{
-    self, JobRow, Machine, ProcessUsage, Snapshot, SnapshotInputs, Supervision, Wiring, WiringState,
+    self, JobRow, Machine, ProcessUsage, RecentRow, Snapshot, SnapshotInputs, Supervision, Wiring,
+    WiringState,
 };
 use crate::quota::QuotaFetcher;
 use crate::server::{
@@ -141,13 +142,28 @@ pub struct DashboardInputs {
     pub ping_every: Duration,
 }
 
-/// What the `/state` query string asks for: `recent=0` (no recent rows), `quota=refresh` and
-/// `harnesses=fresh`, as `&`-separated pairs in any order. Other pairs are ignored.
+/// What the `/state` query string asks for: `recent=0` (no recent rows), `recent_after=<rev>`
+/// (only the rows created or changed after `rev`; `boot=<started_ms>` names the router that
+/// gave the client its `rev`), `quota=refresh` and `harnesses=fresh`, as
+/// `&`-separated pairs in any order. Other pairs are ignored.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StateQuery {
     slim: bool,
     quota_refresh: bool,
     fresh_harnesses: bool,
+    recent_after: Option<u64>,
+    /// The start time of the router whose `rev` the client holds.
+    boot: Option<u64>,
+    /// A `recent_after` or `boot` value that is not a plain number.
+    bad_after: bool,
+}
+
+/// The number in a `recent_after=<digits>` pair; `None` for anything but ASCII digits.
+fn rev_value(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 impl StateQuery {
@@ -158,7 +174,19 @@ impl StateQuery {
                 "recent=0" => parsed.slim = true,
                 "quota=refresh" => parsed.quota_refresh = true,
                 "harnesses=fresh" => parsed.fresh_harnesses = true,
-                _ => {}
+                other => {
+                    if let Some(value) = other.strip_prefix("recent_after=") {
+                        match rev_value(value) {
+                            Some(rev) => parsed.recent_after = Some(rev),
+                            None => parsed.bad_after = true,
+                        }
+                    } else if let Some(value) = other.strip_prefix("boot=") {
+                        match rev_value(value) {
+                            Some(boot) => parsed.boot = Some(boot),
+                            None => parsed.bad_after = true,
+                        }
+                    }
+                }
             }
         }
         parsed
@@ -430,17 +458,8 @@ impl Dashboard {
                     .and_then(|v| v.to_str().ok());
                 self.page_answer(accept)
             }
-            STATE_PATH => {
-                let query = StateQuery::parse(req.uri().query());
-                if query.quota_refresh {
-                    self.state_answer_with_quota().await
-                } else if query.slim {
-                    self.state_slim_answer_hinted(query.fresh_harnesses)
-                } else {
-                    self.state_answer_hinted(query.fresh_harnesses)
-                }
-            }
-            LIVE_PATH => self.live_answer(req.uri().query() == Some("recent=0")),
+            STATE_PATH => self.state_for_query(req.uri().query()).await,
+            LIVE_PATH => self.live_for_query(req.uri().query()),
             HISTORY_PATH => self.history_answer(req.uri().query().unwrap_or("")).await,
             TEXT_PATH => {
                 text_answer::answer(self.inputs.text_db.clone(), req.uri().query().unwrap_or(""))
@@ -473,6 +492,51 @@ impl Dashboard {
         }
         headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+
+    /// The answer for a `/state` query string.
+    pub async fn state_for_query(&self, query: Option<&str>) -> Response<RespBody> {
+        let query = StateQuery::parse(query);
+        if query.bad_after {
+            return plain(
+                StatusCode::BAD_REQUEST,
+                "recent_after and boot are plain numbers",
+            );
+        }
+        if query.quota_refresh {
+            self.state_answer_with_quota().await
+        } else if query.slim {
+            self.state_slim_answer_hinted(query.fresh_harnesses)
+        } else if let Some(after) = query.recent_after {
+            self.state_after_answer(after, query.boot, query.fresh_harnesses)
+        } else {
+            self.state_answer_hinted(query.fresh_harnesses)
+        }
+    }
+
+    /// The snapshot whose `recent` holds only the rows created or changed after `after`, and
+    /// the whole ring with `recent_reset` when `after` is above the ring's newest revision or
+    /// `boot` is not this router's start time.
+    fn state_after_answer(
+        &self,
+        after: u64,
+        boot: Option<u64>,
+        fresh_harnesses: bool,
+    ) -> Response<RespBody> {
+        self.live.polled(now_ms());
+        let mut snapshot = self.snapshot_hinted(fresh_harnesses);
+        let other_boot = boot.is_some_and(|boot| boot != snapshot.started_ms);
+        snapshot.recent_reset = snapshot
+            .recent
+            .keep_after(after, snapshot.recent_rev, other_boot);
+        let mut response = json_answer(
+            StatusCode::OK,
+            serde_json::to_string(&snapshot).unwrap_or_default(),
+        );
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
     }
 
@@ -573,9 +637,35 @@ impl Dashboard {
     /// the live state changes. `slim` leaves the recent rows out, as `/state?recent=0` does. Past
     /// `MAX_LIVE_STREAMS` open feeds the oldest gets an `evicted` event and closes. The task ends when the client leaves.
     pub fn live_answer(self: &Arc<Self>, slim: bool) -> Response<RespBody> {
+        self.live_feed(slim, None, None)
+    }
+
+    /// The feed for a `/live` query string: `recent=0` is the slim feed, `recent_after=<rev>` the
+    /// slim feed plus a `rows` event with the rows newer than `rev` after the snapshot and after
+    /// each later change; a bad number is a 400.
+    pub fn live_for_query(self: &Arc<Self>, query: Option<&str>) -> Response<RespBody> {
+        let parsed = StateQuery::parse(query);
+        if parsed.bad_after {
+            return plain(
+                StatusCode::BAD_REQUEST,
+                "recent_after and boot are plain numbers",
+            );
+        }
+        match parsed.recent_after {
+            Some(after) => self.live_feed(true, Some(after), parsed.boot),
+            None => self.live_feed(query == Some("recent=0"), None, None),
+        }
+    }
+
+    fn live_feed(
+        self: &Arc<Self>,
+        slim: bool,
+        after: Option<u64>,
+        boot: Option<u64>,
+    ) -> Response<RespBody> {
         let (tx, rx) = mpsc::channel(2);
         let evicted = self.register_feed();
-        tokio::spawn(Arc::clone(self).feed(tx, slim, evicted));
+        tokio::spawn(Arc::clone(self).feed(tx, slim, (after, boot), evicted));
         let mut response = Response::new(StreamingBody { rx }.boxed());
         let headers = response.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
@@ -605,6 +695,7 @@ impl Dashboard {
         self: Arc<Self>,
         tx: mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>,
         slim: bool,
+        (after, boot): (Option<u64>, Option<u64>),
         mut evicted: oneshot::Receiver<()>,
     ) {
         let _viewer = self.live.viewer();
@@ -618,6 +709,13 @@ impl Dashboard {
         let mut sent = machine.version;
         if !send(&tx, machine.bytes, &mut evicted).await
             || !send(&tx, event_line(&snapshot), &mut evicted).await
+        {
+            return;
+        }
+        let mut rows_rev = after;
+        if !self
+            .send_rows(&tx, &mut rows_rev, boot, true, &mut evicted)
+            .await
         {
             return;
         }
@@ -658,11 +756,42 @@ impl Dashboard {
                 }
                 None => Bytes::from_static(b": ping\n\n"),
             };
+            let is_event = text.starts_with(b"event:");
             if !send(&tx, text, &mut evicted).await {
+                return;
+            }
+            if is_event
+                && !self
+                    .send_rows(&tx, &mut rows_rev, None, false, &mut evicted)
+                    .await
+            {
                 return;
             }
             last_sent = Instant::now();
         }
+    }
+
+    /// Sends this feed its own small `rows` event: the rows newer than the last revision it
+    /// sent. A feed that did not ask for rows sends nothing; `always` sends the first event even
+    /// when it holds no rows, so the page learns the revision. False when the feed is gone.
+    async fn send_rows(
+        &self,
+        tx: &mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>,
+        sent: &mut Option<u64>,
+        boot: Option<u64>,
+        always: bool,
+        evicted: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        let Some(after) = *sent else {
+            return true;
+        };
+        let (rev, rows, reset) = self.live.recent_since(after, boot);
+        if rows.is_empty() && !always && !reset {
+            return true;
+        }
+        *sent = Some(rev);
+        let event = RowsEvent { rev, rows, reset };
+        send(tx, frame_of("rows", &event), evicted).await
     }
 
     /// Subscribes a feed to the hub's form, starting the hub and its builder when none runs.
@@ -946,6 +1075,14 @@ pub(crate) fn plain(status: StatusCode, reason: &str) -> Response<RespBody> {
 }
 
 /// One snapshot as a server-sent `snapshot` event.
+/// The `rows` event: the recent rows newer than what a feed has sent, and the newest revision.
+#[derive(serde::Serialize)]
+struct RowsEvent {
+    rev: u64,
+    rows: Vec<RecentRow>,
+    reset: bool,
+}
+
 fn event_line(snapshot: &Snapshot) -> Bytes {
     frame_of("snapshot", snapshot)
 }
