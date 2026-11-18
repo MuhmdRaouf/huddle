@@ -17,6 +17,7 @@ const n0=v=>num(v)||0;
 const tokSplit=(tin,cr,cw)=>{const t=n0(tin),r=n0(cr),w=n0(cw),fresh=Math.max(0,t-r-w);return {tin:t,fresh,cr:r,cw:w,hit:t?r/t:0}};
 /* Rates read per second, one decimal under 10. */
 const rate=n=>num(n)==null?'—':n<10?n.toFixed(1):fmt(Math.round(n));
+const rateNow=()=>PS.length?sum(PS.slice(-60))/Math.min(60,PS.length):null;
 const fmt=n=>num(n)==null?'—':n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
 const SEC=1e3,MIN=6e4,HR=36e5,DAY=24*HR;
 const sum=a=>a.reduce((x,y)=>x+y,0);
@@ -496,7 +497,7 @@ function badge(k){switch(k){
  case 'needs-you':{const n=needsCount();return n?bdg(n,'things that need you','bad'):''}
  case 'sessions':return bdg(openSessions().length,'sessions open now: working, background, needing you or waiting for your turn');
  case 'agents':return bdg(AGENTS.length,'main agents and subagents','acc');
- case 'requests':return bdg(rate(sum(PS.slice(-10))/10)+'/s','requests per second, last 10 seconds');
+ case 'requests':return bdg(rate(rateNow())+'/s','requests per second, average of the last minute');
  case 'errors':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed requests in the last 15 minutes','bad'):''}
  case 'models':return bdg(MODELS.length,'models used in the last 15 minutes');
  case 'providers':{const n=provSetUp();return PL.rows.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${provTotal()}`,'providers set up of all providers'):''}

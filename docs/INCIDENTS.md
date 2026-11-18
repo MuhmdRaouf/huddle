@@ -735,3 +735,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a project carries `keys`, every history key its sessions, worktrees and jobs were filed
   under, and `hOfProject` sums all of them; percentiles cannot merge across keys, so they read
   `null` when more than one key contributes.
+
+## 2026-11-18, three pages showed three different request rates
+
+- **What happened:** at one moment the sidebar badge read 1.0/s (average of the last 10
+  seconds), an Overview card read 0.5/s (5 minutes of history buckets) and the Router page read
+  0.6/s (average of the last 60 seconds): three numbers for one fact, and only the tooltips
+  said which window each one averaged.
+- **Cause:** each place computed its own rate over its own window: the badge averaged
+  `PS.slice(-10)`, the Overview card divided history buckets by their span, and the Router page
+  averaged `PS.slice(-60)`.
+- **Guard:** crates/huddle-router/tests/x80_one_request_rate.rs:x80_the_rate_helper_lives_in_core,
+  crates/huddle-router/tests/x80_one_request_rate.rs:x80_badge_and_overview_use_it
+- **Rule:** one helper (`rateNow`, the average of the last 60 seconds of `PS`) is the request
+  rate; the sidebar badge, the Overview's Running row and the Router page all read it, and each
+  one says "last minute".

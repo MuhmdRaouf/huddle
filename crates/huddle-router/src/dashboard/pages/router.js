@@ -1,5 +1,4 @@
 function wiringCard(){return `<dl class="kv"><dt>Status</dt><dd>${WIRE.state==='ok'?pill('ok','Wired'):WIRE.state==='bad'?pill('bad','Not wired'):'<span class="muted">Checking…</span>'}</dd><dt>HTTPS_PROXY</dt><dd>${wirePill(WIRE.proxy,'Points at the router')}</dd><dt>NODE_EXTRA_CA_CERTS</dt><dd>${wirePill(WIRE.ca,'Trusts the local CA')}</dd><dt>Written by</dt><dd>/huddle:setup, undone by <span class="mono">huddle uninstall</span></dd><dt>Settings file</dt><dd class="mono">~/.claude/settings.json</dd></dl>`}
-const rateNow=()=>PS.length?sum(PS.slice(-60))/Math.min(60,PS.length):null;
 const overhead=()=>{const v=stats().done.filter(r=>r.rt!=null).map(r=>r.rt);return {p50:pct(v,.5),p95:pct(v,.95)}};
 const PHASES=[['dns','DNS','the name lookup failed'],['connect','Connect','the connection did not open'],['tls','TLS','the secure handshake failed'],['answer','Answer','the connection opened and Anthropic did not answer']];
 /* the daemon's providers check is shown as it is; live lanes add detail to a pass and never upgrade a fail or warn */

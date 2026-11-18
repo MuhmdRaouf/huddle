@@ -18,7 +18,8 @@ function planCards(){const ps=SNAP.providers&&typeof SNAP.providers==='object'?S
  if(PLAN){if(!ids.includes('anthropic'))out.unshift(planCard('Claude plan',{used_pct:PLAN.h5,resets_ms:PLAN.h5r},{used_pct:PLAN.wk}))}
  return out}
 /* the Overview opens with the four questions of the research: what needs me, is it healthy,
- what is running, what has it cost. The rate reads the history totals, never the request ring */
+ what is running, what has it cost. The Healthy rate reads the history totals, never the
+ request ring; the Running row's request rate is the ring's last minute, through rateNow() */
 const OV={lane:null,laneBad:false,cost:null,costBad:false,at:0};
 function loadOvCost(){if(page!=='overview'||rfFresh(OV.at))return;OV.at=Date.now();
  hget(HQ+'totals&by=lane&range=15m').then(d=>{OV.lane=d;refresh()},()=>{OV.lane=null;OV.laneBad=true;refresh()});
@@ -27,10 +28,11 @@ function ovRows(){
  const items=attnItems(),needs=needsCount(),top=items[0];
  const bad=provRows().filter(x=>x.status[0]==='bad');
  const lane=arr(OV.lane&&OV.lane.totals),le=sum(lane.map(t=>n0(t.err))),ln=sum(lane.map(t=>n0(t.n)));
- const rate=OV.lane?`${fmt(le)} of ${fmt(ln)} · ${errPctText({n:ln,err:le})}`:OV.laneBad?'<span title="History could not be read">—</span>':'Checking…';
+ const laneRate=OV.lane?`${fmt(le)} of ${fmt(ln)} · ${errPctText({n:ln,err:le})}`:OV.laneBad?'<span title="History could not be read">—</span>':'Checking…';
  const open=openSessions(),work=open.filter(s=>s.state==='working'||s.state==='background').length,ny=SESS.filter(s=>s.state==='needs_you').length,yt=SESS.filter(s=>s.state==='your_turn').length;
  const subs=AGENTS.filter(a=>a.type!=='main'&&a.state==='running').length;
  const fly=REQS.filter(r=>r.status==null).length;
+ const reqRate=rateNow();
  const today=arr(OV.cost&&OV.cost.totals),inrange=liveRange()?[]:arr(HIST.tot&&HIST.tot.totals);
  const noPrice={};today.concat(inrange).forEach(t=>{if(t.priced===false)noPrice[t.key]=1});
  const un=Object.keys(noPrice).length;
@@ -42,8 +44,8 @@ function ovRows(){
  const plan=planCards()[0];
  const q=(tag,body,sub,href)=>`<a class="attn-row ovrow" href="${href}"><span class="tag off">${tag}</span><div class="what"><div class="t">${body}</div>${sub?`<div class="m">${sub}</div>`:''}</div>${ic('chev')}</a>`;
  return q('Needs you',needs?`${needs} item${needs>1?'s':''} · ${top?esc(top.t):'…'}`:'Nothing needs you.','','#needs-you')
-  +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${rate}`,'','#errors')
-  +q('Running',`${work} session${work===1?'':'s'} working of ${open.length} open · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight`,ny||yt?[ny&&`${ny} need${ny>1?'':'s'} you`,yt&&`${yt} your turn`].filter(Boolean).join(' · '):'','#sessions')
+  +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${laneRate}`,'','#errors')
+  +q('Running',`${work} session${work===1?'':'s'} working of ${open.length} open · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight${reqRate!=null?` · ${rate(reqRate)}/s last minute`:''}`,ny||yt?[ny&&`${ny} need${ny>1?'':'s'} you`,yt&&`${yt} your turn`].filter(Boolean).join(' · '):'','#sessions')
   +q('Cost',cost,plan?`${esc(plan.k)} ${plan.p!=null?plan.p+'%':'not reported'} · 5 h, resets ${plan.r}`:'','#usage')}
 const CH={metric:'req',focus:null,hover:null};
 const CM={

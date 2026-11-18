@@ -782,10 +782,7 @@ fn d6_rates_are_per_second() {
         "the page reads the router's per_second"
     );
     let requests = badge_line("requests");
-    assert!(
-        requests.contains("per_second") || requests.contains("PS"),
-        "{requests}"
-    );
+    assert!(requests.contains("rateNow()"), "{requests}");
     assert!(requests.contains("/s"), "{requests}");
     assert!(!requests.contains("/m<"), "{requests}");
     assert!(!PAGE.contains("small:'/min'"));
@@ -1544,6 +1541,14 @@ fn run_ov_script(body: &str) -> Value {
     use std::io::Write;
     use std::process::Stdio;
     let block = serde_json::to_string(&page_between("const OV=", "const CH=")).expect("block");
+    let rate = CORE_JS
+        .lines()
+        .find(|l| l.contains("const rate="))
+        .expect("rate helper");
+    let rate_now = CORE_JS
+        .lines()
+        .find(|l| l.contains("const rateNow="))
+        .expect("rateNow helper");
     let script = format!(
         "const BLOCK={block};\n\
          const num=v=>typeof v==='number'&&isFinite(v)?v:null;\n\
@@ -1556,11 +1561,15 @@ fn run_ov_script(body: &str) -> Value {
          const errT=t=>{{if(!t.n)return '0.0%';const p=t.err/t.n*100;return (p>0&&p<0.1?p.toFixed(2):p.toFixed(1))+'%'}};\n\
          const skey=s=>['needs_you','working','background','your_turn','done','idle'].includes(s.state)?s.state:'idle';\n\
          const ic=n=>`<svg class=\"i i-${{n}}\"></svg>`;\n\
+         let PS=[];\n\
+         {rate}\n\
+         {rate_now}\n\
          function make(s){{\n\
+          PS=s.PS||[];\n\
           s.fetched=[];\n\
           const made=new Function('needsCount','attnItems','provRows','planCards','errPctText','skey','openSessions',\n\
            'LOST','SESS','AGENTS','REQS','HIST','liveRange','rangeText','NOW','page',\n\
-           'sum','n0','arr','fmt','usd','esc','ic','HQ','hget','refresh','rfFresh','startOfDay','tzQuery',\n\
+           'sum','n0','arr','fmt','usd','esc','ic','HQ','hget','refresh','rfFresh','startOfDay','tzQuery','rateNow','rate','PS',\n\
            BLOCK+';return {{rows:ovRows,OV:OV,load:loadOvCost}}')(\n\
             s.needsCount||(()=>(s.attnItems?s.attnItems().length:0)),s.attnItems||(()=>[]),\n\
             s.provRows||(()=>[]),s.planCards||(()=>[]),errT,skey,\n\
@@ -1570,7 +1579,7 @@ fn run_ov_script(body: &str) -> Value {
             sum,n0,arr,fmt,usd,esc,ic,\n\
             '/huddle-router/history?view=',\n\
             u=>{{s.fetched.push(u);const r=s.responses&&s.responses[u];return r!=null?Promise.resolve(r):Promise.reject(new Error('no stub for '+u))}},\n\
-            ()=>{{}},()=>false,t=>s.NOW||1794614400000,()=>'tz_offset_min=120');\n\
+            ()=>{{}},()=>false,t=>s.NOW||1794614400000,()=>'tz_offset_min=120',rateNow,rate,s.PS||[]);\n\
           return {{rows:made.rows,OV:made.OV,load:made.load,s:s}};\n\
          }}\n\
          (async()=>{{{body}}})();"
@@ -1985,10 +1994,13 @@ fn d13_router_shows_rate_overhead_and_phases() {
     for phase in ["dns", "connect", "tls", "answer"] {
         assert!(phases[phase].is_u64(), "by_phase.{phase}");
     }
-    let start = PAGE.find("const rateNow=").expect("router page");
+    let start = PAGE.find("const PHASES=").expect("router page");
     let body = &PAGE[start..PAGE.len().min(start + 9000)];
     assert!(body.contains("/s"), "requests per second");
-    assert!(body.contains("PS"), "reads per_second");
+    assert!(
+        body.contains("rateNow()"),
+        "reads the shared per-second helper"
+    );
     assert!(body.contains("rt"), "reads router_ms");
     assert!(body.contains("p95"), "overhead p95");
     assert!(
