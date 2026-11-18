@@ -3,7 +3,7 @@ mod support;
 use huddle_config::env::Env;
 use huddle_harness::table::ExitInfo;
 use huddle_jobs::driver::{DriveError, SubmitInput, drive, outcome_of, submit};
-use huddle_jobs::git::{self, GitError};
+use huddle_jobs::git;
 use huddle_jobs::model::*;
 use huddle_jobs::store::JobStore;
 use huddle_testkit::script::write_executable;
@@ -285,8 +285,51 @@ fn submit_outside_a_repository_is_refused() {
     bad.dir = outside;
     assert!(matches!(
         submit(&r.paths, &bad),
-        Err(DriveError::Git(GitError::NotARepo { .. }))
+        Err(DriveError::NotARepo { .. })
     ));
+}
+
+#[test]
+fn x14_submit_names_the_next_step_for_each_cause() {
+    let r = rig();
+    // A folder that does not exist: the path comes back as the caller passed it.
+    let missing = r.home.root().join("nowhere").join("deeper");
+    let mut absent = input("261118-x1401", Access::Write, &r);
+    absent.dir = missing.clone();
+    let err = submit(&r.paths, &absent).unwrap_err();
+    assert_eq!(
+        err,
+        DriveError::NoSuchFolder {
+            path: missing.to_string_lossy().into_owned()
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        format!("that folder does not exist: {}", missing.display())
+    );
+    // A repository with no commits: there is no HEAD to cut the job from.
+    let fresh = r.home.root().join("fresh-repo");
+    std::fs::create_dir(&fresh).unwrap();
+    support::git(&fresh, &["init", "-q"]);
+    let mut unborn = input("261118-x1402", Access::Write, &r);
+    unborn.dir = fresh;
+    let err = submit(&r.paths, &unborn).unwrap_err();
+    assert_eq!(err, DriveError::NoCommits);
+    assert_eq!(err.to_string(), "no commits yet: commit once, then run");
+    // An existing folder with no `.git` and no repository above it in the temp home.
+    let stray = r.home.root().join("plain-folder");
+    std::fs::create_dir(&stray).unwrap();
+    let mut no_repo = input("261118-x1403", Access::Write, &r);
+    no_repo.dir = stray;
+    let err = submit(&r.paths, &no_repo).unwrap_err();
+    assert!(
+        matches!(err, DriveError::NotARepo { .. }),
+        "expected NotARepo, got {err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "not a git repository: run git init, or pass --dir"
+    );
 }
 
 #[test]

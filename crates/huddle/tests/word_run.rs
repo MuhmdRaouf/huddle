@@ -173,7 +173,34 @@ fn run_outside_a_repository_exits_1() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not a git repository"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("not a git repository") && err.contains("run git init"),
+        "{err}"
+    );
+}
+
+#[test]
+fn x14_run_in_a_folder_with_no_commits_says_commit_once() {
+    let r = rig();
+    let bin = fake(&r, REPORT, 0);
+    let fresh = r.home.root().join("no-commits");
+    std::fs::create_dir(&fresh).unwrap();
+    support::git(&fresh, &["init", "-q"]);
+    let out = r
+        .home
+        .command(env!("CARGO_BIN_EXE_huddle"))
+        .args(["run", "opencode", "task"])
+        .current_dir(&fresh)
+        .env("HUDDLE_OPENCODE_BIN", &bin)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("huddle: no commits yet: commit once, then run"),
+        "{err}"
+    );
 }
 
 #[test]

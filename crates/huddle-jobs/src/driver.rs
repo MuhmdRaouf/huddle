@@ -57,6 +57,16 @@ pub enum DriveError {
         id: String,
         dir: String,
     },
+    /// The folder the caller passed does not exist.
+    NoSuchFolder {
+        path: String,
+    },
+    /// The repository has no commit yet, so there is no HEAD to cut the job from.
+    NoCommits,
+    /// The folder is not inside a git repository.
+    NotARepo {
+        path: String,
+    },
     Io(String),
 }
 
@@ -72,6 +82,11 @@ impl fmt::Display for DriveError {
                 f,
                 "job {id} is still running a write job in {dir}: wait for it, or run in another folder with --dir"
             ),
+            DriveError::NoSuchFolder { path } => write!(f, "that folder does not exist: {path}"),
+            DriveError::NoCommits => f.write_str("no commits yet: commit once, then run"),
+            DriveError::NotARepo { .. } => {
+                f.write_str("not a git repository: run git init, or pass --dir")
+            }
             DriveError::Io(message) => f.write_str(message),
         }
     }
@@ -90,13 +105,17 @@ impl fmt::Debug for JobStore {
 /// while another write job of the repository is still running in the same folder. Huddle makes
 /// no checkout of its own: the folder is the caller's.
 pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), DriveError> {
-    let dir = input.dir.canonicalize().map_err(|_| {
-        DriveError::Git(GitError::NotARepo {
+    let dir = input
+        .dir
+        .canonicalize()
+        .map_err(|_| DriveError::NoSuchFolder {
             path: input.dir.to_string_lossy().into_owned(),
-        })
+        })?;
+    let root = git::main_root(&dir).map_err(|err| repo_error(err, &dir))?;
+    let base_sha = git::resolve(&dir, "HEAD").map_err(|err| match err {
+        GitError::BadRef { .. } => DriveError::NoCommits,
+        err => repo_error(err, &dir),
     })?;
-    let root = git::main_root(&dir).map_err(DriveError::Git)?;
-    let base_sha = git::resolve(&dir, "HEAD").map_err(DriveError::Git)?;
     let base_branch = git::current_branch(&dir).map_err(DriveError::Git)?;
     let dirty_at_start = !git::dirty_paths(&dir).map_err(DriveError::Git)?.is_empty();
     let start_tree = match input.access {
@@ -146,6 +165,17 @@ fn refuse_busy(store: &JobStore, dir: &str) -> Result<(), DriveError> {
             dir: dir.to_string(),
         }),
         None => Ok(()),
+    }
+}
+
+/// Maps a git error from submit's repository steps: "not a repository" becomes the actionable
+/// `NotARepo`, every other git error stays a `Git` error.
+fn repo_error(err: GitError, dir: &Path) -> DriveError {
+    match err {
+        GitError::NotARepo { .. } => DriveError::NotARepo {
+            path: dir.to_string_lossy().into_owned(),
+        },
+        other => DriveError::Git(other),
     }
 }
 

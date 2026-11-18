@@ -310,6 +310,31 @@ fn m2_cancel_stops_a_running_job() {
 }
 
 #[test]
+fn x14_huddle_run_returns_the_same_message() {
+    let r = rig();
+    let env = fake_harness_env(&r, REPORT, 0);
+    let mut session = Session::start(&r, &harness_path(&env));
+    let missing = r.home.root().join("nowhere-at-all");
+    let result = session.call(
+        "huddle_run",
+        json!({
+            "harness": "opencode",
+            "task": "x",
+            "dir": missing.to_string_lossy().into_owned()
+        }),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("that folder does not exist"),
+        "{result}"
+    );
+    session.finish();
+}
+
+#[test]
 fn m2_a_bad_harness_is_a_tool_error_not_a_crash() {
     let r = rig();
     let env = fake_harness_env(&r, REPORT, 0);
