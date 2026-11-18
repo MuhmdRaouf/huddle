@@ -28,6 +28,12 @@ pub struct Row {
     pub resp_bytes: Option<u64>,
     /// Attempts the request took before an answer began (1 or 2); `None` when none answered.
     pub attempts: Option<u8>,
+    /// The connection that carried the answer: 0 a fresh dial, 1 a pooled socket; `None` when
+    /// none answered.
+    pub conn: Option<u8>,
+    /// DNS, connect and TLS milliseconds of that dial; `None` on a pooled socket, when no dial
+    /// step finished and when none answered.
+    pub dial_ms: Option<u64>,
 }
 
 /// Usage and attribution read later from a session log, matched to a row by `upstream_id`.

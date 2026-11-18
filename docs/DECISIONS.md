@@ -90,8 +90,11 @@ retried, and an answer already streaming is never sent again in full.
 
 ## D12: Request history
 
-Every finished request is one row in `huddle.db` under the state folder: time, session, agent, model, lane, status,
-tokens, cache, time to first token, duration, stop reason and upstream id. No prompt, key or header value is stored.
+Every finished request is one row in `huddle.db` under the state folder: time, session, project, agent, model, lane,
+status, reason, tokens and cache, time to first token, duration, stop reason, upstream id, whether it streamed,
+router time in microseconds, connection kind (`conn`: 0 fresh, 1 reused; the connection that carried the answer), dial
+time (`dial_ms`: DNS, connect and TLS together, empty on a reused socket), request and answer bytes, and attempts. No
+prompt, key or header value is stored.
 A writer thread batches the inserts off the request path, and rows older than `[history] keep_days` in `config.toml`
 (90 by default) are pruned once a day. Rows without usage are filled from Claude Code's session logs when a page is
 open and when a history query runs. `huddle provider <p> usage` and the dashboard's history views read the database.

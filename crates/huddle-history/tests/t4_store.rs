@@ -79,6 +79,8 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "req_bytes",
         "resp_bytes",
         "attempts",
+        "conn",
+        "dial_ms",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

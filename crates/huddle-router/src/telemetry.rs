@@ -11,7 +11,8 @@ use crate::trace::{Conn, Trace};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Telemetry {
     pub conn: Conn,
-    /// DNS, connect and TLS time together; `None` for a reused socket.
+    /// DNS, connect and TLS time together; `None` for a reused socket and when no dial step
+    /// finished.
     pub dial_ms: Option<u64>,
     /// Microseconds from the request's arrival to the first attempt leaving.
     pub router_us: Option<u64>,
@@ -22,12 +23,10 @@ impl Telemetry {
     pub fn of(trace: &Trace, router_us: Option<u64>) -> Telemetry {
         let dial_ms = match trace.conn {
             Conn::Reused => None,
-            Conn::Fresh => Some(
-                [trace.dns_ms, trace.connect_ms, trace.tls_ms]
-                    .into_iter()
-                    .flatten()
-                    .sum(),
-            ),
+            Conn::Fresh => [trace.dns_ms, trace.connect_ms, trace.tls_ms]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| a + b),
         };
         Telemetry {
             conn: trace.conn,
@@ -73,6 +72,23 @@ mod tests {
         let telemetry = Telemetry::of(&trace, Some(412));
         assert_eq!(telemetry.dial_ms, Some(33));
         assert_eq!(telemetry.line(), "conn=fresh dial_ms=33 router_us=412");
+    }
+
+    #[test]
+    fn x96_a_fresh_trace_with_no_finished_dial_step_has_no_dial_time() {
+        let telemetry = Telemetry::of(&Trace::default(), None);
+        assert_eq!(telemetry.conn, Conn::Fresh);
+        assert_eq!(telemetry.dial_ms, None);
+        assert_eq!(telemetry.line(), "conn=fresh dial_ms=- router_us=-");
+    }
+
+    #[test]
+    fn x96_a_finished_dial_step_of_zero_milliseconds_stays_zero() {
+        let trace = Trace {
+            connect_ms: Some(0),
+            ..Trace::default()
+        };
+        assert_eq!(Telemetry::of(&trace, None).dial_ms, Some(0));
     }
 
     #[test]

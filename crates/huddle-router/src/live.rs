@@ -708,6 +708,11 @@ fn history_row(row: &RecentRow) -> Row {
         req_bytes: row.stats.req_bytes,
         resp_bytes: row.stats.resp_bytes,
         attempts: row.stats.attempts,
+        conn: row.stats.attempts.and(row.conn).map(|conn| match conn {
+            Conn::Fresh => 0,
+            Conn::Reused => 1,
+        }),
+        dial_ms: row.stats.attempts.and(row.dial_ms),
     }
 }
 

@@ -806,7 +806,7 @@ impl History {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT at_ms, session, project, agent, model, lane, status, reason, ttft_ms, dur_ms,
                     tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
-                    stream, router_us, req_bytes, resp_bytes, attempts, id
+                    stream, router_us, req_bytes, resp_bytes, attempts, conn, dial_ms, id
              FROM requests WHERE {clause} ORDER BY {order} LIMIT ?{limit}",
             order = filter.sort.order_by(),
             limit = args.len()
@@ -835,8 +835,10 @@ impl History {
                     req_bytes: opt_count(r, 18)?,
                     resp_bytes: opt_count(r, 19)?,
                     attempts: r.get(20)?,
+                    conn: r.get(21)?,
+                    dial_ms: opt_count(r, 22)?,
                 };
-                Ok((count(r, 21)?, row))
+                Ok((count(r, 23)?, row))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok((from_db(total), rows))

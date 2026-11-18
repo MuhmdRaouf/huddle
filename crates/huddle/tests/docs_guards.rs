@@ -146,3 +146,41 @@ fn l34_docs_state_the_release_changes() {
         "README lacks the request body bound"
     );
 }
+
+#[test]
+fn x96_d12_names_every_column() {
+    let decisions = doc("docs/DECISIONS.md");
+    let d12 = decisions
+        .split("\n## ")
+        .find(|section| section.starts_with("D12"))
+        .expect("DECISIONS has a D12 section");
+    let d12 = d12.split_whitespace().collect::<Vec<_>>().join(" ");
+    for column in huddle_history::COLUMNS {
+        let words: &[&str] = match column {
+            "id" => continue,
+            "at_ms" => &["time"],
+            "session" => &["session"],
+            "project" => &["project"],
+            "agent" => &["agent"],
+            "model" => &["model"],
+            "lane" => &["lane"],
+            "status" => &["status"],
+            "reason" => &["reason"],
+            "ttft_ms" => &["time to first token"],
+            "dur_ms" => &["duration"],
+            "tokens_in" | "cache_read" | "cache_write" | "tokens_out" => &["tokens", "cache"],
+            "stop" => &["stop reason"],
+            "upstream_id" => &["upstream id"],
+            "stream" => &["whether it streamed"],
+            "router_us" => &["router time in microseconds"],
+            "conn" => &["connection kind"],
+            "dial_ms" => &["dial time"],
+            "req_bytes" | "resp_bytes" => &["request and answer bytes"],
+            "attempts" => &["attempts"],
+            other => panic!("no D12 words for column {other}"),
+        };
+        for word in words {
+            assert!(d12.contains(word), "D12 lacks `{word}` for column {column}");
+        }
+    }
+}

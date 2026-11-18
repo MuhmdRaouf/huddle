@@ -712,7 +712,7 @@ impl RequestEvents {
         }
     }
 
-    /// Keeps what the answer's head tells: whether it streams and how many attempts it took.
+    /// Keeps what the answer's head tells: whether it streams, how many attempts it took.
     pub fn note_head(&self, answer: &UpstreamAnswer) {
         if let Some(context) = &self.context {
             let mut stats = lock(&context.answer_stats);
