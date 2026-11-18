@@ -407,7 +407,7 @@ fn page_between(from: &str, to: &str) -> &'static str {
 fn k14_filter_counts_redraw_with_each_snapshot() {
     for (page, next, region) in [
         ("PAGES.sessions={", "const AG_COLS", "reg('sess'"),
-        ("PAGES.agents={", "PAGES.requests={", "reg('agents-f'"),
+        ("PAGES.agents={", "PAGES.requests={", "reg('agents'"),
         ("PAGES.worktrees={", "PAGES.jobs={", "reg('wt-f'"),
         ("PAGES.harnesses={", "PAGES.router={", "reg('harn-f'"),
     ] {
@@ -5116,5 +5116,324 @@ fn x64_group_by_repo_is_gone() {
     assert!(
         marked_block("/* ls:start */", "/* ls:end */").contains("function lapply"),
         "list.js carries the client-side matcher"
+    );
+}
+
+const AGENTS_STUBS: &str = r#"const num=v=>typeof v==='number'&&isFinite(v)?v:null;
+const arr=v=>Array.isArray(v)?v:[];
+const n0=v=>num(v)||0;
+const fmt=n=>num(n)==null?'—':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NA='<span class="faint">—</span>';
+const MIN=6e4;
+const ic=()=> '';
+const pill=(k,t)=>'<span class="pill '+k+'">'+esc(t)+'</span>';
+const modelTag=m=>m?'<span class="mt">'+esc(m)+'</span>':NA;
+const tspan=()=>'5m';
+const dur=()=>'5m';
+const waitWord=()=>'Idle';
+const WAIT_WORD={needs_you:'Needs you',working:'Working',background:'Background',your_turn:'Your turn',done:'Done',idle:'Idle'};
+const lastT=s=>Math.max(s.last||0,s.lastReq||0)||null;
+const wtName=p=>p?'<span class="mono">'+esc(p)+'</span>':NA;
+const aReq=()=>[];
+const tokInOf=()=>0, tokOutOf=()=>0;
+const HZERO={n:0,err:0,tok_in:0,cache_read:0,cache_write:0,tok_out:0,cost_usd:0,models:[]};
+const hOf=(m,k)=>m?m[k]||HZERO:null;
+const hmap=d=>{const m={};arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
+const HQ='/huddle-router/history?view=';
+const rangeQuery=()=>'range=24h&tz_offset_min=0';
+const rangeText=()=>'last 24 hours';
+const rfFresh=()=>false;
+async function make(env){
+ const made={reg:{},tables:[]};
+ const stubs={
+  num,arr,n0,fmt,esc,NA,MIN,ic,pill,modelTag,tspan,dur,waitWord,WAIT_WORD,lastT,wtName,aReq,tokInOf,tokOutOf,
+  HZERO,hOf,hmap,HQ,rangeQuery,rangeText,rfFresh,
+  hget:u=>{(env.calls=env.calls||[]).push(u);return env.fail?Promise.reject(new Error('500')):Promise.resolve(env.answer)},
+  NOW:env.now||1760000000000,
+  AGENTS:env.AGENTS||[],
+  page:'agents',LV:{},SORT:{},
+  lbar:(id,st,counts)=>{env.bar={id:id,st:st,counts:counts};return '<div class="lbar"></div>'},
+  ldraw:id=>{(env.drew=env.drew||[]).push(id)},
+  lwire:()=>{},
+  table:(id,cols,rows,opt)=>{made.tables.push({id:id,cols:cols,rows:rows,opt:opt});return '<table></table>'},
+  head:(t,d)=>'<h1>'+esc(t)+'</h1>',
+  reg:(name,fn)=>{made.reg[name]=fn;return '<div id="r-'+name+'"></div>'},
+  patch:()=>false,
+  paint:()=>{env.painted=(env.painted||0)+1},
+  document:{addEventListener:(t,f)=>{(env.doc=env.doc||{})[t]=(env.doc[t]||[]).concat(f)},getElementById:()=>null},
+  location:{hash:env.hash||'#agents'},
+  history:{replaceState:(a,b,h)=>{(env.hashWrites=env.hashWrites||[]).push(h)}},
+  MENUS:{},PAGES:{},ENV:env};
+ const names=Object.keys(stubs);
+ const api=new Function(...names,"'use strict';"+CODEC+"\n"+
+  "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
+  "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
+  "const lwrite=e=>{(ENV.written=ENV.written||[]).push(lformat(e.st,e.spec))};\n"+
+  PAGE_JS+
+  ";return {PAGES,LV,SORT,ladd,AG_COLS,AG_PAGE_COLS,AGENTS,HA}").
+  apply(null,names.map(n=>stubs[n]));
+ made.api=api;Object.assign(made,api);
+ made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
+ return made}
+"#;
+
+/// Runs the whole agents page (the real list codec plus `pages/agents.js`) in bun with a stub
+/// DOM; `body` sees `make(env)` and the codec's names. `env` carries `hash`, `AGENTS`, `answer`
+/// (the totals answer), `fail` and `now`; the fetched urls, the bar, hash writes and redraws land
+/// on `env.calls`, `env.bar`, `env.written`, `env.drew` and `env.doc`.
+fn run_agents_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let page = serde_json::to_string(AGENTS_JS).expect("page");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst PAGE_JS="
+        + &page
+        + ";\n"
+        + AGENTS_STUBS
+        + "\n(async()=>{"
+        + body
+        + "})();";
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+const AGENTS_FIXTURE: &str = "const NOW0=1760000000000;\
+ const s=(id,project)=>({id:id,sid:id,name:'s '+id,project:project,branch:'main',state:'working',last:NOW0-60000,lastReq:NOW0-60000,agents:[]});\
+ const a=(s,id,type,desc,model,state)=>({id:id,type:type,desc:desc,model:model,state:state,start:type==='sub'&&state==='running'?NOW0-60000:1000,end:null,wt:null,s:s});\n";
+
+#[test]
+fn x65_requests_and_tokens_come_from_agent_totals() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle'),s2=s('s2','other');
+         const main1=a(s1,'main','main','','m1','running'),sub1=a(s1,'sub1','sub','Explore','m2','running'),main2=a(s2,'main','main','','m3','waiting');
+         const env={AGENTS:[main1,sub1,main2],answer:{totals:[
+          {key:'s1:main',n:7,err:0,tok_in:1234,cache_read:0,cache_write:0,tok_out:56,cost_usd:0},
+          {key:'s1:sub1',n:2,err:0,tok_in:100,cache_read:0,cache_write:0,tok_out:10,cost_usd:0}]}};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         m.PAGES.agents.after();
+         await new Promise(r=>setTimeout(r,0));
+         m.reg.agents();
+         const req=m.AG_PAGE_COLS.find(c=>c.k==='req'),tok=m.AG_PAGE_COLS.find(c=>c.k==='tok');
+         console.log(JSON.stringify({reqMain:req.h(main1),tokMain:tok.h(main1),reqSub:req.h(sub1),
+          reqMissed:req.h(main2),reqBg:req.h({id:'tasks',s:s1}),url:(m.env.calls||[])[0]}));"),
+    );
+    assert_eq!(
+        v["reqMain"],
+        serde_json::json!("7"),
+        "the main agent's Requests cell reads its totals key: {}",
+        v["reqMain"]
+    );
+    let tok = v["tokMain"].as_str().expect("tokMain");
+    assert!(
+        tok.contains("1.2k") && tok.contains("56"),
+        "the Tokens cell reads tokens in and out of the totals row: {tok}"
+    );
+    assert_eq!(
+        v["reqSub"],
+        serde_json::json!("2"),
+        "a subagent's Requests cell reads its own key: {}",
+        v["reqSub"]
+    );
+    assert_eq!(
+        v["reqMissed"],
+        serde_json::json!("0"),
+        "an agent history has no row for reads 0: {}",
+        v["reqMissed"]
+    );
+    let bg = v["reqBg"].as_str().expect("reqBg");
+    assert!(
+        bg.contains('—'),
+        "a background task has no history key and reads a dash: {bg}"
+    );
+    let url = v["url"].as_str().expect("url");
+    assert!(
+        url.contains("view=totals&by=agent&models=0&") && url.contains("range=24h"),
+        "the counts come from the agent totals over the picked range: {url}"
+    );
+}
+
+#[test]
+fn x65_the_header_names_the_range() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle');
+         const env={AGENTS:[a(s1,'main','main','','m1','running')]};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         const req=m.AG_PAGE_COLS.find(c=>c.k==='req'),tok=m.AG_PAGE_COLS.find(c=>c.k==='tok');
+         console.log(JSON.stringify({req:req.label,tok:tok.label}));"),
+    );
+    assert_eq!(
+        v["req"],
+        serde_json::json!("Requests (last 24 hours)"),
+        "the Requests header names the range: {}",
+        v["req"]
+    );
+    assert_eq!(
+        v["tok"],
+        serde_json::json!("Tokens (last 24 hours)"),
+        "the Tokens header names the range: {}",
+        v["tok"]
+    );
+}
+
+#[test]
+fn x65_an_agent_missing_after_a_good_load_reads_zero_and_before_it_a_dash() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle');
+         const main1=a(s1,'main','main','','m1','running');
+         const env={AGENTS:[main1]};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         const req=m.AG_PAGE_COLS.find(c=>c.k==='req');
+         const before=req.h(main1);
+         env.answer={totals:[]};
+         m.PAGES.agents.after();
+         await new Promise(r=>setTimeout(r,0));
+         m.reg.agents();
+         const after=req.h(main1);
+         console.log(JSON.stringify({before,after}));"),
+    );
+    let before = v["before"].as_str().expect("before");
+    assert!(
+        before.contains('—') && before.contains("Loading"),
+        "before the totals load the cell is a dash that says Loading: {before}"
+    );
+    assert_eq!(
+        v["after"],
+        serde_json::json!("0"),
+        "a good load with no row for the agent reads 0: {}",
+        v["after"]
+    );
+}
+
+#[test]
+fn x65_a_failed_load_reads_a_dash_with_a_reason() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle');
+         const main1=a(s1,'main','main','','m1','running');
+         const env={AGENTS:[main1],fail:true};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         m.PAGES.agents.after();
+         await new Promise(r=>setTimeout(r,0));
+         m.reg.agents();
+         const req=m.AG_PAGE_COLS.find(c=>c.k==='req'),tok=m.AG_PAGE_COLS.find(c=>c.k==='tok');
+         console.log(JSON.stringify({req:req.h(main1),tok:tok.h(main1),err:m.HA.err}));"),
+    );
+    for (name, cell) in [("req", &v["req"]), ("tok", &v["tok"])] {
+        let cell = cell.as_str().unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            cell.contains('—') && cell.contains("History could not be read"),
+            "{name} reads a dash that names the failure: {cell}"
+        );
+    }
+    assert_eq!(v["err"], serde_json::json!(true), "the load failed");
+}
+
+#[test]
+fn x65_the_agent_cell_links_to_requests_filtered_by_agent() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle');
+         const main1=a(s1,'main','main','','m1','running');
+         const env={AGENTS:[main1]};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         m.reg.agents();
+         const cell=m.AG_PAGE_COLS.find(c=>c.k==='agent').h(main1);
+         let stopped=0;
+         const click=sel=>({target:{closest:x=>x===sel?{dataset:{}}:null},stopPropagation:()=>{stopped++}});
+         m.env.doc.click.forEach(f=>f(click('a.aglk')));
+         const linkStopped=stopped;stopped=0;
+         m.env.doc.click.forEach(f=>f(click('[data-sort]')));
+         const opt=m.tables[m.tables.length-1].opt;
+         console.log(JSON.stringify({cell,linkStopped,rowStopped:stopped,drawer:opt.row(main1)}));"),
+    );
+    let cell = v["cell"].as_str().expect("cell");
+    assert!(
+        cell.contains(r##"href="#requests?agent=s1%3Amain""##),
+        "the agent cell links to Requests filtered by the agent key: {cell}"
+    );
+    assert_eq!(
+        v["linkStopped"],
+        serde_json::json!(1),
+        "a click on the link never reaches the row's drawer handler"
+    );
+    assert_eq!(
+        v["rowStopped"],
+        serde_json::json!(0),
+        "a click elsewhere on the row keeps the row's own handling"
+    );
+    assert_eq!(
+        v["drawer"],
+        serde_json::json!("session:s1"),
+        "the row opens the session drawer: {}",
+        v["drawer"]
+    );
+}
+
+#[test]
+fn x65_kind_and_state_chips_filter_the_rows() {
+    let v = run_agents_script(
+        &(String::from(AGENTS_FIXTURE)
+            + r"const s1=s('s1','huddle');
+         const rows=[a(s1,'main','main','','m1','running'),a(s1,'sub1','sub','Explore','m2','running'),
+          a(s1,'sub2','sub','Plan','m2','done'),a(s1,'tasks','background','2 background tasks','m1','running')];
+         const env={AGENTS:rows};
+         const m=await make(env);
+         m.PAGES.agents.body();
+         m.reg.agents();
+         const all=m.tables[0].rows.map(r=>r.desc).sort();
+         m.ladd(m.LV.agents.st,'kind','subagent','in');
+         m.reg.agents();
+         const subs=m.tables[1].rows.map(r=>r.desc).sort();
+         m.ladd(m.LV.agents.st,'state','done','in');
+         m.reg.agents();
+         const done=m.tables[2].rows.map(r=>r.desc).sort();
+         console.log(JSON.stringify({all,subs,done}));"),
+    );
+    let all: Vec<String> = v["all"]
+        .as_array()
+        .expect("all")
+        .iter()
+        .map(|x| x.as_str().expect("desc").to_string())
+        .collect();
+    assert_eq!(all.len(), 4, "no chip, every agent is listed: {all:?}");
+    assert_eq!(
+        v["subs"],
+        serde_json::json!(["Explore", "Plan"]),
+        "the kind chip keeps the subagents"
+    );
+    assert_eq!(
+        v["done"],
+        serde_json::json!(["Plan"]),
+        "the state chip narrows within the kind"
     );
 }
