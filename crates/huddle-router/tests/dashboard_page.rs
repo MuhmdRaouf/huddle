@@ -634,12 +634,15 @@ fn b4_phone_tables_stack_their_cells() {
         "table.fold,table.fold tbody,table.fold tr,table.fold td{display:block",
         "table.fold thead{display:none}",
         "table.fold td[data-label]::before{content:attr(data-label)",
-        "table.fold td.hide-sm{display:block}",
+        "table.fold tr td.hide-sm{display:none}",
     ] {
         assert!(phone.contains(rule), "missing phone rule {rule}\n{phone}");
     }
     let table = page_between("function table(", "\n\n");
-    assert!(table.contains("data-label=\"${esc(c.label)}\""), "{table}");
+    assert!(
+        table.contains("data-label=\"${esc(c.lab||c.label)}\""),
+        "{table}"
+    );
     assert!(table.contains("opt.stack?' class=\"fold\"':''"), "{table}");
     let harn = page_between("PAGES.harnesses=", "const wirePill");
     assert!(harn.contains("stack:1"), "the Harnesses table stacks");

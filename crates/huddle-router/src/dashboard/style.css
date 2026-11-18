@@ -424,7 +424,7 @@ a.attn-row>.i{width:14px;height:14px;color:var(--faint);flex:none}
   table.fold tr{padding:8px 0;border-top:1px solid var(--line-soft)}
   table.fold tbody tr:first-child{border-top:0}
   table.fold td,table.fold tbody tr:first-child td{border-top:0;padding:3px 12px;white-space:normal;overflow-wrap:anywhere;text-align:left}
-  table.fold td.hide-sm{display:block}
+  table.fold tr td.hide-sm{display:none}
   table.fold .binp{display:inline;max-width:none}
   table.fold td:first-child{padding-top:0}
   table.fold td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px;font-family:var(--sans)}

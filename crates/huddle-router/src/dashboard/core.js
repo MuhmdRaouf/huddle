@@ -249,7 +249,7 @@ function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=
  if(opt.limit)rs=rs.slice(0,opt.limit);
  const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
  const tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
-  return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.label)}">${c.h(r)}</td>`}).join('')}</tr>`}).join('')
+  return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`}).join('')
   :`<tr><td colspan="${cols.length}" class="empty">${opt.empty||'Nothing here yet'}</td></tr>`;
  return `<div class="tbl"><table${opt.stack?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
 
