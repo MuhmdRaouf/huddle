@@ -808,3 +808,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   table, so its head says `Every request in ${rangeText()}`; a card whose source stays at a fixed
   window, like the health row's 15 minutes, says so in its detail line whenever the picked range
   differs.
+
+## 2026-11-19, the Jobs page claimed a worktree and the badge hid its own count
+
+- **What happened:** the Jobs head said each job "runs in its own worktree", while huddle runs a
+  job in the caller's folder or the one `--dir` names. The sidebar badge counted unfinished jobs
+  under the title "delegated jobs" while the page listed every job in the range: badge 2,
+  page 15 rows in the audit of 2026-11-18.
+- **Cause:** the head described an isolation huddle does not provide, and the badge title did not
+  say which jobs its count holds.
+- **Guard:** crates/huddle-router/tests/x117_jobs_wording.rs:x117_the_jobs_head_does_not_claim_a_worktree,
+  crates/huddle-router/tests/x117_jobs_wording.rs:x117_the_badge_title_says_unfinished
+- **Rule:** a head claims only behaviour huddle has, and a badge title names the set its count
+  covers, so the badge never reads as if it agreed with the whole page.

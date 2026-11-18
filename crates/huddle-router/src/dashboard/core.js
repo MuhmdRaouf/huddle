@@ -512,7 +512,7 @@ function badge(k){switch(k){
  case 'providers':{const n=provSetUp();return PL.rows.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${provTotal()}`,'providers set up of all providers'):''}
  case 'projects':return bdg(projects().length,'projects');
  case 'worktrees':return bdg(WT.length,'worktrees and checkouts');
- case 'jobs':return bdg(JOBS.length,'delegated jobs');
+ case 'jobs':return bdg(JOBS.length,'delegated jobs running or waiting for review');
  case 'harnesses':{const n=INST.filter(h=>h.st==='ready').length;return INST.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${INST.length}`,'harnesses ready of installed harnesses'):''}
  default:return ''}}
 function navHtml(){return NAV.map(([g,items])=>`<div><div class="gl">${g}</div>${items.map(([k,l])=>`<a href="#${k}"${k===page?' aria-current="page"':''}>${ic(k)}${l}${badge(k)}</a>`).join('')}</div>`).join('')}
