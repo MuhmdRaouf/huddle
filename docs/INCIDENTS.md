@@ -649,3 +649,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a reused socket is retried once, on a fresh socket, only while the body is not fully sent
   and no answer byte came back. A close after the full send is final, and its log line ends with
   `reason=stale-socket-after-full-send`.
+
+## 2026-11-18, a Claude model with a public price cost $0
+
+- **What happened:** `claude-fable-5-2` (29% of 7-day tokens) and `claude-haiku-4-5` showed `priced:false` and a
+  cost of $0, so every total holding them was partial.
+- **Cause:** the price table had no rows for those two ids, which Anthropic lists at
+  platform.claude.com/docs/en/about-claude/pricing.
+- **Guard:** crates/huddle-catalog/tests/prices.rs:x86_listed_claude_models_have_a_price,
+  crates/huddle-catalog/tests/prices.rs:x86_an_unlisted_model_stays_unpriced
+- **Rule:** a Claude id history returns with a public price gets a row in the table; an id Anthropic does not list
+  stays unpriced.

@@ -74,3 +74,27 @@ fn t7_cost_of_a_claude_request() {
     let cost = cost_usd("claude-opus-5-5[1m]", &tokens);
     assert!((cost - 0.114).abs() < 1e-9, "{cost}");
 }
+
+#[test]
+fn x86_listed_claude_models_have_a_price() {
+    let rates = [
+        ("claude-fable-5-2", 8.0, 40.0, 0.2, 10.0),
+        ("claude-haiku-4-5", 1.0, 5.0, 0.1, 1.25),
+        ("claude-haiku-4-5-20251001", 1.0, 5.0, 0.1, 1.25),
+    ];
+    for (id, input, output, cache_read, cache_write) in rates {
+        let price = price_of(id).unwrap_or_else(|| panic!("{id} has no price"));
+        assert_eq!(price.input, input, "{id} input");
+        assert_eq!(price.output, output, "{id} output");
+        assert_eq!(price.cache_read, cache_read, "{id} cache read");
+        assert_eq!(price.cache_write, cache_write, "{id} cache write");
+        assert!(price.verified, "{id}");
+        assert!(is_api_equivalent(id), "{id}");
+    }
+}
+
+#[test]
+fn x86_an_unlisted_model_stays_unpriced() {
+    assert_eq!(price_of("claude-unlisted-9-9"), None);
+    assert!(!is_api_equivalent("claude-unlisted-9-9"));
+}

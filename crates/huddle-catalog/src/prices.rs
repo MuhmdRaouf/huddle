@@ -8,7 +8,7 @@
 pub const PRICES_RETRIEVED: &str = "2026-10-08";
 
 /// The day the Claude rates were read from platform.claude.com/docs/en/about-claude/pricing.
-pub const CLAUDE_PRICES_RETRIEVED: &str = "2026-11-11";
+pub const CLAUDE_PRICES_RETRIEVED: &str = "2026-11-18";
 
 /// One model's list rates in USD per million tokens. `verified` is false where the cache rates
 /// are inferred rather than read on the provider's page.
@@ -31,7 +31,7 @@ pub struct TokenCounts {
 }
 
 /// Every priced model, by its catalog id.
-static PRICES: [(&str, Price); 16] = [
+static PRICES: [(&str, Price); 18] = [
     (
         "glm-5.3",
         Price {
@@ -153,6 +153,16 @@ static PRICES: [(&str, Price); 16] = [
         },
     ),
     (
+        "claude-fable-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.2,
+            cache_write: 10.0,
+            verified: true,
+        },
+    ),
+    (
         "claude-fable-5-1",
         Price {
             input: 10.0,
@@ -189,6 +199,16 @@ static PRICES: [(&str, Price); 16] = [
             output: 0.5,
             cache_read: 0.01,
             cache_write: 0.125,
+            verified: true,
+        },
+    ),
+    (
+        "claude-haiku-4-5",
+        Price {
+            input: 1.0,
+            output: 5.0,
+            cache_read: 0.1,
+            cache_write: 1.25,
             verified: true,
         },
     ),
