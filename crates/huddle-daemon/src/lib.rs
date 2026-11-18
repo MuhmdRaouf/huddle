@@ -16,3 +16,4 @@ pub mod singleton;
 pub mod start;
 pub mod stop;
 pub mod supervisor;
+pub mod text_upkeep;

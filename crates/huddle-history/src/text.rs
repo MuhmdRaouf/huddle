@@ -70,6 +70,17 @@ pub struct FetchedText {
     pub flags: u8,
 }
 
+/// What one prune removed. `bytes_freed` is how much the file shrank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PruneReport {
+    pub texts: usize,
+    pub parts: usize,
+    pub bytes_freed: u64,
+}
+
+/// How many of the oldest texts one step of the size cap deletes.
+const SIZE_STEP: i64 = 500;
+
 /// The captured request text in one SQLite file.
 pub struct TextStore {
     conn: Connection,
@@ -197,6 +208,96 @@ impl TextStore {
             answer: resolve(&answer)?,
             flags: u8::try_from(flags).unwrap_or(0),
         }))
+    }
+
+    /// Deletes the texts older than `cutoff_ms`, then every part no remaining text references,
+    /// then the oldest texts (with the parts they leave unused) until the data fits `max_bytes`.
+    /// Each step is one transaction. The freed pages go back to the disk at the end.
+    pub fn prune(&mut self, cutoff_ms: i64, max_bytes: u64) -> Result<PruneReport, HistoryError> {
+        let start = self.used_bytes()?;
+        let mut report = PruneReport::default();
+        report.texts +=
+            self.delete_texts("DELETE FROM texts WHERE at_ms < ?1", params![cutoff_ms])?;
+        report.parts += self.delete_orphans()?;
+        while self.used_bytes()? > max_bytes {
+            let step = self.delete_texts(
+                "DELETE FROM texts WHERE capture IN
+                 (SELECT capture FROM texts ORDER BY at_ms, capture LIMIT ?1)",
+                params![SIZE_STEP],
+            )?;
+            report.parts += self.delete_orphans()?;
+            report.texts += step;
+            if step == 0 {
+                break;
+            }
+        }
+        // Each freed page is one step of the pragma, so the rows are drained to free them all.
+        let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
+        let mut steps = vacuum.query([])?;
+        while steps.next()?.is_some() {}
+        drop(steps);
+        drop(vacuum);
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        report.bytes_freed = start.saturating_sub(self.used_bytes()?);
+        Ok(report)
+    }
+
+    /// The bytes the data pages occupy, free pages not counted.
+    fn used_bytes(&self) -> Result<u64, HistoryError> {
+        let pages = |pragma: &str| -> Result<u64, HistoryError> {
+            let n: i64 = self.conn.query_row(pragma, [], |r| r.get(0))?;
+            Ok(from_db(n))
+        };
+        let in_use = pages("PRAGMA page_count")?.saturating_sub(pages("PRAGMA freelist_count")?);
+        Ok(in_use * pages("PRAGMA page_size")?)
+    }
+
+    fn delete_texts(
+        &mut self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<usize, HistoryError> {
+        let tx = self.conn.transaction()?;
+        let deleted = tx.execute(sql, args)?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Deletes the parts no text lists in any of its four hash lists.
+    fn delete_orphans(&mut self) -> Result<usize, HistoryError> {
+        let tx = self.conn.transaction()?;
+        let mut used: HashSet<Hash> = HashSet::new();
+        {
+            let mut lists = tx.prepare("SELECT system, tools, messages, answer FROM texts")?;
+            let mut rows = lists.query([])?;
+            while let Some(row) = rows.next()? {
+                for column in 0..4 {
+                    let blob: Vec<u8> = row.get(column)?;
+                    used.extend(blob.as_chunks::<HASH_LEN>().0.iter().copied());
+                }
+            }
+        }
+        let mut orphans: Vec<Vec<u8>> = Vec::new();
+        {
+            let mut parts = tx.prepare("SELECT hash FROM parts")?;
+            let mut rows = parts.query([])?;
+            while let Some(row) = rows.next()? {
+                let hash: Vec<u8> = row.get(0)?;
+                let referenced = <Hash>::try_from(hash.as_slice()).is_ok_and(|h| used.contains(&h));
+                if !referenced {
+                    orphans.push(hash);
+                }
+            }
+        }
+        {
+            let mut delete = tx.prepare("DELETE FROM parts WHERE hash = ?1")?;
+            for hash in &orphans {
+                delete.execute([hash.as_slice()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(orphans.len())
     }
 }
 

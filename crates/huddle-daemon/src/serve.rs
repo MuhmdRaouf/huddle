@@ -46,6 +46,7 @@ use crate::reload::{
 use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
 use crate::start::{RouterRecord, read_record, spawn_serve};
+use crate::text_upkeep;
 use huddle_config::files::{DIR_MODE, FILE_MODE, create_dir};
 
 /// How long a clean stop keeps the requests it already accepted.
@@ -596,6 +597,7 @@ async fn engine(
 
     let mut stop = stop;
     let mut fill_timer = tokio::time::interval(FILL_EVERY);
+    let mut text_timer = tokio::time::interval(text_upkeep::EVERY);
     let mut last_wide: Option<u64> = None;
     let fill_gate = history_upkeep::FillGate::default();
     let mut rss_watch = RssWatch::new(ceiling_of(&cleaned), rss_interval);
@@ -691,6 +693,7 @@ async fn engine(
                     last_wide = Some(now);
                 }
             }
+            _ = text_timer.tick() => prune_text(&paths, &capture_now, &log).await,
         }
     }
     if let Some(handover) = &handover {
@@ -1100,6 +1103,22 @@ async fn prune_history(paths: &Paths, log: &Logger) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => log(format!("huddle-router: history prune: {error}")),
         Err(error) => log(format!("huddle-router: history prune: {error}")),
+    }
+}
+
+/// One prune of the captured text, off the async runtime, under the current `[capture]`
+/// settings. A failure is one log line; a missing store is skipped.
+async fn prune_text(paths: &Paths, capture_now: &CaptureState, log: &Logger) {
+    let path = huddle_history::text_path(&paths.state_dir);
+    let settings = capture_now.settings();
+    let now = now_ms();
+    let pruned =
+        tokio::task::spawn_blocking(move || text_upkeep::prune_once(&path, settings, now)).await;
+    match pruned {
+        Ok(Ok(Some(line))) => log(line),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => log(format!("huddle-router: text prune: {error}")),
+        Err(error) => log(format!("huddle-router: text prune: {error}")),
     }
 }
 
