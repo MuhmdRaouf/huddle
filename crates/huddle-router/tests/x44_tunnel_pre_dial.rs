@@ -13,10 +13,11 @@ use huddle_testkit::ports::free_port;
 use huddle_testkit::temp_home::TempHome;
 use hyper::{Request, Response, Uri};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, watch};
 
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -24,30 +25,39 @@ struct Rig {
     port: u16,
     client: Arc<UpstreamClient>,
     url: Uri,
+    /// Pre-dials that have ended, pooled or skipped.
+    warmed: Arc<AtomicUsize>,
     // Keeps the CA folder alive for the rig's life.
     _home: TempHome,
 }
 
-fn client() -> Arc<UpstreamClient> {
+fn client(roots: rustls::RootCertStore) -> Arc<UpstreamClient> {
     Arc::new(UpstreamClient::new(UpstreamConfig {
         env: Env::with(&[]),
-        roots: rustls::RootCertStore::empty(),
+        roots,
         idle: Duration::from_secs(5),
     }))
 }
 
 async fn rig(upstream_url: &str) -> Rig {
+    rig_with(upstream_url, client(rustls::RootCertStore::empty())).await
+}
+
+async fn rig_with(upstream_url: &str, client: Arc<UpstreamClient>) -> Rig {
     let home = TempHome::new();
     let dir = home.root().join(".local/share/huddle/ca");
     load_or_create(&dir, SystemTime::now()).expect("ca");
     let leaf = Arc::new(LeafCache::new(dir, Arc::new(|_: &str| {})));
-    let client = client();
     let url: Uri = upstream_url.parse().expect("uri");
+    let warmed = Arc::new(AtomicUsize::new(0));
     let warm: Warm = {
-        let (client, url) = (Arc::clone(&client), url.clone());
+        let (client, url, warmed) = (Arc::clone(&client), url.clone(), Arc::clone(&warmed));
         Arc::new(move || {
-            let (client, url) = (Arc::clone(&client), url.clone());
-            tokio::spawn(async move { client.warm(&url).await });
+            let (client, url, warmed) = (Arc::clone(&client), url.clone(), Arc::clone(&warmed));
+            tokio::spawn(async move {
+                client.warm(&url).await;
+                warmed.fetch_add(1, Ordering::SeqCst);
+            });
         })
     };
     let intercept: Handler = Arc::new(|_req: Request<hyper::body::Incoming>| {
@@ -79,6 +89,7 @@ async fn rig(upstream_url: &str) -> Rig {
         port,
         client,
         url,
+        warmed,
         _home: home,
     }
 }
@@ -124,6 +135,13 @@ async fn until<F: Fn() -> bool>(ready: F) -> bool {
     ready()
 }
 
+/// The upstream's accept count once it has seen a connection: the fake counts on its own accept
+/// thread, which can lag the client's finished dial on a busy machine.
+async fn accepted(count: impl Fn() -> usize) -> usize {
+    until(|| count() > 0).await;
+    count()
+}
+
 fn api_target() -> String {
     format!("{ROUTER_HOST}:443")
 }
@@ -147,10 +165,98 @@ async fn x44_ten_connects_at_once_dial_once() {
     let rig = rig(&fake.url()).await;
     let port = rig.port;
     let tunnels = futures_join(port).await;
-    assert!(until(|| rig.client.idle_sockets(&rig.url) == 1).await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(fake.connections(), 1);
+    assert!(until(|| rig.warmed.load(Ordering::SeqCst) == 10).await);
+    assert_eq!(rig.client.idle_sockets(&rig.url), 1);
+    assert_eq!(accepted(|| fake.connections()).await, 1);
     drop(tunnels);
+}
+
+/// A relay in front of the TLS fake that holds its first connection, mid TLS handshake, until
+/// `release` fires, and counts every connection it accepts.
+struct HeldDial {
+    port: u16,
+    accepted: Arc<AtomicUsize>,
+    release: Arc<Notify>,
+}
+
+async fn held_dial(fake: &FakeUpstream) -> HeldDial {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
+    let port = listener.local_addr().expect("relay addr").port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Notify::new());
+    let target = fake.addr();
+    {
+        let (accepted, release) = (Arc::clone(&accepted), Arc::clone(&release));
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let first = accepted.fetch_add(1, Ordering::SeqCst) == 0;
+                let release = Arc::clone(&release);
+                tokio::spawn(async move {
+                    if first {
+                        release.notified().await;
+                    }
+                    let Ok(mut outbound) = TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                });
+            }
+        });
+    }
+    HeldDial {
+        port,
+        accepted,
+        release,
+    }
+}
+
+fn trusting(fake: &FakeUpstream) -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(fake.ca_der()))
+        .expect("trust the fake");
+    roots
+}
+
+#[tokio::test]
+async fn x134_nine_connects_during_a_held_first_dial_never_dial_again() {
+    let fake = FakeUpstream::start_tls(|_, _| Step::answer(200, "{}")).await;
+    let held = held_dial(&fake).await;
+    let url = format!("https://localhost:{}", held.port);
+    let rig = rig_with(&url, client(trusting(&fake))).await;
+    let _first = connect(rig.port, &api_target()).await;
+    assert!(until(|| held.accepted.load(Ordering::SeqCst) == 1).await);
+    let mut rest = Vec::new();
+    for _ in 0..9 {
+        rest.push(connect(rig.port, &api_target()).await.0);
+    }
+    held.release.notify_one();
+    assert!(
+        until(|| rig.client.idle_sockets(&rig.url) == 1).await,
+        "relay {} upstream {}",
+        held.accepted.load(Ordering::SeqCst),
+        fake.connections()
+    );
+    for _ in 0..9 {
+        rest.push(connect(rig.port, &api_target()).await.0);
+    }
+    assert!(until(|| rig.warmed.load(Ordering::SeqCst) == 19).await);
+    assert_eq!(rig.client.idle_sockets(&rig.url), 1);
+    assert_eq!(accepted(|| held.accepted.load(Ordering::SeqCst)).await, 1);
+    assert_eq!(accepted(|| fake.connections()).await, 1);
+}
+
+#[tokio::test]
+async fn x134_a_just_pooled_pre_dial_is_never_evicted_as_not_ready() {
+    let fake = upstream().await;
+    let rig = rig(&fake.url()).await;
+    rig.client.warm(&rig.url).await;
+    // No await between the pool and the look: the socket's connection task has not run yet.
+    assert_eq!(rig.client.idle_sockets(&rig.url), 1);
+    let _tunnels = futures_join(rig.port).await;
+    assert!(until(|| rig.warmed.load(Ordering::SeqCst) == 10).await);
+    assert_eq!(rig.client.idle_sockets(&rig.url), 1);
+    assert_eq!(accepted(|| fake.connections()).await, 1);
 }
 
 async fn futures_join(port: u16) -> Vec<TcpStream> {
@@ -174,8 +280,8 @@ async fn x44_no_pre_dial_when_a_socket_is_idle() {
     let _first = connect(rig.port, &api_target()).await;
     assert!(until(|| rig.client.idle_sockets(&rig.url) == 1).await);
     let _second = connect(rig.port, &api_target()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(fake.connections(), 1);
+    assert!(until(|| rig.warmed.load(Ordering::SeqCst) == 2).await);
+    assert_eq!(accepted(|| fake.connections()).await, 1);
     assert_eq!(rig.client.idle_sockets(&rig.url), 1);
 }
 

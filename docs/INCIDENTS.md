@@ -779,3 +779,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** the snapshot carries `recent_counts.ttft_p50` and `recent_counts.ttft_p95`, which rank
   every request of the 15-minute window in one pass; the Overview reads them, and a bucket without
   a first-token time is a gap in the chart, never 0.
+
+## 2026-11-18, ten connects at once dialed the api host twice
+
+- **What happened:** ten decrypted CONNECTs that arrived together left two upstream sockets
+  dialed instead of one, and the batch gate's `x44_ten_connects_at_once_dial_once` failed on a
+  busy machine.
+- **Cause:** `warm` pooled its fresh socket before the socket's connection task had run, and a
+  hyper sender reads as not ready until then. The next look at the pool (another CONNECT's `warm`,
+  or a request's `checkout`) discarded the pre-dialed socket as dead, and the next `warm` dialed
+  again.
+- **Guard:** crates/huddle-router/tests/x44_tunnel_pre_dial.rs:x134_a_just_pooled_pre_dial_is_never_evicted_as_not_ready
+- **Rule:** a pre-dial waits for its sender's `ready()` before it pools the socket, and its idle
+  check and `warming` check-and-set share one lock section.

@@ -1539,22 +1539,25 @@ impl UpstreamClient {
         host.idle.len()
     }
 
-    /// Dials one connection to `url`'s host and pools it, unless the host already has an idle
-    /// socket or another pre-dial is running. A dial error is dropped, except a handshake that
-    /// hit its deadline, which the caller hears of: the first real request dials again and
-    /// reports any other failure with its trace.
+    /// Dials one connection to `url`'s host and pools it once its connection task is ready to
+    /// carry a request, unless the host already has an idle socket or another pre-dial is
+    /// running. A dial error is dropped, except a handshake that hit its deadline, which the
+    /// caller hears of: the first real request dials again and reports any other failure with
+    /// its trace.
     pub async fn warm(&self, url: &Uri) -> WarmEnd {
         let proxy = proxy_for(url, &self.env);
         let Some(key) = pool_key(url, proxy.as_ref()) else {
             return WarmEnd::Skipped;
         };
-        if self.idle_sockets(url) > 0 {
-            return WarmEnd::Skipped;
-        }
+        // The idle check and the flag share one lock section, so two pre-dials never both see
+        // an empty pool with no pre-dial running.
         {
             let mut pools = lock_pools(&self.pool);
             let host = pools.entry(key.clone()).or_insert_with(HostPool::new);
-            if host.warming {
+            host.idle.retain(|conn| {
+                conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
+            });
+            if host.warming || !host.idle.is_empty() {
                 return WarmEnd::Skipped;
             }
             host.warming = true;
@@ -1563,7 +1566,7 @@ impl UpstreamClient {
             pool: &self.pool,
             key: &key,
         };
-        let live = match self.fresh(&key, url, proxy.as_ref()).await {
+        let mut live = match self.fresh(&key, url, proxy.as_ref()).await {
             Ok(live) => live,
             Err(failed)
                 if failed.code == FailureCode::ETimedOut && failed.trace.phase == Phase::Tls =>
@@ -1572,6 +1575,11 @@ impl UpstreamClient {
             }
             Err(_) => return WarmEnd::Skipped,
         };
+        // A fresh sender reads as not ready until its connection task first runs; pooled
+        // before then, the next look at the pool would discard it and dial again.
+        if live.sender.ready().await.is_err() {
+            return WarmEnd::Skipped;
+        }
         let mut pools = lock_pools(&self.pool);
         push_idle(
             &mut pools,
