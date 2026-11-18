@@ -271,6 +271,8 @@ const checking=(what)=>`<span class="muted">Checking…</span>`;
 /* ---------- time ranges ---------- */
 /* rs:start */
 const RANGES=[['15m','15 min','last 15 minutes'],['1h','1 hour','last hour'],['24h','24 hours','last 24 hours'],['7d','7 days','last 7 days'],['30d','30 days','last 30 days'],['90d','90 days','last 90 days']],RANGE_MIN={'15m':15,'1h':60,'24h':1440,'7d':10080,'30d':43200,'90d':129600};
+/* pages that never read HIST.range: renderRangeBar hides the picker there */
+const RANGELESS=['router','harnesses','worktrees','needs-you'];
 const FLAT='Claude plan usage is flat-rate; this is what the same tokens cost on the API';
 const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:null,err:false},HCOLOR={};
 try{const r=localStorage.getItem('huddle-range');if(r==='custom'){const c=JSON.parse(localStorage.getItem('huddle-range-custom')||'null');if(c&&c.from<c.to){HIST.range='custom';HIST.from=c.from;HIST.to=c.to}}else if(RANGES.some(x=>x[0]===r))HIST.range=r}catch(e){}
@@ -421,7 +423,7 @@ document.addEventListener('keydown',e=>{
  const d=new Date(Date.UTC(DT.y,DT.m,+day.dataset.day+step));
  if(d.getUTCFullYear()!==DT.y||d.getUTCMonth()!==DT.m){DT.y=d.getUTCFullYear();DT.m=d.getUTCMonth();redrawPick();const n=$('[data-day="'+d.getUTCDate()+'"]');if(n&&!n.disabled)n.focus();return}
  const n=$('[data-day="'+d.getUTCDate()+'"]');if(n&&!n.disabled)n.focus()},true);
-function renderRangeBar(){const el=$('#rangebar');if(el){menuDrop();setHtml(el,rangeBar());const pop=$('#rpanel');if(pop&&pop.getBoundingClientRect().right>innerWidth-8)pop.classList.add('right')}}
+function renderRangeBar(){const el=$('#rangebar');if(!el)return;menuDrop();if(RANGELESS.includes(page))return HIST.picking=false,setHtml(el,'');setHtml(el,rangeBar());const pop=$('#rpanel');if(pop&&pop.getBoundingClientRect().right>innerWidth-8)pop.classList.add('right')}
 function closeRangePanel(){HIST.picking=false;renderRangeBar();const b=$('#mb-range');if(b)b.focus()}
 function openRangePanel(){HIST.picking=true;initPick();renderRangeBar();const n=$('#rfrom');if(n)n.focus()}
 /* time-picker clicks: toggle, quick range, Apply, outside closes */
@@ -536,7 +538,7 @@ function render(){menuDrop();REG={};const h=routeHash();page=PAGES[h]?h:'overvie
  const grp=NAV.find(([,its])=>its.some(([k])=>k===page))[0];
  patch($('#crumbs'),`<span class="c0">Huddle</span>${ic('chev')}<span>${grp}</span>${ic('chev')}<b>${p.title}</b>`);
  setHtml($('#content'),p.body()+(readsMemory()?`<div class="foot">${dot('ok',true)} Memory only. Restarting the router clears this page.</div>`:''));
- if(p.after)p.after();shell();closeSidebar();window.scrollTo(0,0);loadTotals();needRecent()}
+ if(p.after)p.after();shell();renderRangeBar();closeSidebar();window.scrollTo(0,0);loadTotals();needRecent()}
 window.addEventListener('hashchange',render);
 
 /* ---------- interactions ---------- */
