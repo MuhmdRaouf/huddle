@@ -288,7 +288,10 @@ async fn l61_a_failed_connect_dial_logs_one_line() {
     let lines = lines.lock().unwrap().clone();
     assert_eq!(
         lines,
-        vec!["CONNECT -> 502 error EUPSTREAM phase=connect peer=- conn=fresh".to_owned()]
+        vec![
+            "CONNECT -> 502 error EUPSTREAM phase=connect peer=- conn=fresh target=other family=-"
+                .to_owned()
+        ]
     );
 }
 
@@ -320,6 +323,6 @@ async fn l62_a_dial_failure_names_its_code() {
     let lines = lines.lock().unwrap().clone();
     assert_eq!(
         lines,
-        vec!["CONNECT -> 502 error ECONNREFUSED phase=connect peer=- conn=fresh".to_owned()]
+        vec!["CONNECT -> 502 error ECONNREFUSED phase=connect peer=- conn=fresh target=other family=-".to_owned()]
     );
 }

@@ -509,9 +509,12 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/src/dial.rs:x4_a_black_hole_first_address_loses_to_the_second_in_under_a_second,
   crates/huddle-router/src/dial.rs:x4_an_attempt_that_never_connects_ends_at_its_deadline,
   crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_request_answers_through_the_second_address,
-  crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_failed_dial_line_names_target_and_family
+  crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_failed_dial_line_names_target_and_family,
+  crates/huddle-router/src/connect.rs:x23_the_blind_dial_answers_through_the_second_non_local_address,
+  crates/huddle-router/tests/x23_connect_dial.rs:x23_a_failed_blind_dial_line_names_target_and_family_not_the_host
 - **Rule:** a dial resolves within 5 s and races its addresses (IPv6 first, a new attempt every 250 ms or at
   once when one fails, 5 s per attempt); a failed dial's line names `target` and `family`, never a host.
+  A blind CONNECT dials the same way after dropping local addresses and logs `target=other`.
 
 ## 2026-11-18, Anthropic answers had no token counts
 

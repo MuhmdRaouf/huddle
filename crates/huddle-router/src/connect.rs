@@ -12,7 +12,7 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -35,9 +35,10 @@ use huddle_config::env::Env;
 use huddle_pki::ca::ROUTER_HOST;
 use huddle_pki::leaf::LeafCache;
 
+use crate::dial;
 use crate::lane::Logger;
 use crate::server::{Handler, RespBody, ServerLimits, anthropic_error, empty_body};
-use crate::trace::{Phase as DialPhase, Trace};
+use crate::trace::{Phase as DialPhase, Target, Trace};
 use crate::upstream::FailureCode;
 use crate::watched::Watched;
 
@@ -153,8 +154,8 @@ async fn connect(
         let mut target = match dial(host, port, &ctx).await {
             Ok(target) => target,
             Err(DialFailure::Local) => return refused("a CONNECT may not name this machine"),
-            Err(DialFailure::Other(code)) => {
-                (ctx.log)(dial_failed_line(code));
+            Err(DialFailure::Other(code, family)) => {
+                (ctx.log)(dial_failed_line(code, family));
                 return dial_failed();
             }
         };
@@ -347,12 +348,37 @@ fn names_this_machine(host: &str) -> bool {
 /// Why a target could not be opened: it names this machine, or it is unreachable with a code.
 enum DialFailure {
     Local,
-    Other(FailureCode),
+    Other(FailureCode, Option<Family>),
+}
+
+/// The address family of the last address a dial tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    fn of(address: SocketAddr) -> Family {
+        match address {
+            SocketAddr::V4(_) => Family::V4,
+            SocketAddr::V6(_) => Family::V6,
+        }
+    }
+
+    fn as_str(family: Option<Family>) -> &'static str {
+        match family {
+            Some(Family::V4) => "v4",
+            Some(Family::V6) => "v6",
+            None => "-",
+        }
+    }
 }
 
 impl DialFailure {
+    /// A failure that names no address family.
     fn io(error: &io::Error) -> DialFailure {
-        DialFailure::Other(crate::upstream::classify_io(error))
+        DialFailure::Other(crate::upstream::classify_io(error), None)
     }
 }
 
@@ -375,36 +401,51 @@ async fn dial(host: &str, port: u16, ctx: &ConnectCtx) -> Result<TcpStream, Dial
     }
     match tokio::time::timeout(LOCAL_DIAL_DEADLINE, lookup_and_connect(host, port)).await {
         Ok(opened) => opened,
-        Err(_) => Err(DialFailure::Other(FailureCode::ETimedOut)),
+        Err(_) => Err(DialFailure::Other(FailureCode::ETimedOut, None)),
     }
 }
 
-/// Resolves `host:port` and connects to its first non-local address. Every address local answers
-/// Local; no success at all answers Other.
+/// Resolves `host:port` and races its non-local addresses.
 async fn lookup_and_connect(host: &str, port: u16) -> Result<TcpStream, DialFailure> {
-    let addresses = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| DialFailure::io(&e))?;
-    let mut all_local = true;
-    let mut non_local = Vec::new();
-    for address in addresses {
-        if is_local_ip(address.ip()) {
-            continue;
-        }
-        all_local = false;
-        non_local.push(address);
-    }
-    if all_local {
+    open_first(dial::resolve(host, port).await, |address| async move {
+        TcpStream::connect(address).await
+    })
+    .await
+}
+
+/// Drops the local addresses of a resolution and races the rest: IPv6 first, a new attempt every
+/// [`dial::STAGGER`], each inside [`dial::ATTEMPT_DEADLINE`]. Every address local answers Local;
+/// no success at all answers Other with the last attempt's code and family.
+async fn open_first<C, F>(
+    resolved: io::Result<Vec<SocketAddr>>,
+    connect: C,
+) -> Result<TcpStream, DialFailure>
+where
+    C: Fn(SocketAddr) -> F,
+    F: Future<Output = io::Result<TcpStream>> + Send + 'static,
+{
+    let addresses = resolved.map_err(|e| DialFailure::io(&e))?;
+    let non_local: Vec<SocketAddr> = addresses
+        .into_iter()
+        .filter(|address| !is_local_ip(address.ip()))
+        .collect();
+    if non_local.is_empty() {
         return Err(DialFailure::Local);
     }
-    let mut last = FailureCode::EUpstream;
-    for address in non_local {
-        match TcpStream::connect(address).await {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = crate::upstream::classify_io(&e),
-        }
+    match dial::race(
+        dial::interleave(non_local),
+        dial::STAGGER,
+        dial::ATTEMPT_DEADLINE,
+        connect,
+    )
+    .await
+    {
+        Ok((stream, _)) => Ok(stream),
+        Err(failure) => Err(DialFailure::Other(
+            crate::upstream::classify_io(&failure.error),
+            failure.last.map(Family::of),
+        )),
     }
-    Err(DialFailure::Other(last))
 }
 
 /// The proxy lookup's target URI: `https://{host}:{port}/`, IPv6 hosts re-bracketed. A host that
@@ -429,11 +470,13 @@ fn refused(why: &str) -> Response<RespBody> {
 
 /// The log line of a CONNECT whose target could not be opened: the code and where it ended,
 /// never the target.
-fn dial_failed_line(code: FailureCode) -> String {
+fn dial_failed_line(code: FailureCode, family: Option<Family>) -> String {
     format!(
-        "CONNECT -> 502 error {} {}",
+        "CONNECT -> 502 error {} {} target={} family={}",
         code.as_str(),
-        Trace::default().at(DialPhase::Connect).line()
+        Trace::default().at(DialPhase::Connect).line(),
+        Target::Other.as_str(),
+        Family::as_str(family)
     )
 }
 
@@ -528,5 +571,61 @@ pub struct TunnelGuard {
 impl Drop for TunnelGuard {
     fn drop(&mut self) {
         self.tracker.count.send_modify(|count| *count -= 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use tokio::net::TcpListener;
+
+    fn addr(text: &str) -> SocketAddr {
+        text.parse().expect("addr")
+    }
+
+    #[tokio::test]
+    async fn x23_the_blind_dial_answers_through_the_second_non_local_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let live = listener.local_addr().expect("addr");
+        let hole = addr("192.0.2.1:443");
+        let started = Instant::now();
+        let opened = tokio::time::timeout(
+            Duration::from_secs(3),
+            open_first(
+                Ok(vec![addr("127.0.0.1:443"), hole, addr("198.51.100.1:443")]),
+                move |a| async move {
+                    if a == hole {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::net::TcpSocket::new_v4()?.connect(live).await
+                },
+            ),
+        )
+        .await
+        .expect("the dial ended within 3 s");
+        assert!(opened.is_ok());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn x23_a_resolution_of_local_addresses_only_is_local() {
+        let opened = open_first(Ok(vec![addr("127.0.0.1:443")]), |_| async {
+            Err(io::Error::other("never dialled"))
+        })
+        .await;
+        assert!(matches!(opened, Err(DialFailure::Local)));
+    }
+
+    #[test]
+    fn x23_a_failed_blind_dial_line_names_the_family() {
+        assert_eq!(
+            dial_failed_line(FailureCode::EConnRefused, Some(Family::V4)),
+            "CONNECT -> 502 error ECONNREFUSED phase=connect peer=- conn=fresh target=other family=v4"
+        );
+        assert!(
+            dial_failed_line(FailureCode::EConnRefused, Some(Family::V6)).ends_with("family=v6")
+        );
+        assert!(dial_failed_line(FailureCode::EConnRefused, None).ends_with("family=-"));
     }
 }
