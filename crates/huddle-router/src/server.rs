@@ -183,6 +183,8 @@ pub async fn receive_within(
     let (parts, mut body) = req.into_parts();
     // The buffer holds only what has arrived: an announced length reserves at most
     // `FIRST_RESERVE` up front, so a client that announces 64 MiB and sends nothing pins no more.
+    // While the bytes stay within the announced length the buffer doubles up to it and stops
+    // there; a body with no length, or one that passes it, grows by `Vec`'s own doubling.
     let announced = parts
         .headers
         .get(CONTENT_LENGTH)
@@ -215,7 +217,13 @@ pub async fn receive_within(
             too_large = true;
             continue;
         }
-        buf.reserve(datum.len());
+        let need = buf.len() + datum.len();
+        if let Some(len) = announced.filter(|&len| need as u64 <= len)
+            && need > buf.capacity()
+        {
+            let target = (2 * buf.capacity()).max(need).min(len as usize);
+            buf.reserve_exact(target - buf.len());
+        }
         buf.extend_from_slice(&datum);
     }
     if too_large {
