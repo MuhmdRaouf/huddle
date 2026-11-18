@@ -176,6 +176,33 @@ fn a_stale_lease_is_taken_over_and_a_live_one_is_skipped() {
 }
 
 #[test]
+fn x135_a_refused_bind_never_reads_as_a_lost_lease() {
+    let home = TempHome::new();
+    let dir = home.root().join("leases");
+    // A port leased from the shared lease directory: no other test binds it while this one runs.
+    let port = ports::free_port();
+    let _bound = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let file = dir.join(port.to_string());
+    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let mark_stale = |file: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+    };
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&file, format!("{}\n", std::process::id())).unwrap();
+    mark_stale(&file);
+    // The take-over succeeds on a port the test itself holds: the lease is the only measure.
+    assert!(ports::take_in(&dir, port).unwrap());
+    mark_stale(&file);
+    // `free_in` keeps its bind probe: the held port still reads as no free port.
+    assert!(ports::free_in(&dir, port, port).is_err());
+}
+
+#[test]
 fn parallel_takers_of_one_stale_lease_never_both_win() {
     let home = TempHome::new();
     let dir = home.root().join("leases");
@@ -184,7 +211,7 @@ fn parallel_takers_of_one_stale_lease_never_both_win() {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     for round in 0..200 {
         let _ = fs::remove_file(&file);
-        assert_eq!(ports::free_in(&dir, port, port).unwrap(), port);
+        assert!(ports::take_in(&dir, port).unwrap());
         fs::File::options()
             .write(true)
             .open(&file)
@@ -197,7 +224,7 @@ fn parallel_takers_of_one_stale_lease_never_both_win() {
                 let (dir, start) = (dir.clone(), start.clone());
                 thread::spawn(move || {
                     start.wait();
-                    ports::free_in(&dir, port, port).is_ok()
+                    matches!(ports::take_in(&dir, port), Ok(true))
                 })
             })
             .collect();

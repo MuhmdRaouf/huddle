@@ -90,13 +90,19 @@ pub fn lease_dir(var: Option<OsString>, temp: &Path) -> PathBuf {
     }
 }
 
+/// Answers whether the caller holds the lease on `port` in `dir`, taking it or taking over its
+/// stale one. No bind probe: the caller measures the lease alone, never whether the port binds.
+pub fn take_in(dir: &Path, port: u16) -> io::Result<bool> {
+    take_lease(dir, port)
+}
+
 /// The search over a lease directory and a port range of the caller's.
 pub fn free_in(dir: &Path, first: u16, last: u16) -> io::Result<u16> {
     let span = u32::from(last - first) + 1;
     let start = (RandomState::new().build_hasher().finish() % u64::from(span)) as u32;
     for offset in 0..span {
         let port = first + ((start + offset) % span) as u16;
-        if take_lease(dir, port)? {
+        if take_in(dir, port)? {
             if binds_within(port, BIND_WAIT) {
                 return Ok(port);
             }
