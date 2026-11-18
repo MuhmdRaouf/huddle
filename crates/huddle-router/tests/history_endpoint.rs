@@ -410,6 +410,60 @@ async fn d11_totals_flag_unpriced_models_and_price_cache_savings() {
 }
 
 #[tokio::test]
+async fn x73_totals_count_the_requests_and_tokens_they_could_not_price() {
+    let rig = rig_seeded(|db| {
+        let t = now();
+        let mut opus = row(t - MIN, "claude-opus-5-5", "anthropic", 200);
+        opus.session = Some("s1".into());
+        opus.project = Some("/work/a".into());
+        opus.tokens_in = Some(1_000_000);
+        opus.cache_read = Some(0);
+        opus.cache_write = Some(0);
+        opus.tokens_out = Some(100_000);
+        let mut unlisted = row(t - MIN, "claude-unlisted-9-9", "anthropic", 200);
+        unlisted.session = Some("s1".into());
+        unlisted.project = Some("/work/a".into());
+        unlisted.tokens_in = Some(1_000);
+        unlisted.cache_read = Some(0);
+        unlisted.cache_write = Some(0);
+        unlisted.tokens_out = Some(500);
+        History::open(db)
+            .expect("open")
+            .insert(&[opus, unlisted])
+            .expect("insert");
+    })
+    .await;
+    let project = json(&rig, "view=totals&range=24h&by=project").await;
+    let proj = project["totals"][0].as_object().expect("a project row");
+    assert_eq!(proj["n"], 2);
+    assert_eq!(proj["unpriced_n"], 1);
+    assert_eq!(proj["unpriced_tokens"], 1500);
+    assert_eq!(proj["priced"], false);
+    let models = json(&rig, "view=totals&range=24h&by=model").await;
+    let rows = models["totals"].as_array().expect("model rows");
+    let opus = rows
+        .iter()
+        .find(|t| t["key"] == "claude-opus-5-5")
+        .expect("opus row");
+    assert_eq!(opus["unpriced_n"], 0);
+    assert_eq!(opus["unpriced_tokens"], 0);
+}
+
+#[tokio::test]
+async fn x73_a_fully_priced_row_says_zero() {
+    let rig = rig(true).await;
+    let models = json(&rig, "view=totals&range=24h&by=model").await;
+    let glm = models["totals"]
+        .as_array()
+        .expect("model rows")
+        .iter()
+        .find(|t| t["key"] == "glm-5.3")
+        .expect("glm row");
+    assert_eq!(glm["unpriced_n"], 0);
+    assert_eq!(glm["unpriced_tokens"], 0);
+}
+
+#[tokio::test]
 async fn c1_totals_by_reason_count_each_provider_and_cause() {
     let rig = rig(true).await;
     let t = now();

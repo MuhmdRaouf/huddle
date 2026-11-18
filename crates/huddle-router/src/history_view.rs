@@ -433,6 +433,7 @@ pub fn answer(
                         .iter()
                         .map(|m| cost_of_sums(&m.model, m.tok_in, m.cache_read, m.cache_write, m.tok_out))
                         .sum();
+                    let unpriced = t.models.iter().filter(|m| price_of(&m.model).is_none());
                     let mut row = json!({
                         "key": t.key, "n": t.n, "err": t.err, "tok_in": t.tok_in,
                         "cache_read": t.cache_read, "cache_write": t.cache_write,
@@ -441,6 +442,8 @@ pub fn answer(
                         "cost_usd": cost,
                         "api_equivalent": t.models.iter().any(|m| is_api_equivalent(&m.model)),
                         "priced": t.models.iter().all(|m| price_of(&m.model).is_some()),
+                        "unpriced_n": unpriced.clone().map(|m| m.n).sum::<u64>(),
+                        "unpriced_tokens": unpriced.map(|m| m.tok_in + m.tok_out).sum::<u64>(),
                         "cache_saved_usd": t
                             .models
                             .iter()
