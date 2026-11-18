@@ -2,9 +2,9 @@ function wiringCard(){return `<dl class="kv"><dt>Status</dt><dd>${WIRE.state==='
 const rateNow=()=>PS.length?sum(PS.slice(-60))/Math.min(60,PS.length):null;
 const overhead=()=>{const v=stats().done.filter(r=>r.rt!=null).map(r=>r.rt);return {p50:pct(v,.5),p95:pct(v,.95)}};
 const PHASES=[['dns','DNS','the name lookup failed'],['connect','Connect','the connection did not open'],['tls','TLS','the secure handshake failed'],['answer','Answer','the connection opened and Anthropic did not answer']];
-/* the providers check follows the live lanes: a lane that serves traffic counts even when providers.toml is read late */
+/* the daemon's providers check is shown as it is; live lanes add detail to a pass and never upgrade a fail or warn */
 function routerChecks(){const live=LANES.filter(l=>l.state==='live'&&l.id!=='anthropic').map(l=>l.name);
- return PL.checks.map(c=>c.id==='providers'&&live.length?Object.assign({},c,{level:'pass',value:live.join(', '),detail:'Lanes serving requests now'}):c)}
+ return PL.checks.map(c=>c.id==='providers'&&c.level==='pass'&&live.length?Object.assign({},c,{detail:[c.detail,'Lanes serving now: '+live.join(', ')].filter(Boolean).join('. ')}):c)}
 function supervisionCard(){const u=RT.sup;if(!u)return `<p class="muted pad">No worker process: this router runs as one process.</p>`;
  return `<dl class="kv"><dt>Parent</dt><dd class="mono">pid ${esc(u.parent_pid)}</dd><dt>Worker</dt><dd class="mono">pid ${esc(u.worker_pid)}</dd><dt>Restarts</dt><dd>${esc(u.restarts)}</dd><dt>Last restart</dt><dd>${u.last_restart?esc(u.last_restart):'none yet'}</dd></dl>`}
 function phasesCard(){return `<dl class="kv">${PHASES.map(p=>`<dt>${p[1]}</dt><dd>${n0(RT.phases[p[0]])} <span class="muted">${p[2]}</span></dd>`).join('')}</dl><div class="legendrow">Counted since the router started.</div>`}

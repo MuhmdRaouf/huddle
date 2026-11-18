@@ -549,3 +549,13 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_percentiles_are_not_since_start
 - **Rule:** every number under a range label counts that range; a lane's live counts are summed from
   the window's model rows, and the since-start lane stats never show under a range label.
+
+## 2026-11-18, the Router page showed a pass for a failing providers.toml
+
+- **What happened:** the Router page replaced the daemon's `providers` check with a pass reading "Lanes
+  serving requests now" whenever any lane was live, so an unreadable or empty `providers.toml` was shown
+  as passing while lanes from an earlier read kept serving.
+- **Cause:** the page upgraded the check from the live lane list instead of showing the daemon's verdict.
+- **Guard:** crates/huddle-router/tests/x89_router_check_is_not_overridden.rs:x89_a_failing_providers_check_stays_failing
+- **Rule:** a page renders a check as the daemon reported it; live lanes may add detail to a pass, never
+  upgrade a fail or warn.
