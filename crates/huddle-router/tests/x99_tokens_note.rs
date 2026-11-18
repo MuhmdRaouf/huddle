@@ -60,3 +60,16 @@ fn x99_an_error_row_with_zero_tokens_has_no_note() {
     r.tokens_out = Some(0);
     assert_eq!(tokens_note(&r, NOW), None);
 }
+
+#[test]
+fn x102_a_cache_only_row_has_known_usage_and_no_note() {
+    let mut r = row("anthropic", 200, 2 * CREDIT_WAIT_MS);
+    r.cache_read = Some(40);
+    assert_eq!(tokens_note(&r, NOW), None);
+}
+
+#[test]
+fn x102_a_provider_row_never_waits_for_the_session_log() {
+    let r = row("zai", 200, 1_000);
+    assert_eq!(tokens_note(&r, NOW).map(|n| n.0), Some("no_usage"));
+}

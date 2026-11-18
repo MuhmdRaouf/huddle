@@ -761,12 +761,13 @@ fn row_json(row: &Row, now_ms: u64) -> Value {
         "reason": row.reason, "ttft_ms": row.ttft_ms, "dur_ms": row.dur_ms,
         "tokens_in": row.tokens_in, "cache_read": row.cache_read,
         "cache_write": row.cache_write, "tokens_out": row.tokens_out,
-        "usage_known": row.tokens_in.is_some(),
+        "usage_known": row.usage_known(),
         "tokens_note": note,
         "stop": row.stop, "upstream_id": row.upstream_id,
         "stream": row.stream, "router_us": row.router_us,
         "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,
         "attempts": row.attempts, "conn": row.conn, "dial_ms": row.dial_ms,
+        "capture": row.capture,
         "cost_usd": row_cost(row),
     })
 }
@@ -806,4 +807,33 @@ pub fn empty_answer(query: &Query) -> Value {
         Query::Meta { .. } => {}
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x102_a_search_row_carries_its_capture_id_as_a_number_or_null() {
+        let captured = Row {
+            capture: Some(1_763_400_000_123_456),
+            ..Row::default()
+        };
+        assert_eq!(
+            row_json(&captured, 0)["capture"],
+            json!(1_763_400_000_123_456_u64)
+        );
+        assert!(row_json(&Row::default(), 0)["capture"].is_null());
+    }
+
+    #[test]
+    fn x102_a_cache_only_row_reads_usage_known_with_no_note() {
+        let cache_only = Row {
+            cache_read: Some(40),
+            ..Row::default()
+        };
+        let json = row_json(&cache_only, u64::MAX / 2);
+        assert_eq!(json["usage_known"], true);
+        assert!(json["tokens_note"].is_null());
+    }
 }

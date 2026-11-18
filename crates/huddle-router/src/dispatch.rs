@@ -11,6 +11,7 @@ use crate::anthropic::{
     pass_through_handler,
 };
 use crate::body::model_of;
+use crate::capture::ids::CaptureIds;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
@@ -42,6 +43,7 @@ use hyper::header::HeaderMap;
 use hyper::http::request::Parts;
 use hyper::{Method, Uri};
 use rustls::RootCertStore;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Instant;
 
@@ -219,6 +221,10 @@ pub struct Router {
     tunnels: Arc<TunnelTracker>,
     connections: Arc<TunnelTracker>,
     fds: Arc<FdGauge>,
+    /// Whether capture is on; the daemon flips it when `[capture]` changes.
+    capture: Arc<AtomicBool>,
+    /// Set once by the daemon at start; without it no request gets an id.
+    capture_ids: OnceLock<CaptureIds>,
 }
 
 impl Router {
@@ -374,6 +380,8 @@ impl Router {
                 tunnels,
                 connections,
                 fds: Arc::default(),
+                capture: Arc::default(),
+                capture_ids: OnceLock::new(),
             }
         })
     }
@@ -502,11 +510,36 @@ impl Router {
             session: session_of(headers),
             id: OnceLock::new(),
         });
+        let capture = if self.capture.load(Ordering::Relaxed) {
+            self.next_capture_id()
+        } else {
+            None
+        };
         Arc::new(RequestContext {
             received: Some(received),
             live,
+            capture,
             ..RequestContext::default()
         })
+    }
+
+    /// Gives this process its boot number, the high half of every capture id. The daemon sets it
+    /// once before it serves; a second call changes nothing.
+    pub fn set_capture_boot(&self, boot: u32) {
+        let _ = self.capture_ids.set(CaptureIds::new(boot));
+    }
+
+    /// The next capture id; `None` without a boot number or when the sequence is spent, so a
+    /// request is never failed and an id is never guessed.
+    fn next_capture_id(&self) -> Option<u64> {
+        let ids = self.capture_ids.get()?;
+        let id = ids.next();
+        if id.is_none() && ids.refused_first_time() {
+            (self.log)(
+                "huddle-router: capture ids off: the sequence of this start is spent".into(),
+            );
+        }
+        id
     }
 
     /// The CONNECT tunnel counter, for the update drain.
@@ -527,6 +560,12 @@ impl Router {
     /// The upstream client the router's lanes and the Anthropic path dial through.
     pub fn client(&self) -> Arc<UpstreamClient> {
         Arc::clone(&self.client)
+    }
+
+    /// The capture flag the request path reads once per request; `true` gives each model
+    /// request a capture id.
+    pub fn capture_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.capture)
     }
 
     /// The open-file sample the health answer reports; the daemon refreshes it.
@@ -592,6 +631,8 @@ pub struct RequestContext {
     pub telemetry: OnceLock<Telemetry>,
     /// What the answer adds to the history row.
     pub answer_stats: Mutex<AnswerStats>,
+    /// The id the request got on arrival while capture was on.
+    pub capture: Option<u64>,
     /// Set for a request the dashboard lists.
     live: Option<LiveEntry>,
 }
@@ -641,6 +682,7 @@ impl RequestContext {
                 dial_ms: telemetry.and_then(|t| t.dial_ms),
                 router_us: telemetry.and_then(|t| t.router_us),
                 stats: lock(&self.answer_stats).clone(),
+                capture: self.capture,
                 now_ms: now_ms(),
             },
         );

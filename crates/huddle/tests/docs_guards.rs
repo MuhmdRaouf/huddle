@@ -177,6 +177,7 @@ fn x96_d12_names_every_column() {
             "dial_ms" => &["dial time"],
             "req_bytes" | "resp_bytes" => &["request and answer bytes"],
             "attempts" => &["attempts"],
+            "capture" => &["capture id"],
             other => panic!("no D12 words for column {other}"),
         };
         for word in words {

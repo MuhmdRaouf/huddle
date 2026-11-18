@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::HistoryError;
 
 /// The columns of the `requests` table, in order. Each is a field of `Row` plus the row id.
-pub const COLUMNS: [&str; 24] = [
+pub const COLUMNS: [&str; 25] = [
     "id",
     "at_ms",
     "session",
@@ -28,6 +28,7 @@ pub const COLUMNS: [&str; 24] = [
     "attempts",
     "conn",
     "dial_ms",
+    "capture",
 ];
 
 const CREATE_V1: &str = "
@@ -74,9 +75,15 @@ ALTER TABLE requests ADD COLUMN conn INTEGER;
 ALTER TABLE requests ADD COLUMN dial_ms INTEGER;
 ";
 
+const UPGRADE_V6: &str = "
+ALTER TABLE requests ADD COLUMN capture INTEGER;
+";
+
 /// The schema as an ordered list: step `n` takes a file from version `n` to `n + 1`. A merged
 /// step is never edited; a new column is a new step at the end.
-pub const STEPS: &[&str] = &[CREATE_V1, UPGRADE_V2, UPGRADE_V3, UPGRADE_V4, UPGRADE_V5];
+pub const STEPS: &[&str] = &[
+    CREATE_V1, UPGRADE_V2, UPGRADE_V3, UPGRADE_V4, UPGRADE_V5, UPGRADE_V6,
+];
 
 pub const VERSION: i64 = STEPS.len() as i64;
 

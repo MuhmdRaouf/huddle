@@ -186,6 +186,8 @@ pub struct RecentRow {
     pub router_us: Option<u64>,
     #[serde(skip)]
     pub stats: AnswerStats,
+    #[serde(skip)]
+    pub capture: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
     pub stop: Option<String>,

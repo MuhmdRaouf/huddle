@@ -8,7 +8,7 @@ const CLIENT_LEFT_STATUS: u16 = 499;
 
 /// The note for a row at `now_ms`: a code and its text, `None` when the counts are known.
 pub fn tokens_note(row: &Row, now_ms: u64) -> Option<(&'static str, &'static str)> {
-    if row.tokens_in.is_some() || row.tokens_out.is_some() {
+    if row.usage_known() {
         return None;
     }
     if row.status == CLIENT_LEFT_STATUS {
@@ -17,7 +17,8 @@ pub fn tokens_note(row: &Row, now_ms: u64) -> Option<(&'static str, &'static str
             "The client left before the answer ended, so the count is unknown.",
         ));
     }
-    if now_ms.saturating_sub(row.at_ms) < CREDIT_WAIT_MS {
+    // Only a Claude row waits: Claude Code's session log never credits a provider's request.
+    if row.lane == "anthropic" && now_ms.saturating_sub(row.at_ms) < CREDIT_WAIT_MS {
         return Some((
             "waiting",
             "Waiting for Claude Code's session log. It usually lands within a minute.",

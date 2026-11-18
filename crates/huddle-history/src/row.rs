@@ -34,6 +34,19 @@ pub struct Row {
     /// DNS, connect and TLS milliseconds of that dial; `None` on a pooled socket, when no dial
     /// step finished and when none answered.
     pub dial_ms: Option<u64>,
+    /// The id the router gave the request while capture was on; `None` when capture was off.
+    pub capture: Option<u64>,
+}
+
+impl Row {
+    /// Whether any token count of the row is known. This is the one meaning of "usage known":
+    /// the history queries, the credit pass and the dashboard's note all agree with it.
+    pub fn usage_known(&self) -> bool {
+        self.tokens_in.is_some()
+            || self.cache_read.is_some()
+            || self.cache_write.is_some()
+            || self.tokens_out.is_some()
+    }
 }
 
 /// Usage and attribution read later from a session log, matched to a row by `upstream_id`.

@@ -61,6 +61,8 @@ pub struct Finish {
     pub router_us: Option<u64>,
     /// What the answer added to the history row.
     pub stats: AnswerStats,
+    /// The id the request got on arrival while capture was on.
+    pub capture: Option<u64>,
     pub now_ms: u64,
 }
 
@@ -656,6 +658,7 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         dial_ms: finish.dial_ms,
         router_us: finish.router_us,
         stats: finish.stats,
+        capture: finish.capture,
         cache_read,
         cache_write,
         stop,
@@ -713,6 +716,7 @@ fn history_row(row: &RecentRow) -> Row {
             Conn::Reused => 1,
         }),
         dial_ms: row.stats.attempts.and(row.dial_ms),
+        capture: row.capture,
     }
 }
 

@@ -3,6 +3,7 @@ pub mod answer_facts;
 pub mod answer_stats;
 pub mod anthropic;
 pub mod body;
+pub mod capture;
 pub mod connect;
 pub mod crashlog;
 pub mod dashboard;

@@ -20,6 +20,8 @@ pub struct Paths {
     pub data_dir: PathBuf,
     /// Logs, ledgers, jobs and the running router's files.
     pub state_dir: PathBuf,
+    /// The boot counter behind capture ids: one number per daemon start.
+    pub capture_boot: PathBuf,
     pub bin_dir: PathBuf,
     /// `~/.local/bin`, the systemd file-hierarchy home for user executables: setup links `huddle` here.
     pub user_bin_dir: PathBuf,
@@ -78,6 +80,7 @@ impl Paths {
             run_dir,
             cache_dir,
             jobs_root: state_dir.join("jobs"),
+            capture_boot: state_dir.join("capture-boot"),
             claude_dir: set(env, "CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".claude")),

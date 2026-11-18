@@ -33,6 +33,7 @@ use huddle_router::quota::{QuotaFetcher, catalog_urls};
 use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 
+use crate::capture_boot;
 use crate::dashboard_inputs;
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
@@ -518,6 +519,17 @@ async fn engine(
     })
     .await
     .unwrap_or(true);
+    // This start's own boot number is stored before the first request is read, so a daemon that
+    // takes over from another never shares a capture id with it.
+    let boot = tokio::task::spawn_blocking({
+        let (paths, db, log) = (paths.clone(), history_db.clone(), Arc::clone(&log));
+        move || capture_boot::start(&paths, &db, &*log)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        log(format!("huddle-router: capture ids off: {error}"));
+        None
+    });
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
@@ -542,6 +554,9 @@ async fn engine(
             ..Tuning::default()
         },
     );
+    if let Some(boot) = boot {
+        router.set_capture_boot(boot);
+    }
     // The lines logged before the router existed join the dashboard's recent events, and the
     // lines after them reach it through the router's own log.
     for line in took_over.iter().chain([&start_line]) {

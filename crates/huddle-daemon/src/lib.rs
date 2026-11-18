@@ -1,3 +1,4 @@
+pub mod capture_boot;
 pub mod checks;
 pub mod dashboard_inputs;
 pub mod handover;

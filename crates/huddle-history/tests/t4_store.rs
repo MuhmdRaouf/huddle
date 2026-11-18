@@ -81,6 +81,7 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "attempts",
         "conn",
         "dial_ms",
+        "capture",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

@@ -24,7 +24,8 @@ pub fn missing_usage_sql() -> String {
     )
 }
 
-/// SQL for "no token count is known"; a row in this state waits for its credit.
+/// SQL for "no token count is known", the negation of `Row::usage_known`; a row in this state
+/// waits for its credit.
 pub(crate) const UNKNOWN_USAGE: &str =
     "tokens_in IS NULL AND cache_read IS NULL AND cache_write IS NULL AND tokens_out IS NULL";
 
@@ -96,9 +97,9 @@ impl History {
             let mut stmt = tx.prepare(
                 "INSERT INTO requests (at_ms, session, project, agent, model, lane, status, reason,
                     ttft_ms, dur_ms, tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
-                    stream, router_us, req_bytes, resp_bytes, attempts, conn, dial_ms)
+                    stream, router_us, req_bytes, resp_bytes, attempts, conn, dial_ms, capture)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                    ?19, ?20, ?21, ?22, ?23)",
+                    ?19, ?20, ?21, ?22, ?23, ?24)",
             )?;
             for row in rows {
                 stmt.execute(params![
@@ -125,6 +126,7 @@ impl History {
                     row.attempts,
                     row.conn,
                     row.dial_ms.map(to_db),
+                    row.capture.map(to_db),
                 ])?;
             }
         }
@@ -191,6 +193,14 @@ impl History {
             .query_map([to_db(since_ms)], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
+    }
+
+    /// The highest capture id any row holds, `None` when no row has one.
+    pub fn max_capture(&self) -> Result<Option<u64>, HistoryError> {
+        let max: Option<i64> =
+            self.conn
+                .query_row("SELECT MAX(capture) FROM requests", [], |r| r.get(0))?;
+        Ok(max.map(from_db))
     }
 
     /// Deletes rows older than `keep_days` before `now_ms`. Returns how many went.
