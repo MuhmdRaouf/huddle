@@ -77,6 +77,14 @@ fn head(announced: u64) -> String {
     format!("POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-length: {announced}\r\n\r\n")
 }
 
+/// Writes `bytes`, failing the test when the server stops reading for 5 s.
+async fn send(s: &mut TcpStream, bytes: &[u8]) {
+    tokio::time::timeout(Duration::from_secs(5), s.write_all(bytes))
+        .await
+        .expect("write in time")
+        .expect("write");
+}
+
 async fn answered_200(s: &mut TcpStream) {
     let mut out = vec![0u8; 12];
     tokio::time::timeout(Duration::from_secs(20), s.read_exact(&mut out))
@@ -100,7 +108,7 @@ async fn growth_for(len: usize) -> isize {
         .await
         .expect("head");
     for chunk in body.chunks(16 * 1024) {
-        s.write_all(chunk).await.expect("chunk");
+        send(&mut s, chunk).await;
     }
     answered_200(&mut s).await;
     let grown = LIVE.load(Relaxed) - before;
@@ -151,8 +159,8 @@ async fn x124_a_body_with_no_length_still_arrives_whole() {
         s.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
             .await
             .expect("size");
-        s.write_all(&chunk).await.expect("chunk");
-        s.write_all(b"\r\n").await.expect("crlf");
+        send(&mut s, &chunk).await;
+        send(&mut s, b"\r\n").await;
         want.extend_from_slice(&chunk);
     }
     s.write_all(b"0\r\n\r\n").await.expect("end");
@@ -174,7 +182,7 @@ async fn x124_a_small_body_still_arrives_whole() {
     s.write_all(head(body.len() as u64).as_bytes())
         .await
         .expect("head");
-    s.write_all(&body).await.expect("body");
+    send(&mut s, &body).await;
     answered_200(&mut s).await;
     let got = got.lock().await;
     assert_eq!(got.len(), 1);

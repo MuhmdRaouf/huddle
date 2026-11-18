@@ -217,7 +217,7 @@ pub fn forward_headers(incoming: &HeaderMap, target: &Uri, length: u64) -> Heade
     out
 }
 
-/// Whether one of the request's `Connection` headers lists `name`: such a header describes the
+/// Whether one of the message's `Connection` headers lists `name`: such a header describes the
 /// first hop only. Compares in place and allocates nothing.
 fn connection_names(incoming: &HeaderMap, name: &HeaderName) -> bool {
     incoming
@@ -229,11 +229,14 @@ fn connection_names(incoming: &HeaderMap, name: &HeaderName) -> bool {
 }
 
 /// The upstream's response headers for the client: the connection-level ones belong to each hop,
-/// and so does the framing.
+/// and so does the framing. A header the answer's `Connection` names is left out too.
 pub fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
+    let has_connection = incoming.contains_key(CONNECTION);
     for (name, value) in incoming.iter() {
-        if RESPONSE_HOP.contains(&name.as_str()) {
+        if RESPONSE_HOP.contains(&name.as_str())
+            || (has_connection && connection_names(incoming, name))
+        {
             continue;
         }
         out.append(name.clone(), value.clone());
