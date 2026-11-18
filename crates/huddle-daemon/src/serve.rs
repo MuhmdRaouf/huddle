@@ -952,8 +952,8 @@ pub(crate) fn write_record(
 /// Starts one fill of the history database's missing usage from the session logs, on its own
 /// thread, unless the last one still runs. The caller never waits for it. A wide fill re-reads
 /// every log from its start on a fresh state, so a row the narrow fills gave up on gets a new
-/// hour. A failure is one log line. Returns whether a fill started; false when the last one
-/// still runs.
+/// hour, and logs one line of counts. A failure is one log line. Returns whether a fill started;
+/// false when the last one still runs.
 fn fill_history(
     gate: &history_upkeep::FillGate,
     paths: &Paths,
@@ -967,8 +967,12 @@ fn fill_history(
     gate.start(move |state| {
         if plan.wide {
             *state = FillState::default();
-        }
-        if let Err(error) = history_upkeep::fill_with(state, &db, &claude_dir, now, plan.window_ms)
+            match history_upkeep::fill_report(state, &db, &claude_dir, now, plan.window_ms) {
+                Ok(report) => log(report.log_line()),
+                Err(error) => log(format!("huddle-router: history fill: {error}")),
+            }
+        } else if let Err(error) =
+            history_upkeep::fill_with(state, &db, &claude_dir, now, plan.window_ms)
         {
             log(format!("huddle-router: history fill: {error}"));
         }

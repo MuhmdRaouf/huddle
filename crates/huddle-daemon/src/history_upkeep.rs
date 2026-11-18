@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use huddle_history::{Credit, History, HistoryError};
+use huddle_history::{Credit, History, HistoryError, UnknownCounts};
 use huddle_sessions::UsageReader;
 
 /// Rows are kept this many days when `config.toml` does not say.
@@ -165,6 +165,45 @@ pub fn fill_with(
         Err(error) => return Err(error),
     };
     fill_missing(&mut history, state, claude_dir, now_ms, window_ms)
+}
+
+/// What a wide fill did: the rows it changed and the rows of its window still without tokens.
+#[derive(Debug, Default)]
+pub struct FillReport {
+    pub credited: usize,
+    pub unknown: UnknownCounts,
+}
+
+impl FillReport {
+    /// The router log line for this report: counts only, no id, path or session name.
+    pub fn log_line(&self) -> String {
+        format!(
+            "huddle-router: history fill: credited {}, still without tokens: with id {} (older than a day {}), without id {}",
+            self.credited,
+            self.unknown.with_id,
+            self.unknown.older_than_day,
+            self.unknown.without_id,
+        )
+    }
+}
+
+/// `fill_with` that also counts the rows of the window that stay without tokens. Only the
+/// wide fill asks for it; the 60 s fills stay on `fill_with`.
+pub fn fill_report(
+    state: &mut FillState,
+    db_path: &Path,
+    claude_dir: &Path,
+    now_ms: u64,
+    window_ms: u64,
+) -> Result<FillReport, HistoryError> {
+    let mut history = match History::open_existing(db_path) {
+        Ok(history) => history,
+        Err(_) if !db_path.exists() => return Ok(FillReport::default()),
+        Err(error) => return Err(error),
+    };
+    let credited = fill_missing(&mut history, state, claude_dir, now_ms, window_ms)?;
+    let unknown = history.unknown_usage_counts(now_ms, window_ms)?;
+    Ok(FillReport { credited, unknown })
 }
 
 /// Opens an existing database for a history request, read-only. None when there is no database
@@ -577,5 +616,33 @@ mod tests {
             .expect("filled row");
         assert_eq!(filled.tokens_out, Some(11));
         assert_eq!(filled.tokens_in, Some(15));
+    }
+
+    #[test]
+    fn x98_a_wide_fill_reports_what_it_credited_and_what_stays_unknown() {
+        let home = TempHome::new();
+        write_log(home.root());
+        let db = home.root().join("huddle.db");
+        History::open(&db)
+            .expect("open")
+            .insert(&[
+                row(NOW - DAY / 2, Some("req_9")),
+                row(NOW - DAY / 2, Some("req_8")),
+            ])
+            .expect("insert");
+
+        let report = fill_report(
+            &mut FillState::default(),
+            &db,
+            home.root(),
+            NOW,
+            WIDE_FILL_WINDOW_MS,
+        )
+        .expect("report");
+
+        assert_eq!(report.credited, 1);
+        assert_eq!(report.unknown.with_id, 1);
+        assert_eq!(report.unknown.older_than_day, 0);
+        assert_eq!(report.unknown.without_id, 0);
     }
 }
