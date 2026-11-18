@@ -310,6 +310,7 @@ Slash commands in Claude Code. `<p>` is `zai`, `kimi`, `deepseek`, `minimax` or 
 | `/huddle:cancel <job-id>` | Stop a job |
 | `/huddle:add-dashboard-host <host>` | Let a domain of yours open the dashboard |
 | `/huddle:remove-dashboard-host <host>` | Take that domain back out |
+| `/huddle:capture [on\|off]` | Show or switch whether huddle stores request text (off by default) |
 | `/huddle:<p>:setup` | Check the key, add the lane, the models and the agents |
 | `/huddle:<p>:usage` | Requests, tokens and estimated cost per model |
 | `/huddle:<p>:remove` | Take the lane, the `/model` entries, the agents and the key back out |
@@ -326,6 +327,7 @@ Words in a terminal:
 | `huddle run`, `status`, `result`, `cancel` | Delegation, as above |
 | `huddle router start\|stop\|status` | Run, stop or check the router |
 | `huddle add-dashboard-host`, `remove-dashboard-host` | Dashboard domains |
+| `huddle capture [on\|off]` | Show or switch whether huddle stores request text; off by default |
 | `huddle setup`, `uninstall`, `version` | Install, undo, print the version |
 
 An unknown word or action is answered with the list of valid ones and is never echoed back, in case it was a key.

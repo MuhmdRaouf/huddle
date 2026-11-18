@@ -4,8 +4,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use huddle_config::capture::{self, CaptureSettings};
 use huddle_config::dashboard_hosts;
 use huddle_config::providers_file::{providers_path, read_enabled};
 
@@ -131,6 +134,80 @@ impl DashboardHostsWatch {
     }
 }
 
+/// Watches config.toml's `[capture]` table with the same fingerprint rule as the hosts: an
+/// untouched file costs no read, and a change applies within one poll.
+pub struct CaptureWatch {
+    path: PathBuf,
+    /// `None` until the first read, so the first tick always reads.
+    last: Option<Fingerprint>,
+    settings: CaptureSettings,
+    last_error: Option<String>,
+}
+
+impl CaptureWatch {
+    pub fn new(path: PathBuf) -> CaptureWatch {
+        CaptureWatch {
+            path,
+            last: None,
+            settings: CaptureSettings::default(),
+            last_error: None,
+        }
+    }
+
+    /// One poll: the settings the file holds now, or while its fingerprint holds, those of the
+    /// last read. A file that cannot be read or parsed gives the defaults, so capture stays off,
+    /// and `log` gets the error once per distinct error.
+    pub fn tick(&mut self, log: &dyn Fn(String)) -> CaptureSettings {
+        let now = fingerprint(&self.path);
+        if self.last.as_ref() == Some(&now) {
+            return self.settings;
+        }
+        self.last = Some(now);
+        match capture::read(&self.path) {
+            Ok(settings) => {
+                self.last_error = None;
+                self.settings = settings;
+            }
+            Err(err) => {
+                self.settings = CaptureSettings::default();
+                let line = format!("huddle-router: {err}");
+                if self.last_error.as_deref() != Some(line.as_str()) {
+                    log(line.clone());
+                    self.last_error = Some(line);
+                }
+            }
+        }
+        self.settings
+    }
+}
+
+/// What the router currently holds of the `[capture]` table. The flag is the one cheap read the
+/// request path makes; the settings carry the limits for the upkeep.
+#[derive(Default)]
+pub struct CaptureState {
+    enabled: AtomicBool,
+    settings: RwLock<CaptureSettings>,
+}
+
+impl CaptureState {
+    /// Whether the router stores request text now.
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// The settings of the last poll.
+    pub fn settings(&self) -> CaptureSettings {
+        *self.settings.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stores a poll's settings; answers the flag it replaced.
+    pub fn apply(&self, settings: CaptureSettings) -> bool {
+        // A poisoned lock still holds a whole value.
+        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings;
+        self.enabled.swap(settings.enabled, Ordering::Relaxed)
+    }
+}
+
 /// What a watched file must keep for its poll to skip it: that it exists, its size and its mtime.
 /// A missing file has one fingerprint like any other, so a file that appears is a change too.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +241,7 @@ fn fingerprint(path: &Path) -> Fingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use huddle_config::capture::CaptureSettings;
     use huddle_testkit::temp_home::TempHome;
     use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, thread, time::Duration};
 
@@ -392,5 +470,33 @@ mod tests {
             2,
             "a new break after a good read logs again"
         );
+    }
+
+    #[test]
+    fn x101_the_capture_watch_follows_the_file_and_skips_an_unchanged_one() {
+        let home = TempHome::new();
+        let path = home.root().join("cfg").join("config.toml");
+        let mut watch = CaptureWatch::new(path.clone());
+        let (lines, log) = logged();
+        assert_eq!(watch.tick(&log), CaptureSettings::default(), "no file yet");
+        write_config(&path, "[capture]\nenabled = true\nkeep_days = 3\n");
+        let on = watch.tick(&log);
+        assert!(on.enabled);
+        assert_eq!(on.keep_days, 3);
+        make_unreadable(&path);
+        assert_eq!(watch.tick(&log), on, "an unchanged file is not read again");
+        assert!(lines.borrow().is_empty(), "{lines:?}");
+        make_readable_again(&path);
+        write_config(&path, "[capture]\nenabled = true\n");
+        write_config(&path, "[capture]\nenabled = \"yes\"\n");
+        assert_eq!(
+            watch.tick(&log),
+            CaptureSettings::default(),
+            "a bad file leaves capture off"
+        );
+        assert_eq!(watch.tick(&log), CaptureSettings::default());
+        assert_eq!(lines.borrow().len(), 1, "one line per distinct error");
+        write_config(&path, "[capture]\nenabled = true\n");
+        assert!(watch.tick(&log).enabled);
     }
 }

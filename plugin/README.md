@@ -17,6 +17,7 @@ Routes Claude Code's requests to Z.ai, Kimi, DeepSeek, MiniMax and Qwen through 
 | `/huddle:<p>:remove` | Take that provider's lane, models, agents and key back out |
 | `/huddle:add-dashboard-host <host>` | Let a domain such as `huddle.example.com` open the dashboard |
 | `/huddle:remove-dashboard-host <host>` | Stop that domain from opening the dashboard |
+| `/huddle:capture [on\|off]` | Show or switch whether huddle stores request text (off by default) |
 
 ## The delegate agent
 

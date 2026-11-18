@@ -35,6 +35,7 @@ Router
   router                 start, stop, check or read the log of the router
   add-dashboard-host     let a host name open the dashboard
   remove-dashboard-host  take a host name off that list
+  capture                show or switch whether the router stores request text
 ";
 
 /// One provider's line in the Providers block.

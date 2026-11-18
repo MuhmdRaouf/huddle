@@ -1,6 +1,7 @@
 use huddle_config::env::Env;
 
 pub mod cancel;
+pub mod capture;
 pub mod dashboard_host;
 pub mod home;
 pub mod hook;
@@ -28,6 +29,7 @@ pub fn dispatch(args: &[String], env: &Env) -> i32 {
         "cancel" => cancel::run(rest, env),
         "add-dashboard-host" => dashboard_host::add(rest, env),
         "remove-dashboard-host" => dashboard_host::remove(rest, env),
+        "capture" => capture::run(rest, env),
         "hook" => hook::run(rest, env),
         "mcp" => mcp::run(rest, env),
         "uninstall" => uninstall::run(rest, env),

@@ -25,6 +25,14 @@ hosts = []
 [history]
 # Days of request history to keep.
 keep_days = 90
+
+[capture]
+# Store each request's text for the dashboard. huddle capture on and off edit this line.
+enabled = false
+# Days to keep stored text.
+keep_days = 7
+# Megabytes of stored text to keep.
+max_mb = 2048
 ";
 
 /// What an add or a remove did, with the normalized host.

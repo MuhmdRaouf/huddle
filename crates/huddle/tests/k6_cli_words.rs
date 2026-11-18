@@ -162,6 +162,7 @@ fn k6_help_lists_every_word_but_hook() {
             "router",
             "add-dashboard-host",
             "remove-dashboard-host",
+            "capture",
         ] {
             assert!(
                 text.lines().any(|line| {

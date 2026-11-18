@@ -51,6 +51,7 @@ One row per word, with the exit codes it answers. An unknown word or action is n
 | `huddle router stop` | One SIGTERM to each process proven to be this home's router (the recorded one, proven by the start time its record holds, and the router lock's holder, proven by the start time its lock file holds), then a wait until each has exited, the port is closed and the lock is free, looked at twice in a row; a router still coming up is waited for and stopped. | `0` stopped, `6` not running, `1` past 22 s per router and 44 s in all, or a router answers or holds the lock and no pid can be proven, `2` bad port |
 | `huddle add-dashboard-host <host>` | Lists a bare host name in `~/.config/huddle/config.toml`; the router reads the dashboard's page, state and live paths for it within 2 s. A repeat changes nothing. | `0`, `2` not a bare host name or usage, `1` |
 | `huddle remove-dashboard-host <host>` | Takes the host back out; one that is not listed changes nothing. | `0`, `2`, `1` |
+| `huddle capture [on\|off]` | Sets `[capture] enabled` in `~/.config/huddle/config.toml` (off by default) and says it is on, off or already so; with no argument prints the state. `on` ends by saying where stored text can be read and who can read it. The router follows the file within 2 s. | `0`, `2` usage, `1` |
 | `huddle provider` | Lists the providers. | `0` |
 | `huddle provider <p>` | The guided setup: a terminal gets the menu and the masked key prompt, a pipe or a script gets the next steps printed. Without a key it never waits. | `0` ready, `6` not ready, `1` |
 | `huddle provider <p> key` | Reads the key from hidden stdin into the keystore. | `0`, `2` empty or invalid, `1` |
@@ -68,7 +69,7 @@ Inside Claude Code the plugin's commands run the words for you. The launcher ans
 
 | Path | What writes it | Who reads it |
 |---|---|---|
-| `~/.config/huddle/config.toml` | `setup --install` writes the commented defaults once; `add-dashboard-host` and `remove-dashboard-host` edit `dashboard.hosts` in place, keeping your comments; you edit `[history] keep_days` (90 by default) | The daemon |
+| `~/.config/huddle/config.toml` | `setup --install` writes the commented defaults once; `add-dashboard-host` and `remove-dashboard-host` edit `dashboard.hosts` in place, keeping your comments; `capture` sets `[capture] enabled`; you edit `[history] keep_days` (90 by default) and `[capture] keep_days` (7) and `max_mb` (2048) | The daemon |
 | `~/.config/huddle/providers.toml` | `provider <p> setup` and `remove`: the enabled providers, edited in place | The daemon, re-read every 2 s |
 | `~/.config/huddle/harnesses.toml` | You: one entry per extra CLI | `setup`, `run`, `status`, the driver |
 | `~/.local/share/huddle/bin/` | The launcher on `/huddle:setup`: `huddle-<version>` and the `huddle` link to it | Every word and hook |

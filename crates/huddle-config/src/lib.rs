@@ -1,4 +1,5 @@
 pub mod atomic;
+pub mod capture;
 pub mod clock;
 pub mod dashboard_hosts;
 pub mod env;

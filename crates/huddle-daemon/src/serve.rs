@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use huddle_catalog::providers::provider_ids;
 use huddle_config::atomic::write_atomic;
+use huddle_config::capture::CaptureSettings;
 use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
@@ -39,7 +40,9 @@ use crate::history_upkeep::{self, FillPlan, FillState};
 use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
-use crate::reload::{DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction};
+use crate::reload::{
+    CaptureState, CaptureWatch, DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction,
+};
 use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
 use crate::start::{RouterRecord, read_record, spawn_serve};
@@ -471,7 +474,10 @@ async fn engine(
     let dashboard_hosts_now = Arc::new(RwLock::new(hosts_watch.tick(&*log)));
     // Every later poll stats and reads files, so the watches live where a blocking thread can
     // take them; the loop below only applies their answer.
-    let reload_watches = Arc::new(Mutex::new((providers_watch, hosts_watch)));
+    let mut capture_watch = CaptureWatch::new(dashboard_hosts::config_path(&paths));
+    let capture_now = Arc::new(CaptureState::default());
+    apply_capture(&capture_now, capture_watch.tick(&*log), &log);
+    let reload_watches = Arc::new(Mutex::new((providers_watch, hosts_watch, capture_watch)));
 
     let executable = executable_resolved();
     let mut dashboard =
@@ -665,6 +671,7 @@ async fn engine(
                 let mut jobs = Jobs {
                     reload_watches: &reload_watches,
                     dashboard_hosts_now: &dashboard_hosts_now,
+                    capture_now: &capture_now,
                     router: &router,
                     fds: &fds,
                     rss_watch: &mut rss_watch,
@@ -970,8 +977,9 @@ fn fill_history(
 
 /// The daemon's periodic jobs with what each needs.
 struct Jobs<'a> {
-    reload_watches: &'a Arc<Mutex<(ProvidersWatch, DashboardHostsWatch)>>,
+    reload_watches: &'a Arc<Mutex<Watches>>,
     dashboard_hosts_now: &'a RwLock<Vec<String>>,
+    capture_now: &'a CaptureState,
     router: &'a Arc<Router>,
     fds: &'a Arc<FdGauge>,
     rss_watch: &'a mut RssWatch,
@@ -989,6 +997,7 @@ impl Runner for Jobs<'_> {
                 reload_tick(
                     self.reload_watches,
                     self.dashboard_hosts_now,
+                    self.capture_now,
                     self.router,
                     self.log,
                 )
@@ -1011,22 +1020,38 @@ impl Runner for Jobs<'_> {
     }
 }
 
-/// One reload of the provider and dashboard-host files, read off the async runtime, then applied.
+/// The files the reload poll watches: providers, dashboard hosts and capture.
+type Watches = (ProvidersWatch, DashboardHostsWatch, CaptureWatch);
+
+/// Applies one poll of `[capture]`: stores it and logs a flip of the flag.
+fn apply_capture(state: &CaptureState, settings: CaptureSettings, log: &Logger) {
+    if state.apply(settings) != settings.enabled {
+        log(format!(
+            "huddle-router: capture {}",
+            if settings.enabled { "on" } else { "off" }
+        ));
+    }
+}
+
+/// One reload of the provider, dashboard-host and capture settings, read off the async runtime,
+/// then applied.
 async fn reload_tick(
-    watches: &Arc<Mutex<(ProvidersWatch, DashboardHostsWatch)>>,
+    watches: &Arc<Mutex<Watches>>,
     dashboard_hosts_now: &RwLock<Vec<String>>,
+    capture_now: &CaptureState,
     router: &Arc<Router>,
     log: &Logger,
 ) {
-    let (hosts, action) = match tokio::task::spawn_blocking({
+    let (hosts, capture, action) = match tokio::task::spawn_blocking({
         let watches = Arc::clone(watches);
         let log = Arc::clone(log);
         move || {
             let mut watches = watches.lock().unwrap_or_else(|e| e.into_inner());
-            let (providers, hosts) = &mut *watches;
+            let (providers, hosts, capture) = &mut *watches;
             let hosts = hosts.tick(&*log);
+            let capture = capture.tick(&*log);
             let action = providers.tick(&*log);
-            (hosts, action)
+            (hosts, capture, action)
         }
     })
     .await
@@ -1034,9 +1059,10 @@ async fn reload_tick(
         Ok(answer) => answer,
         Err(error) => {
             log(format!("huddle-router: reload poll: {error}"));
-            (Vec::new(), ReloadAction::Keep)
+            (Vec::new(), CaptureSettings::default(), ReloadAction::Keep)
         }
     };
+    apply_capture(capture_now, capture, log);
     *dashboard_hosts_now
         .write()
         .unwrap_or_else(|e| e.into_inner()) = hosts;
