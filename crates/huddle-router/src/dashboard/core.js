@@ -182,6 +182,8 @@ function build(s){
  RT={cpu:num(r.cpu_pct),rss:num(r.rss_bytes),viewers:num(r.viewers),conns:num(r.connections),events:arr(r.events),path:r.path&&typeof r.path==='object'?r.path:{},sup:r.supervision&&typeof r.supervision==='object'?r.supervision:null,phases:r.path&&r.path.by_phase&&typeof r.path.by_phase==='object'?r.path.by_phase:{}};
 }
 const JOB_ENDED=['completed','failed','accepted','cancelled'],ACTIVE_STATES=['needs_you','working','background'];
+/* an open session is one that is waiting or busy right now, whatever page counts it */
+const OPEN_STATES=['needs_you','working','background','your_turn'];const openSessions=()=>SESS.filter(s=>OPEN_STATES.includes(s.state));
 /* live jobs, plus finished ones that ended inside the global time range */
 function jobsInRange(){const{from,to}=curRange(NOW);
  return JOBS.concat(JOBS_DONE.filter(j=>{const e=j.end||j.started||0;return e>=from&&e<=to}))}
@@ -483,7 +485,7 @@ const NAV=[
 const bdg=(txt,title,cls)=>`<span class="badge${cls?' '+cls:''}" title="${title}">${txt}</span>`;
 function badge(k){switch(k){
  case 'needs-you':{const n=needsCount();return n?bdg(n,'things that need you','bad'):''}
- case 'sessions':return bdg(sessShown().length,'sessions in '+rangeText());
+ case 'sessions':return bdg(openSessions().length,'sessions open now: working, background, needing you or waiting for your turn');
  case 'agents':return bdg(AGENTS.length,'main agents and subagents','acc');
  case 'requests':return bdg(rate(sum(PS.slice(-10))/10)+'/s','requests per second, last 10 seconds');
  case 'errors':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed requests in the last 15 minutes','bad'):''}

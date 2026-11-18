@@ -847,7 +847,7 @@ fn d6_each_badge_counts_its_page() {
         PAGE.contains("title=\"${title}\""),
         "the helper writes the title"
     );
-    assert!(badge_line("sessions").contains("sessShown().length"));
+    assert!(badge_line("sessions").contains("openSessions().length"));
     assert!(badge_line("agents").contains("AGENTS.length"));
     assert!(!badge_line("agents").contains("type!=='main'"));
     assert!(badge_line("jobs").contains("JOBS.length"));
@@ -1120,12 +1120,12 @@ fn t2_sessions_list_follows_the_range() {
     );
     let badge = badge_line("sessions");
     assert!(
-        badge.contains("sessShown().length"),
-        "the sidebar badge counts what the list shows"
+        badge.contains("openSessions().length"),
+        "the sidebar badge counts open sessions, on every page"
     );
     assert!(
-        badge.contains("rangeText()"),
-        "the badge names the selected range"
+        !badge.contains("rangeText()"),
+        "the badge says what is open now; the page's own title names the range"
     );
     assert!(
         !badge.contains("last 24 hours"),
@@ -1555,12 +1555,13 @@ fn run_ov_script(body: &str) -> Value {
          const ic=n=>`<svg class=\"i i-${{n}}\"></svg>`;\n\
          function make(s){{\n\
           s.fetched=[];\n\
-          const made=new Function('needsCount','attnItems','provRows','planCards','errPctText','skey',\n\
+          const made=new Function('needsCount','attnItems','provRows','planCards','errPctText','skey','openSessions',\n\
            'LOST','SESS','AGENTS','REQS','HIST','liveRange','rangeText','NOW','page',\n\
            'sum','n0','arr','fmt','usd','esc','ic','HQ','hget','refresh','rfFresh','startOfDay','tzQuery',\n\
            BLOCK+';return {{rows:ovRows,OV:OV,load:loadOvCost}}')(\n\
             s.needsCount||(()=>(s.attnItems?s.attnItems().length:0)),s.attnItems||(()=>[]),\n\
             s.provRows||(()=>[]),s.planCards||(()=>[]),errT,skey,\n\
+            s.openSessions||(()=>(s.SESS||[]).filter(x=>['needs_you','working','background','your_turn'].includes(x.state))),\n\
             !!s.LOST,s.SESS||[],s.AGENTS||[],s.REQS||[],s.HIST||{{}},()=>!!s.live,\n\
             ()=>s.range||'the last 7 days',s.NOW||1794614400000,s.page||'overview',\n\
             sum,n0,arr,fmt,usd,esc,ic,\n\
@@ -1650,8 +1651,8 @@ fn x71_the_four_rows_answer_in_order() {
         "health reads router, providers and the 15 minute rate: {html}"
     );
     assert!(
-        html.contains("2 sessions · 2 subagents running · 2 in flight"),
-        "running reads sessions, subagents and requests in flight: {html}"
+        html.contains("2 sessions working of 3 open · 2 subagents running · 2 in flight"),
+        "running reads working of the open sessions, subagents and requests in flight: {html}"
     );
     assert!(
         html.contains("$1.50 today · partial: 1 model has no list price"),
@@ -1695,8 +1696,9 @@ fn x71_cost_says_partial_when_a_model_has_no_price() {
 fn x71_your_turn_is_not_working() {
     let block = page_between("const OV=", "const CH=");
     assert!(
-        block.contains("skey(s)==='working'||skey(s)==='background'"),
-        "the running count keeps to working and background"
+        block.contains("openSessions()")
+            && block.contains("s.state==='working'||s.state==='background'"),
+        "the running count is working and background of the open sessions"
     );
     assert!(!block.contains("sstate("), "the folded state is not used");
     let v = run_ov_script(

@@ -28,7 +28,7 @@ function ovRows(){
  const bad=provRows().filter(x=>x.status[0]==='bad');
  const lane=arr(OV.lane&&OV.lane.totals),le=sum(lane.map(t=>n0(t.err))),ln=sum(lane.map(t=>n0(t.n)));
  const rate=OV.lane?`${fmt(le)} of ${fmt(ln)} · ${errPctText({n:ln,err:le})}`:OV.laneBad?'<span title="History could not be read">—</span>':'Checking…';
- const work=SESS.filter(s=>skey(s)==='working'||skey(s)==='background').length;
+ const open=openSessions(),work=open.filter(s=>s.state==='working'||s.state==='background').length,ny=SESS.filter(s=>s.state==='needs_you').length,yt=SESS.filter(s=>s.state==='your_turn').length;
  const subs=AGENTS.filter(a=>a.type!=='main'&&a.state==='running').length;
  const fly=REQS.filter(r=>r.status==null).length;
  const today=arr(OV.cost&&OV.cost.totals),inrange=liveRange()?[]:arr(HIST.tot&&HIST.tot.totals);
@@ -43,7 +43,7 @@ function ovRows(){
  const q=(tag,body,sub,href)=>`<a class="attn-row ovrow" href="${href}"><span class="tag off">${tag}</span><div class="what"><div class="t">${body}</div>${sub?`<div class="m">${sub}</div>`:''}</div>${ic('chev')}</a>`;
  return q('Needs you',needs?`${needs} item${needs>1?'s':''} · ${top?esc(top.t):'…'}`:'Nothing needs you.','','#needs-you')
   +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${rate}`,'','#errors')
-  +q('Running',`${work} session${work===1?'':'s'} · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight`,'','#sessions')
+  +q('Running',`${work} session${work===1?'':'s'} working of ${open.length} open · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight`,ny||yt?[ny&&`${ny} need${ny>1?'':'s'} you`,yt&&`${yt} your turn`].filter(Boolean).join(' · '):'','#sessions')
   +q('Cost',cost,plan?`${esc(plan.k)} ${plan.p!=null?plan.p+'%':'not reported'} · 5 h, resets ${plan.r}`:'','#usage')}
 const CH={metric:'req',focus:null,hover:null};
 const CM={

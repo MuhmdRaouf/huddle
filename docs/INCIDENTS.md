@@ -660,3 +660,22 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-catalog/tests/prices.rs:x86_an_unlisted_model_stays_unpriced
 - **Rule:** a Claude id history returns with a public price gets a row in the table; an id Anthropic does not list
   stays unpriced.
+
+## 2026-11-18, three numbers claimed to count sessions and none matched
+
+- **What happened:** a user saw the sidebar Sessions badge read 30 on Overview and 6 on Sessions:
+  the badge counted `sessShown()`, which falls back to every session until the range totals load,
+  and those load only on Sessions and Projects, so the badge was a different number on every page.
+  On Overview the Sessions card read "7 of 30" while its own Top sessions list showed 3 working
+  and 4 more waiting for the user's turn.
+- **Cause:** two counts keyed on different state sets. The badge read the range-list helper, which
+  is page-dependent and falls back until totals arrive; the card counted `sstate(s)!=='idle'`, and
+  `sstate` folds `your_turn` into waiting, so a session waiting for the user counted as working,
+  and idle-for-days sessions counted too.
+- **Guard:** crates/huddle-router/tests/x77_open_sessions_count.rs:x77_the_badge_does_not_depend_on_the_page,
+  crates/huddle-router/tests/x77_open_sessions_count.rs:x77_open_sessions_are_the_four_waiting_or_busy_states,
+  crates/huddle-router/tests/x77_open_sessions_count.rs:x77_overview_counts_working_only
+- **Rule:** one helper (`openSessions`, the states `needs_you`, `working`, `background`,
+  `your_turn`) decides what is open now; the sidebar badge counts it on every page, and the
+  Overview's Running row shows working sessions of the open ones and names those waiting.
+  A page's own range count stays under a title that names the range.
