@@ -445,3 +445,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
 - **Rule:** the error rule (400 or more, not 499) lives in one place per side — the server's `is_error`
   and the page's `isErr` — and every count a page derives from the ring uses the same 15 minute window.
+
+## 2026-11-18, a dead job's "Ran for" counted forever
+
+- **What happened:** the Jobs page showed a live "Ran for" counter on a job whose driver was gone:
+  the driver died without closing its attempt, the overview row had no end time, and the page's
+  counter only stops when an end time is present.
+- **Cause:** the overview read only (by design, so it never sweeps), so a dead row kept
+  `ended_ms: null` while its state already said `dead` — the end time the page needed was on the
+  record, in `updated_at`.
+- **Guard:** crates/huddle-jobs/tests/overview.rs:x10_a_dead_job_ends_at_its_last_update
+- **Rule:** a `dead` row ends at the job record's last update (`updated_at`) unless an attempt
+  recorded a real end; a running or queued job with a live driver carries no end time.

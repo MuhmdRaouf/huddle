@@ -261,3 +261,45 @@ fn d12_finished_jobs_are_listed_inside_the_window() {
     assert_eq!(row(&rows, "j-can").state, "cancelled");
     assert_eq!(row(&rows, "j-ok").state, "completed");
 }
+
+#[test]
+fn x10_a_dead_job_ends_at_its_last_update() {
+    let r = rig();
+    add(
+        &r,
+        &r.repo,
+        "j-run",
+        JobState::Running,
+        "run",
+        Some(own_record()),
+    );
+    add(
+        &r,
+        &r.repo,
+        "j-dead",
+        JobState::Running,
+        "dead",
+        Some(dead_record()),
+    );
+    // A queued job past its grace has no attempt; its clock stops the same way.
+    add(
+        &r,
+        &r.repo,
+        "j-stuck",
+        JobState::Queued,
+        "stuck",
+        Some(dead_record()),
+    );
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    let mut stuck = store.get("j-stuck").expect("read");
+    stuck.updated_at = iso_ms(NOW - 60_000);
+    store.update(&stuck).expect("update");
+
+    let rows = overview(&r.paths, NOW);
+
+    assert_eq!(row(&rows, "j-run").ended_ms, None);
+    assert_eq!(row(&rows, "j-dead").ended_ms, Some(NOW - 1_000));
+    assert_eq!(row(&rows, "j-stuck").state, "dead");
+    assert_eq!(row(&rows, "j-stuck").started_ms, NOW - 120_000);
+    assert_eq!(row(&rows, "j-stuck").ended_ms, Some(NOW - 60_000));
+}

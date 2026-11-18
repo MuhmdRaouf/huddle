@@ -20,7 +20,7 @@ pub struct JobRow {
     pub title: String,
     pub state: &'static str,
     pub started_ms: u64,
-    /// When the latest attempt ended; `None` while it runs.
+    /// When the latest attempt ended; `None` while it runs; a dead job ends at its last update.
     pub ended_ms: Option<u64>,
     /// Files, added lines and removed lines of the job's folder against the job's base; `None`
     /// when the job has no readable diff.
@@ -128,6 +128,18 @@ fn row_of(store: &JobStore, job: &Job, now_ms: u64) -> Option<JobRow> {
         .failure
         .clone()
         .or_else(|| (state == "dead").then(|| "the driver is gone".to_string()));
+    // The driver never closes a dead job's attempt, so its clock stops at the record's last
+    // update; a recorded `ended_at` still wins.
+    let ended_ms = match job
+        .attempts
+        .last()
+        .and_then(|attempt| attempt.ended_at.as_deref())
+        .and_then(parse_iso_ms)
+    {
+        Some(ms) => Some(ms),
+        None if state == "dead" => parse_iso_ms(&job.updated_at),
+        None => None,
+    };
     Some(JobRow {
         id: job.id.clone(),
         harness: job.harness.clone(),
@@ -135,11 +147,7 @@ fn row_of(store: &JobStore, job: &Job, now_ms: u64) -> Option<JobRow> {
         title: job.title.clone(),
         state,
         started_ms: parse_iso_ms(started).unwrap_or(0),
-        ended_ms: job
-            .attempts
-            .last()
-            .and_then(|attempt| attempt.ended_at.as_deref())
-            .and_then(parse_iso_ms),
+        ended_ms,
         files,
         add,
         del,
