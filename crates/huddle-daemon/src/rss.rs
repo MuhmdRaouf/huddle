@@ -351,6 +351,70 @@ mod tests {
 
     #[test]
     fn l7_no_ps_child_is_spawned() {
+        use std::io::Read;
+
+        // The probe runs in a test process of its own, so no other test of this binary can
+        // move its child count while it reads.
+        let exe = std::env::current_exe().expect("current exe");
+        let mut probe = std::process::Command::new(exe)
+            .args([
+                "rss::tests::l7_no_ps_child_probe",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("HUDDLE_L7_PROBE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("probe spawns");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            match probe.try_wait().expect("probe poll") {
+                Some(status) => break status,
+                None => {
+                    if Instant::now() >= deadline {
+                        let _ = probe.kill();
+                        let _ = probe.wait();
+                        panic!("the probe did not finish within 30s");
+                    }
+                    // The poll tick parks for its whole length: nothing ever unparks it.
+                    std::thread::park_timeout(Duration::from_millis(25));
+                }
+            }
+        };
+        let mut out = String::new();
+        probe
+            .stdout
+            .take()
+            .expect("probe stdout")
+            .read_to_string(&mut out)
+            .expect("probe stdout reads");
+        let mut err = String::new();
+        probe
+            .stderr
+            .take()
+            .expect("probe stderr")
+            .read_to_string(&mut err)
+            .expect("probe stderr reads");
+        assert!(
+            status.success(),
+            "the probe failed ({status})\nstdout:\n{out}\nstderr:\n{err}"
+        );
+        // `1 passed` keeps an empty filter match from counting as a green run.
+        assert!(
+            out.contains("1 passed"),
+            "the probe ran no test\nstdout:\n{out}\nstderr:\n{err}"
+        );
+    }
+
+    /// Runs in its own process as the child of `l7_no_ps_child_is_spawned`; in the suite it
+    /// does nothing.
+    #[test]
+    fn l7_no_ps_child_probe() {
+        if std::env::var("HUDDLE_L7_PROBE").as_deref() != Ok("1") {
+            return;
+        }
         let pid = std::process::id();
         let watch = CpuWatch::new();
         let before = child_count();
@@ -359,6 +423,33 @@ mod tests {
             watch.read(pid).expect("usage");
         }
         assert_eq!(child_count(), before);
+    }
+
+    #[test]
+    fn x131_a_sibling_that_spawns_children_does_not_fail_the_ps_guard() {
+        use std::process::Command;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // A sibling thread keeps spawning and reaping a child while the guard runs, the way
+        // other tests of the same binary do. Each call of the guard asserts on its own, so
+        // twenty calls that return are twenty calls that passed.
+        let stop = Arc::new(AtomicBool::new(false));
+        let sibling = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(mut child) = Command::new("/usr/bin/true").spawn() {
+                        let _ = child.wait();
+                    }
+                }
+            })
+        };
+        for _ in 0..20 {
+            l7_no_ps_child_is_spawned();
+        }
+        stop.store(true, Ordering::Relaxed);
+        sibling.join().expect("sibling joins");
     }
 
     #[test]
