@@ -12,9 +12,14 @@ pub enum Job {
     Reload,
     /// The resident size check.
     Rss,
+    /// The open-file count is sampled for the health answer.
+    Fds,
     /// The history database drops old rows.
     Prune,
 }
+
+/// How often the open-file count is sampled.
+pub const FDS_EVERY: Duration = Duration::from_secs(10);
 
 /// What a due job does.
 pub trait Runner {
@@ -24,12 +29,13 @@ pub trait Runner {
 /// When each job is next due. A job that ran late is due again one period after it ran, never
 /// in a burst to catch up.
 pub struct Schedule {
-    jobs: [(Job, Instant, Duration); 3],
+    jobs: [(Job, Instant, Duration); 4],
 }
 
 impl Schedule {
     /// The first reload is due `reload` after `start`, the first RSS check `rss` after it, and
     /// the first prune `prune_first` after it; `prune` is the period of the prune after that.
+    /// The open-file sample is due at `start` and every `FDS_EVERY` after.
     pub fn new(
         start: Instant,
         reload: Duration,
@@ -41,6 +47,7 @@ impl Schedule {
             jobs: [
                 (Job::Reload, start + reload, reload),
                 (Job::Rss, start + rss, rss),
+                (Job::Fds, start, FDS_EVERY),
                 (Job::Prune, start + prune_first, prune),
             ],
         }
@@ -61,7 +68,7 @@ impl Schedule {
         }
     }
 
-    /// The jobs due now, in the order reload, RSS, prune; each is due again one period from now.
+    /// The jobs due now, in the order reload, RSS, open files, prune; each is due again one period from now.
     pub fn take_due(&mut self) -> Vec<Job> {
         let now = Instant::now();
         let mut due = Vec::new();
@@ -101,6 +108,24 @@ mod tests {
             .expect("fake read");
             self.ran += 1;
         }
+    }
+
+    #[test]
+    fn x6_the_fds_job_is_due_every_ten_seconds() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut schedule = Schedule::new(start, hour, hour, hour, hour);
+        assert_eq!(schedule.take_due(), vec![Job::Fds]);
+        assert!(schedule.take_due().is_empty());
+        assert_eq!(FDS_EVERY, Duration::from_secs(10));
+        let due = schedule
+            .jobs
+            .iter()
+            .find(|(job, _, _)| *job == Job::Fds)
+            .map(|(_, next, period)| (*next, *period));
+        let (next, period) = due.expect("the fds job is scheduled");
+        assert_eq!(period, Duration::from_secs(10));
+        assert!(next > start && next <= Instant::now() + period);
     }
 
     #[tokio::test]

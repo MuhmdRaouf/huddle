@@ -52,6 +52,7 @@ async fn entry() -> Rig {
         connect: counting("connect", connects.clone()),
         forward: counting("forward", forwards.clone()),
         providers: Arc::new(|| vec!["zai".to_string()]),
+        fds: Arc::default(),
         dashboard: None,
         dashboard_hosts: Arc::new(Vec::new),
     }));
@@ -140,7 +141,7 @@ async fn the_health_path_is_never_forwarded() {
     .await;
     assert_eq!(
         body_of(&get_query),
-        r#"{"ok":true,"name":"huddle-router","providers":["zai"],"components":[]}"#
+        r#"{"ok":true,"name":"huddle-router","providers":["zai"],"components":[],"open_files_limit":null,"open_files":null}"#
     );
     let post = raw(rig.port, close_req("POST", HEALTH_PATH, &host, "", "{}")).await;
     assert!(post.starts_with("HTTP/1.1 404"), "{post}");
@@ -288,6 +289,7 @@ async fn dashboard_entry() -> Rig {
         connect: counting("connect", connects.clone()),
         forward: counting("forward", forwards.clone()),
         providers,
+        fds: Arc::default(),
         dashboard: Some(Arc::new(dashboard)),
         dashboard_hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
     }));

@@ -5,7 +5,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::task::{Context, Poll};
 
@@ -21,14 +21,51 @@ use tokio::sync::watch;
 
 use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
+use crate::crashlog::Logger;
 use crate::dashboard::{Dashboard, HISTORY_PATH, LIVE_PATH, PAGE_PATH, STATE_PATH};
-use crate::health::{HEALTH_PATH, health_answer};
+use crate::health::{FdGauge, HEALTH_PATH, health_answer};
 use crate::upstream::IDLE_TIMEOUT;
 
 pub const ROUTER_NAME: &str = "huddle-router";
 
 /// Sleep after a failed accept before accepting again; a transient failure must not end the server.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(20);
+
+/// The least time between two accept-failure log lines.
+pub const ACCEPT_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// Logs accept failures at most once per `ACCEPT_LOG_EVERY`: at the open-file limit every
+/// accept fails, many times a second.
+pub struct AcceptLog {
+    log: Logger,
+    last: Option<Instant>,
+}
+
+impl AcceptLog {
+    pub fn new(log: Logger) -> Self {
+        Self { log, last: None }
+    }
+
+    /// Writes one line naming the error kind and the OS error number, unless one was written
+    /// within the last `ACCEPT_LOG_EVERY` before `now`. No address or host is named.
+    pub fn failed(&mut self, now: Instant, error: &io::Error) {
+        let quiet = self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < ACCEPT_LOG_EVERY);
+        if quiet {
+            return;
+        }
+        self.last = Some(now);
+        let number = error
+            .raw_os_error()
+            .map(|n| format!(" (os error {n})"))
+            .unwrap_or_default();
+        (self.log)(format!(
+            "huddle-router: accept failed: {:?}{number}",
+            error.kind()
+        ));
+    }
+}
 
 /// A body error cuts the connection (the only honest ending once a head went out).
 #[derive(Debug)]
@@ -228,6 +265,8 @@ pub struct EntryCtx {
     /// The provider names the health answer lists, read fresh per request so the
     /// list stays current.
     pub providers: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// The open-file sample the health answer reports.
+    pub fds: Arc<FdGauge>,
     /// The page, the state and the live feed; `None` leaves those paths to `forward`.
     pub dashboard: Option<Arc<Dashboard>>,
     /// The hosts besides the loopback that may reach the dashboard's read-only paths, read
@@ -363,7 +402,7 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
             // The health path is answered here, whatever the method: nothing is forwarded from it.
             if req.uri().path() == HEALTH_PATH {
                 if req.method() == Method::GET {
-                    return health_answer(&(ctx.providers)());
+                    return health_answer(&(ctx.providers)(), &ctx.fds);
                 }
                 return anthropic_error(
                     StatusCode::NOT_FOUND,
@@ -458,7 +497,8 @@ pub async fn serve(
     limits: ServerLimits,
     stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    serve_tracked(listener, handler, limits, stop, TunnelTracker::new()).await
+    let log: Logger = Arc::new(|_| {});
+    serve_tracked(listener, handler, limits, stop, TunnelTracker::new(), log).await
 }
 
 /// [`serve`], counting every connection in `tracker`: a drain closes the idle ones at once,
@@ -469,14 +509,17 @@ pub async fn serve_tracked(
     limits: ServerLimits,
     mut stop: watch::Receiver<bool>,
     tracker: Arc<TunnelTracker>,
+    log: Logger,
 ) -> io::Result<()> {
+    let mut accept_log = AcceptLog::new(log);
     loop {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, _addr) = match accepted {
                     Ok(conn) => conn,
                     // An accept error is transient (EMFILE and friends): back off, keep serving.
-                    Err(_) => {
+                    Err(error) => {
+                        accept_log.failed(Instant::now(), &error);
                         tokio::time::sleep(ACCEPT_BACKOFF).await;
                         continue;
                     }

@@ -11,10 +11,14 @@ use huddle_daemon::output::{Saved, Sink, capture};
 use huddle_daemon::serve::{ServeError, ServeOptions, ServeOutcome};
 use huddle_daemon::start::IF_INSTALLED;
 use huddle_daemon::supervisor;
+use huddle_procs::fds;
 use huddle_router::crashlog;
 use huddle_setup::settings::ledger_path;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
+
+/// The soft open-file limit the worker asks for, capped at the hard limit.
+const OPEN_FILES_TARGET: u64 = 8192;
 
 const VERSION_FILE: &str = include_str!("../../../../../VERSION");
 
@@ -58,6 +62,17 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     };
     // The word's own last message goes to the caller's streams, not to the pipe.
     let restore = move || saved.iter().for_each(Saved::restore);
+    // The worker holds a descriptor per connection and per tunnel leg, so it raises its soft
+    // limit before it serves; a refusal is one line and the router serves with what it has.
+    if worker {
+        log(match fds::raise_soft_limit(OPEN_FILES_TARGET) {
+            Ok(limit) => format!(
+                "huddle-router: open files limit {} (hard {})",
+                limit.soft, limit.hard
+            ),
+            Err(error) => format!("huddle-router: open files limit not raised: {error}"),
+        });
+    }
     let inherited = worker.then(|| supervisor::inherited_listener(env));
     let parent = supervisor::parent_of(env);
     let options = ServeOptions {

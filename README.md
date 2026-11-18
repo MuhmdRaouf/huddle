@@ -375,7 +375,9 @@ panic, so the router's request paths never panic.
 ### Routing
 
 1. The router listens on `127.0.0.1:4835` (`HUDDLE_ROUTER_PORT` moves it).
-   Its health check is `/huddle-router/health`.
+   Its health check is `/huddle-router/health`; it also reports `open_files_limit` and
+   `open_files`, sampled every 10 s. The worker raises its open-file limit to 8192 (or the hard
+   limit) at start, and an accept error writes at most one log line a minute.
 2. Claude Code reaches it through `HTTPS_PROXY`, and trusts it through the local
    CA in `NODE_EXTRA_CA_CERTS`. A proxy or CA of your own is never touched.
 3. Each enabled provider has one lane. A request picks its lane by catalog id,

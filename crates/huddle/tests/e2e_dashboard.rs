@@ -488,11 +488,51 @@ fn the_health_answer_keeps_its_shape() {
     let (anthropic, zai) = (usage_upstream(), usage_upstream());
     let daemon = fixture_with(&anthropic, &zai);
 
-    let reply = request(daemon.port, "GET", "/huddle-router/health", &[], b"");
-
+    let health = || -> Value {
+        let reply = request(daemon.port, "GET", "/huddle-router/health", &[], b"");
+        serde_json::from_str(&reply.body).expect("the health answer is JSON")
+    };
+    let first = health();
+    let keys: Vec<&str> = first
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
-        reply.body,
-        r#"{"ok":true,"name":"huddle-router","providers":["zai"],"components":[]}"#
+        keys,
+        [
+            "ok",
+            "name",
+            "providers",
+            "components",
+            "open_files_limit",
+            "open_files"
+        ]
+    );
+    assert_eq!(first["ok"], Value::Bool(true));
+    assert_eq!(first["name"], "huddle-router");
+    assert_eq!(first["providers"], serde_json::json!(["zai"]));
+    assert_eq!(first["components"], serde_json::json!([]));
+
+    // The first sample lands within one tick; the limit is whatever the worker raised it to.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let sampled = loop {
+        let answer = health();
+        if !answer["open_files"].is_null() || Instant::now() > deadline {
+            break answer;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        sampled["open_files"].as_u64().is_some_and(|n| n > 0),
+        "{sampled}"
+    );
+    assert!(
+        sampled["open_files_limit"]
+            .as_u64()
+            .is_some_and(|n| n >= 256),
+        "{sampled}"
     );
 }
 

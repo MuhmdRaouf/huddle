@@ -12,6 +12,7 @@ use crate::body::model_of;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
 use crate::crashlog::is_event;
 use crate::dashboard::{Dashboard, DashboardInputs, HISTORY_PATH, LIVE_PATH, STATE_PATH};
+use crate::health::FdGauge;
 use crate::keycache::sources_for;
 use crate::lane::{Lane, LaneError, Logger};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
@@ -206,6 +207,7 @@ pub struct Router {
     mcp: Option<McpMount>,
     tunnels: Arc<TunnelTracker>,
     connections: Arc<TunnelTracker>,
+    fds: Arc<FdGauge>,
 }
 
 impl Router {
@@ -364,6 +366,7 @@ impl Router {
                 mcp: config.mcp,
                 tunnels,
                 connections,
+                fds: Arc::default(),
             }
         })
     }
@@ -454,6 +457,7 @@ impl Router {
             connect,
             forward,
             providers,
+            fds: Arc::clone(&self.fds),
             dashboard: Some(dashboard),
             dashboard_hosts: Arc::clone(&self.dashboard.hosts),
         }));
@@ -508,6 +512,11 @@ impl Router {
     /// The counter of every client connection the server holds, for the update drain.
     pub fn connections(&self) -> Arc<TunnelTracker> {
         Arc::clone(&self.connections)
+    }
+
+    /// The open-file sample the health answer reports; the daemon refreshes it.
+    pub fn fd_gauge(&self) -> Arc<FdGauge> {
+        Arc::clone(&self.fds)
     }
 
     /// The enabled providers' ids, in lane order.

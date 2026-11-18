@@ -21,9 +21,11 @@ use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_history::History;
 use huddle_mcp::Machine;
+use huddle_procs::fds;
 use huddle_procs::live::start_token;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig};
+use huddle_router::health::FdGauge;
 use huddle_router::server::{ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 
@@ -566,11 +568,13 @@ async fn engine(
         ServerLimits::default(),
         serve_stop_rx,
         Arc::clone(&connections),
+        Arc::clone(&log),
     ));
     let tunnels = router.tunnels();
 
     // The reload, the RSS check and the prune share one schedule: the loop awaits each due job
     // before it waits again, so one blocking read runs at a time.
+    let fds = router.fd_gauge();
     let rss_interval = interval_of(&cleaned);
     let mut schedule = Schedule::new(
         Instant::now(),
@@ -658,6 +662,7 @@ async fn engine(
                     reload_watches: &reload_watches,
                     dashboard_hosts_now: &dashboard_hosts_now,
                     router: &router,
+                    fds: &fds,
                     rss_watch: &mut rss_watch,
                     env: &cleaned,
                     paths: &paths,
@@ -917,6 +922,7 @@ struct Jobs<'a> {
     reload_watches: &'a Arc<Mutex<(ProvidersWatch, DashboardHostsWatch)>>,
     dashboard_hosts_now: &'a RwLock<Vec<String>>,
     router: &'a Arc<Router>,
+    fds: &'a Arc<FdGauge>,
     rss_watch: &'a mut RssWatch,
     env: &'a Env,
     paths: &'a Paths,
@@ -948,6 +954,7 @@ impl Runner for Jobs<'_> {
                 )
                 .await
             }
+            Job::Fds => sample_fds(self.fds).await,
             Job::Prune => prune_history(self.paths, self.log).await,
         }
     }
@@ -989,6 +996,19 @@ async fn reload_tick(
 }
 
 /// One prune of the history database, off the async runtime. A failure is one log line.
+/// One sample of the open-file limit and count, read off the async runtime and stored for the
+/// health answer. A failed read leaves the last sample in place.
+async fn sample_fds(gauge: &Arc<FdGauge>) {
+    let sampled = tokio::task::spawn_blocking(|| {
+        let limit = fds::limit()?;
+        fds::open_count().map(|open| (limit.soft, open))
+    })
+    .await;
+    if let Ok(Ok((limit, open))) = sampled {
+        gauge.set(limit, open);
+    }
+}
+
 async fn prune_history(paths: &Paths, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);
