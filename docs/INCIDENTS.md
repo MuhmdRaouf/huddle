@@ -694,3 +694,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** the Providers table reads a lane's p50 and p95 from its totals row
   (`view=totals&by=lane`), which ranks the range's rows in one pass; no page derives a percentile
   from buckets.
+
+## 2026-11-18, an upstream that stalled the TLS handshake held a pre-dial and hung a request dial
+
+- **What happened:** an upstream that accepted TCP and never answered the TLS handshake kept a
+  pre-dial's `warming` flag, one pool permit and its task until the peer or the OS closed the
+  socket, so no later pre-dial started. A request dial to the same upstream hung the same way.
+- **Cause:** `tls.connect` in the upstream client's `connect` had no deadline; DNS and each TCP
+  attempt had one, the handshake after them did not.
+- **Guard:** crates/huddle-router/tests/x132_tls_stall.rs:x132_a_stalled_warm_gives_up,
+  crates/huddle-router/tests/x132_tls_stall.rs:x132_a_request_is_not_held_by_a_stalled_warm,
+  crates/huddle-router/tests/x132_tls_stall.rs:x132_a_request_dial_that_stalls_in_tls_fails_within_the_deadline,
+  crates/huddle-router/tests/x132_tls_stall.rs:x132_the_give_up_line_names_the_api_and_no_host
+- **Rule:** every upstream dial, pre-dial or request, gives its TLS handshake `dial::TLS_DEADLINE`
+  (5 s). A pre-dial that hits it closes its socket, frees its flag, permit and task, and logs one
+  line with `phase=tls target=api` and no host, address or query.

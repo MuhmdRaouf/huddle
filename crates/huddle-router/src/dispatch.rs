@@ -29,7 +29,7 @@ use crate::sse::Usage;
 use crate::telemetry::Telemetry;
 use crate::trace::Trace;
 use crate::upstream::{
-    FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamAnswer, UpstreamClient,
+    FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamAnswer, UpstreamClient, WarmEnd,
     log_failures,
 };
 use huddle_catalog::providers::{provider_by_id, provider_ids};
@@ -37,10 +37,10 @@ use huddle_catalog::routing::Route;
 use huddle_config::clock::now_ms;
 use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::leaf::LeafCache;
-use hyper::Method;
 use hyper::body::Bytes;
 use hyper::header::HeaderMap;
 use hyper::http::request::Parts;
+use hyper::{Method, Uri};
 use rustls::RootCertStore;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Instant;
@@ -388,13 +388,11 @@ impl Router {
     /// The pre-dial a decrypted tunnel starts: one connection to the Anthropic host, pooled for
     /// the first request.
     fn api_warm(&self) -> Warm {
-        let client = Arc::clone(&self.client);
-        let target = self.anthropic.target.clone();
-        Arc::new(move || {
-            let client = Arc::clone(&client);
-            let target = target.clone();
-            tokio::spawn(async move { client.warm(&target).await });
-        })
+        warm_api(
+            Arc::clone(&self.client),
+            self.anthropic.target.clone(),
+            Arc::clone(&self.log),
+        )
     }
 
     /// The router's entry handler: CONNECT first, then the Host guard, then the health answer,
@@ -907,6 +905,27 @@ fn events_noted(inner: Logger, live: &Arc<LiveState>) -> Logger {
             live.note_event(now_ms(), &line);
         }
         inner(line);
+    })
+}
+
+/// The pre-dial a decrypted tunnel starts: one connection to `target`, pooled for the first
+/// request. A handshake that hits its deadline writes one line with the phase and the target
+/// and no host, address or query.
+pub fn warm_api(client: Arc<UpstreamClient>, target: Uri, log: Logger) -> Warm {
+    Arc::new(move || {
+        let (client, target, log) = (Arc::clone(&client), target.clone(), Arc::clone(&log));
+        tokio::spawn(async move {
+            if let WarmEnd::GaveUp(trace) = client.warm(&target).await {
+                let trace = Trace {
+                    peer: None,
+                    ..trace
+                };
+                log(format!(
+                    "huddle-router: api pre-dial gave up (ETIMEDOUT) {}",
+                    trace.line()
+                ));
+            }
+        });
     })
 }
 

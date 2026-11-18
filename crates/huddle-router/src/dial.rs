@@ -16,6 +16,8 @@ use tokio::time::{sleep, timeout};
 
 pub const DNS_DEADLINE: Duration = Duration::from_secs(5);
 pub const ATTEMPT_DEADLINE: Duration = Duration::from_secs(5);
+/// The TLS handshake of one upstream dial, a pre-dial or a request, once the socket is open.
+pub const TLS_DEADLINE: Duration = Duration::from_secs(5);
 pub const STAGGER: Duration = Duration::from_millis(250);
 
 /// A boxed future, the return type of a resolver.

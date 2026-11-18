@@ -1373,6 +1373,17 @@ fn system_resolver() -> Resolver {
     Arc::new(|host, port| Box::pin(async move { dial::resolve(&host, port).await }))
 }
 
+/// How a pre-dial ended.
+#[derive(Debug)]
+pub enum WarmEnd {
+    /// The connection is idle in the pool.
+    Pooled,
+    /// Nothing was dialed, or the dial failed in a way the first request reports itself.
+    Skipped,
+    /// The TLS handshake hit its deadline; the socket is closed and the trace says where.
+    GaveUp(Trace),
+}
+
 /// The keep-alive upstream client: one pool per client, one socket per in-flight request.
 pub struct UpstreamClient {
     env: Env,
@@ -1382,6 +1393,7 @@ pub struct UpstreamClient {
     api_origin: Option<String>,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     resolver: Resolver,
+    tls_deadline: Duration,
 }
 
 impl UpstreamClient {
@@ -1394,6 +1406,7 @@ impl UpstreamClient {
             api_origin: None,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
+            tls_deadline: dial::TLS_DEADLINE,
         }
     }
 
@@ -1408,6 +1421,7 @@ impl UpstreamClient {
             api_origin: None,
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
+            tls_deadline: dial::TLS_DEADLINE,
         }
     }
 
@@ -1423,6 +1437,12 @@ impl UpstreamClient {
             Some(origin) if key.starts_with(origin.as_str()) => API_IDLE_PER_HOST,
             _ => MAX_IDLE_PER_HOST,
         }
+    }
+
+    /// The same client giving each TLS handshake `deadline`.
+    pub fn with_tls_deadline(mut self, deadline: Duration) -> UpstreamClient {
+        self.tls_deadline = deadline;
+        self
     }
 
     /// The same client resolving host names through `resolver`.
@@ -1520,21 +1540,22 @@ impl UpstreamClient {
     }
 
     /// Dials one connection to `url`'s host and pools it, unless the host already has an idle
-    /// socket or another pre-dial is running. A dial error is dropped: the first real request
-    /// dials again and reports the failure with its trace.
-    pub async fn warm(&self, url: &Uri) {
+    /// socket or another pre-dial is running. A dial error is dropped, except a handshake that
+    /// hit its deadline, which the caller hears of: the first real request dials again and
+    /// reports any other failure with its trace.
+    pub async fn warm(&self, url: &Uri) -> WarmEnd {
         let proxy = proxy_for(url, &self.env);
         let Some(key) = pool_key(url, proxy.as_ref()) else {
-            return;
+            return WarmEnd::Skipped;
         };
         if self.idle_sockets(url) > 0 {
-            return;
+            return WarmEnd::Skipped;
         }
         {
             let mut pools = lock_pools(&self.pool);
             let host = pools.entry(key.clone()).or_insert_with(HostPool::new);
             if host.warming {
-                return;
+                return WarmEnd::Skipped;
             }
             host.warming = true;
         }
@@ -1542,8 +1563,14 @@ impl UpstreamClient {
             pool: &self.pool,
             key: &key,
         };
-        let Ok(live) = self.fresh(&key, url, proxy.as_ref()).await else {
-            return;
+        let live = match self.fresh(&key, url, proxy.as_ref()).await {
+            Ok(live) => live,
+            Err(failed)
+                if failed.code == FailureCode::ETimedOut && failed.trace.phase == Phase::Tls =>
+            {
+                return WarmEnd::GaveUp(failed.trace);
+            }
+            Err(_) => return WarmEnd::Skipped,
         };
         let mut pools = lock_pools(&self.pool);
         push_idle(
@@ -1556,6 +1583,7 @@ impl UpstreamClient {
             self.idle_ttl,
             self.idle_cap(&key),
         );
+        WarmEnd::Pooled
     }
 
     /// Dials a new connection, holding a pool permit for the socket's whole life.
@@ -1655,9 +1683,12 @@ impl UpstreamClient {
             trace,
         })?;
         let started = Instant::now();
-        let stream = tls
-            .connect(name, tcp)
+        let stream = tokio::time::timeout(self.tls_deadline, tls.connect(name, tcp))
             .await
+            .map_err(|_| DialError {
+                error: io::Error::new(ErrorKind::TimedOut, "the TLS handshake timed out"),
+                trace: trace.toward(Target::Api),
+            })?
             .map_err(|error| DialError { error, trace })?;
         dial.tls_ms = Some(elapsed_ms(started));
         Ok((Box::new(stream), dial))
