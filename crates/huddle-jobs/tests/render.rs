@@ -25,6 +25,7 @@ fn job(state: JobState) -> Job {
         dirty_at_start: false,
         attempts: vec![],
         failure: None,
+        change: None,
         decision: None,
         created_at: iso_minus(3),
         updated_at: iso_minus(1),

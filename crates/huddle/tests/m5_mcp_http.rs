@@ -350,6 +350,7 @@ fn repo_with_job(daemon: &Daemon, id: &str) -> std::path::PathBuf {
         dirty_at_start: false,
         attempts: vec![],
         failure: None,
+        change: None,
         decision: None,
         created_at: "2026-11-13T10:00:00.000Z".to_string(),
         updated_at: "2026-11-13T10:00:00.000Z".to_string(),

@@ -468,3 +468,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/tests/dashboard_page.rs:x28_zero_files_is_not_unknown
 - **Rule:** a count cell branches on presence (`!= null`), never on truthiness; `null` alone
   means unknown.
+
+## 2026-11-18, finished jobs lost their change count
+
+- **What happened:** the Jobs page printed a dash for the changes of a completed, accepted or cancelled
+  job whose folder had changes.
+- **Cause:** the change size was computed from the folder's live diff and only for running and
+  awaiting-review jobs; after accept or cancel the folder may change, so the number could not be
+  recomputed, and the record held no copy.
+- **Guard:** crates/huddle-jobs/tests/overview.rs:x27_a_finished_row_carries_the_stored_change_count,
+  crates/huddle-jobs/tests/model.rs:x27_a_record_without_a_change_field_still_reads,
+  crates/huddle-jobs/tests/driver.rs:x27_a_driven_job_stores_its_change_count
+- **Rule:** an attempt that ends stores its change size in the job record; a finished row reads that
+  copy, and an unreadable diff stores no count rather than zero.

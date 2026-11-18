@@ -135,6 +135,7 @@ fn sample_job() -> Job {
         dirty_at_start: false,
         attempts: vec![],
         failure: None,
+        change: None,
         decision: None,
         created_at: "2026-11-09T10:00:00.000Z".into(),
         updated_at: "2026-11-09T10:00:00.000Z".into(),
@@ -291,4 +292,21 @@ fn pending_attempt_is_the_last_one_with_no_outcome() {
         report_text: None,
     });
     assert_eq!(job.pending_attempt(), Some(1));
+}
+
+#[test]
+fn x27_a_record_without_a_change_field_still_reads() {
+    let old = toml::to_string(&sample_job()).unwrap();
+    assert!(!old.contains("change"), "{old}");
+    let job: Job = toml::from_str(&old).unwrap();
+    assert_eq!(job.change, None);
+
+    let mut job = sample_job();
+    job.change = Some(ChangeStat {
+        files: 2,
+        added: 3,
+        removed: 1,
+    });
+    let back: Job = toml::from_str(&toml::to_string(&job).unwrap()).unwrap();
+    assert_eq!(back, job);
 }

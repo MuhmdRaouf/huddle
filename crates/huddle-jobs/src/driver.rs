@@ -7,6 +7,7 @@ use crate::liveness::{self, ProcessRecord};
 use crate::model::{
     self, Access, Attempt, AttemptKind, AttemptOutcome, Decision, Job, JobEvent, JobState,
 };
+use crate::overview;
 use crate::report;
 use crate::store::{JobStore, StoreError};
 use crate::verify;
@@ -144,6 +145,7 @@ pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), Dri
         dirty_at_start,
         attempts: Vec::new(),
         failure: None,
+        change: None,
         decision: None,
         created_at: now.clone(),
         updated_at: now,
@@ -187,6 +189,7 @@ pub fn drive(store: &JobStore, job_id: &str, env: &Env) -> Result<Job, DriveErro
     write_driver_record(&dir)?;
     let turn = run_attempt(&job, index, &dir, env);
     let event = finish(&mut job, index, turn, &dir, env);
+    job.change = overview::change_stat(&job);
     apply_outcome(&mut job, index, event)?;
     let job = land(store, job, event)?;
     clear_run_files(&dir);

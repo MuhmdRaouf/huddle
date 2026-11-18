@@ -68,6 +68,19 @@ fn a_write_job_runs_in_place_and_lands_for_review_with_its_report() {
 }
 
 #[test]
+fn x27_a_driven_job_stores_its_change_count() {
+    let r = rig();
+    let (store, _) = submit(&r.paths, &input("261109-drv027", Access::Write, &r)).unwrap();
+    write(&r.repo, "a.txt", "edited\n");
+
+    let env = fake_harness_env(&r, REPORT, 0);
+    drive(&store, "261109-drv027", &env).unwrap();
+
+    let stored = store.get("261109-drv027").unwrap();
+    assert_eq!(stored.change.map(|c| c.files), Some(1));
+}
+
+#[test]
 fn t3_a_job_notes_a_folder_that_had_uncommitted_changes_at_start() {
     let r = rig();
     write(&r.repo, "a.txt", "dirty\n");

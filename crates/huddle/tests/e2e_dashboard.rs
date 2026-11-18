@@ -667,6 +667,7 @@ fn a_running_job_with_a_live_driver_is_listed() {
             dirty_at_start: false,
             attempts: Vec::new(),
             failure: None,
+            change: None,
             decision: None,
             created_at: iso_ms(now),
             updated_at: iso_ms(now),

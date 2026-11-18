@@ -3,7 +3,7 @@
 use crate::git::{self, DiffMode};
 use crate::id::parse_iso_ms;
 use crate::liveness::{driver_record_path, job_alive, read_record};
-use crate::model::{Job, JobState};
+use crate::model::{ChangeStat, Job, JobState};
 use crate::store::JobStore;
 use huddle_config::paths::Paths;
 use huddle_procs::live::process_alive;
@@ -94,9 +94,9 @@ fn finished_row(job: &Job) -> JobRow {
         state: job.state.as_str(),
         started_ms: parse_iso_ms(started).unwrap_or(0),
         ended_ms: parse_iso_ms(ended),
-        files: None,
-        add: None,
-        del: None,
+        files: job.change.as_ref().map(|c| c.files),
+        add: job.change.as_ref().map(|c| c.added),
+        del: job.change.as_ref().map(|c| c.removed),
         why: job.failure.clone(),
     }
 }
@@ -161,6 +161,18 @@ fn diff_size(job: &Job) -> (Option<u32>, Option<u64>, Option<u64>) {
     match stat.ok().as_deref().and_then(parse_summary) {
         Some((files, add, del)) => (Some(files), Some(add), Some(del)),
         None => (None, None, None),
+    }
+}
+
+/// The folder's change size as a record field; `None` when the diff cannot be read.
+pub(crate) fn change_stat(job: &Job) -> Option<ChangeStat> {
+    match diff_size(job) {
+        (Some(files), Some(added), Some(removed)) => Some(ChangeStat {
+            files,
+            added,
+            removed,
+        }),
+        _ => None,
     }
 }
 

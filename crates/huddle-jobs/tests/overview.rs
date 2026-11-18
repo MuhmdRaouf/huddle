@@ -2,7 +2,7 @@ mod support;
 
 use huddle_jobs::id::iso_ms;
 use huddle_jobs::liveness::{ProcessRecord, driver_record_path, write_record};
-use huddle_jobs::model::{Access, Attempt, AttemptKind, JobState};
+use huddle_jobs::model::{Access, Attempt, AttemptKind, ChangeStat, JobState};
 use huddle_jobs::overview::{JobRow, finished, overview};
 use huddle_jobs::store::JobStore;
 use std::path::{Path, PathBuf};
@@ -302,4 +302,45 @@ fn x10_a_dead_job_ends_at_its_last_update() {
     assert_eq!(row(&rows, "j-stuck").state, "dead");
     assert_eq!(row(&rows, "j-stuck").started_ms, NOW - 120_000);
     assert_eq!(row(&rows, "j-stuck").ended_ms, Some(NOW - 60_000));
+}
+
+#[test]
+fn x27_a_finished_row_carries_the_stored_change_count() {
+    let r = rig();
+    add(&r, &r.repo, "j-two", JobState::Completed, "two", None);
+    add(&r, &r.repo, "j-zero", JobState::Completed, "zero", None);
+    add(&r, &r.repo, "j-none", JobState::Completed, "none", None);
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    for (id, change) in [
+        (
+            "j-two",
+            Some(ChangeStat {
+                files: 2,
+                added: 3,
+                removed: 1,
+            }),
+        ),
+        (
+            "j-zero",
+            Some(ChangeStat {
+                files: 0,
+                added: 0,
+                removed: 0,
+            }),
+        ),
+    ] {
+        let mut job = store.get(id).expect("read");
+        job.change = change;
+        store.update(&job).expect("update");
+    }
+
+    let rows = finished(&r.paths, 0);
+
+    let triple = |id: &str| {
+        let r = row(&rows, id);
+        (r.files, r.add, r.del)
+    };
+    assert_eq!(triple("j-two"), (Some(2), Some(3), Some(1)));
+    assert_eq!(triple("j-zero"), (Some(0), Some(0), Some(0)));
+    assert_eq!(triple("j-none"), (None, None, None));
 }

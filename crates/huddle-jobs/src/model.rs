@@ -114,6 +114,14 @@ pub struct Decision {
     pub commit: Option<String>,
 }
 
+/// Files changed and lines added and removed against the job's base.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeStat {
+    pub files: u32,
+    pub added: u64,
+    pub removed: u64,
+}
+
 /// The on-disk job.toml: one brief a driver works through attempts until review decides it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +150,9 @@ pub struct Job {
     pub attempts: Vec<Attempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// The folder's change size when the last attempt ended; `None` when it was not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<ChangeStat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
     pub created_at: String,
