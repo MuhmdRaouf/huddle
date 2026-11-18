@@ -6,7 +6,8 @@ pub use crate::table::Brief;
 
 use crate::argv::{ArgvError, Launch, build};
 use crate::correction::{OmpDriver, PiDriver, run_report_turns};
-use crate::resolve::{ResolveError, Resolved, resolve};
+use crate::locate::{Located, locate};
+use crate::resolve::{ResolveError, Resolved};
 use crate::rpc_common::{
     PlainDecoder, RpcConn, RpcError, RpcErrorKind, RpcLog, abort_soft_stop, shared_counter,
 };
@@ -108,11 +109,18 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// Runs one turn of `entry` on its wire. The process starts in its own group, and the turn ends
-/// when the process does: a file wire reads stdout once; an RPC wire talks until the session
-/// settles and closes stdin.
+/// Runs one turn of `entry` on its wire. The binary is the one the readiness check chooses
+/// (`locate`, which costs one `--version` run per turn); a harness that is not installed never
+/// starts. The process starts in its own group, and the turn ends when the process does: a file
+/// wire reads stdout once; an RPC wire talks until the session settles and closes stdin.
 pub fn run_turn(entry: &Entry, brief: &Brief, ctx: &RunCtx) -> Result<Outcome, RunError> {
-    let resolved = resolve(entry, ctx.env).map_err(RunError::Resolve)?;
+    let resolved = match locate(entry, ctx.env) {
+        Located::Chosen { resolved, .. } => resolved,
+        Located::NotInstalled { name } => {
+            return Err(RunError::Resolve(ResolveError::NotOnPath { name }));
+        }
+        Located::Unusable(error) => return Err(RunError::Resolve(error)),
+    };
     create_dir(&ctx.log_dir, DIR_MODE)
         .map_err(|err| RunError::Io(format!("cannot create {}: {err}", ctx.log_dir.display())))?;
     let launch = build(entry, brief, &ctx.cwd, &ctx.log_dir).map_err(RunError::Argv)?;

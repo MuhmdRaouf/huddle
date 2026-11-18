@@ -55,3 +55,41 @@ fn c1_a_missing_binary_is_not_ready() {
         "{error}"
     );
 }
+
+fn env_with_opencode(r: &support::Rig, body: &str) -> huddle_config::env::Env {
+    let dir = r.home.root().join("x1-bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    huddle_testkit::script::write_executable(
+        &dir.join("opencode"),
+        &format!("#!/bin/sh\n{body}\n"),
+    )
+    .unwrap();
+    let mut pairs = r.home.env();
+    pairs.retain(|(key, _)| key != "PATH");
+    pairs.push(("PATH".into(), dir.display().to_string()));
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    huddle_config::env::Env::with(&refs)
+}
+
+#[test]
+fn x1_not_installed_blocks_and_names_the_harness() {
+    let r = rig();
+    let env = env_with_opencode(&r, "echo 'opencode: command not found' 1>&2; exit 127");
+    let error = check_run(&r.paths, &env, "opencode", "write").expect_err("not installed");
+    let PreflightError::NotReady { harness, detail } = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(harness, "opencode");
+    assert!(detail.contains("not installed"), "{detail}");
+    assert!(error.to_string().starts_with("opencode "), "{error}");
+}
+
+#[test]
+fn x1_broken_does_not_block() {
+    let r = rig();
+    let env = env_with_opencode(&r, "echo 'no login' 1>&2; exit 3");
+    check_run(&r.paths, &env, "opencode", "write").expect("a broken harness may still take a job");
+}

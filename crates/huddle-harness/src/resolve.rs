@@ -68,27 +68,31 @@ pub fn override_var(id: &str) -> String {
     format!("HUDDLE_{upper}_BIN")
 }
 
-/// Finds a harness binary and how it starts. The candidate comes from `HUDDLE_<ID>_BIN`, then the
-/// harness's own override variable, then PATH, then the fixed bundle paths. `PATH` and `HOME` come
-/// from `env`, never from this process's own environment.
+/// Finds a harness binary and how it starts, without asking whether it answers. The candidate
+/// comes from `HUDDLE_<ID>_BIN`, then the harness's own override variable, then PATH, then the
+/// fixed bundle paths. `PATH` and `HOME` come from `env`, never from this process's own
+/// environment.
 pub fn resolve(entry: &Entry, env: &Env) -> Result<Resolved, ResolveError> {
     let binary = &entry.binary;
-    let candidate = if let Some(value) = non_empty(env.get(&override_var(&entry.id))) {
-        override_candidate(value, env)?
-    } else if let Some(value) = binary
-        .env_var
-        .as_deref()
-        .and_then(|name| non_empty(env.get(name)))
-    {
-        override_candidate(value, env)?
-    } else if let Some(found) = binary.names.iter().find_map(|name| on_path(env, name)) {
+    let candidate = if let Some(overridden) = override_candidate(entry, env) {
+        overridden?
+    } else if let Some(found) = path_candidates(binary, env).into_iter().next() {
         found
-    } else if let Some(found) = fixed_bundle_path(binary, env) {
+    } else if let Some(found) = fixed_candidates(binary, env).into_iter().next() {
         found
     } else {
         let name = binary.names.first().unwrap_or(&entry.id).clone();
         return Err(ResolveError::NotOnPath { name });
     };
+    resolved_from(binary, env, candidate)
+}
+
+/// How a candidate found by one of the scans below starts.
+pub(crate) fn resolved_from(
+    binary: &Binary,
+    env: &Env,
+    candidate: PathBuf,
+) -> Result<Resolved, ResolveError> {
     let candidate = path_candidate(candidate, &binary.launcher)?;
     // A GUI executable stands for the bundle's script: `zcode` on PATH can be a symlink into the app.
     let script = if binary.launcher == Launcher::ElectronOrNode {
@@ -136,14 +140,25 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
 }
 
-/// An override value is a path when it names one, else a bare name looked up on PATH.
-fn override_candidate(value: &str, env: &Env) -> Result<PathBuf, ResolveError> {
+/// The override the user set, when there is one: `HUDDLE_<ID>_BIN`, else the entry's own
+/// variable. A value is a path when it names one, else a bare name looked up on PATH.
+pub(crate) fn override_candidate(
+    entry: &Entry,
+    env: &Env,
+) -> Option<Result<PathBuf, ResolveError>> {
+    let value = non_empty(env.get(&override_var(&entry.id))).or_else(|| {
+        entry
+            .binary
+            .env_var
+            .as_deref()
+            .and_then(|name| non_empty(env.get(name)))
+    })?;
     if value.contains('/') {
-        return Ok(PathBuf::from(value));
+        return Some(Ok(PathBuf::from(value)));
     }
-    on_path(env, value).ok_or_else(|| ResolveError::NotOnPath {
+    Some(on_path(env, value).ok_or_else(|| ResolveError::NotOnPath {
         name: value.to_string(),
-    })
+    }))
 }
 
 /// A candidate that names a path must be a file that runs; a script needs only to be readable.
@@ -160,26 +175,45 @@ fn path_candidate(candidate: PathBuf, launcher: &Launcher) -> Result<PathBuf, Re
     }
 }
 
-/// The first PATH entry holding an executable file named `name`; empty entries keep the search going.
-fn on_path(env: &Env, name: &str) -> Option<PathBuf> {
-    let path = env.get("PATH")?;
+/// Every PATH entry holding an executable file named `name`, in PATH order; empty entries keep
+/// the search going.
+fn on_path_all(env: &Env, name: &str) -> Vec<PathBuf> {
+    let Some(path) = env.get("PATH") else {
+        return Vec::new();
+    };
     path.split(':')
         .filter(|dir| !dir.is_empty())
         .map(|dir| Path::new(dir).join(name))
-        .find(|candidate| is_executable_file(candidate))
+        .filter(|candidate| is_executable_file(candidate))
+        .collect()
 }
 
-/// The first fixed install path for this OS that names a readable file. A `~/` prefix expands
+fn on_path(env: &Env, name: &str) -> Option<PathBuf> {
+    on_path_all(env, name).into_iter().next()
+}
+
+/// Every PATH match of the harness's names: name by name in table order, each through the PATH
+/// folders in order.
+pub(crate) fn path_candidates(binary: &Binary, env: &Env) -> Vec<PathBuf> {
+    binary
+        .names
+        .iter()
+        .flat_map(|name| on_path_all(env, name))
+        .collect()
+}
+
+/// Every fixed install path for this OS that names a readable file. A `~/` prefix expands
 /// against the env's HOME; with no HOME the path is skipped.
-fn fixed_bundle_path(binary: &Binary, env: &Env) -> Option<PathBuf> {
+pub(crate) fn fixed_candidates(binary: &Binary, env: &Env) -> Vec<PathBuf> {
     binary
         .fixed
         .iter()
         .filter(|fixed| fixed.os == std::env::consts::OS)
-        .find_map(|fixed| {
+        .filter_map(|fixed| {
             let path = home_expanded(&fixed.path, env)?;
             readable_file(&path).then_some(path)
         })
+        .collect()
 }
 
 fn home_expanded(path: &str, env: &Env) -> Option<PathBuf> {

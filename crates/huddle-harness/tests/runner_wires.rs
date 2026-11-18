@@ -364,7 +364,8 @@ fn a_fake_invalid_report_draws_a_correction_turn() {
     assert_eq!(out.report_text, REPORT);
     assert_eq!(out.failure, None);
     let calls = fake.calls().expect("calls");
-    let correction = calls[0].stdin.last().expect("line");
+    // calls[0] is the --version probe; the turn is calls[1].
+    let correction = calls[1].stdin.last().expect("line");
     assert!(
         correction
             .starts_with(r#"{"id":"c5","type":"prompt","message":"Your report was invalid: "#)
@@ -425,9 +426,9 @@ fn a_timeout_aborts_a_hanging_fake_and_says_stopped() {
     assert_eq!(out.failure.as_deref(), Some("omp was stopped (timeout)"));
     let calls = fake.calls().expect("calls");
     // A clock fire during the handshake aborts at the counter's current id, not c5; what the
-    // run owes is that the abort went out at all.
+    // run owes is that the abort went out at all. calls[0] is the --version probe.
     assert!(
-        calls[0]
+        calls[1]
             .stdin
             .iter()
             .any(|l| l.contains(r#""type":"abort""#))

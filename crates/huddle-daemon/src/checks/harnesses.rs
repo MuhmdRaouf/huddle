@@ -101,7 +101,7 @@ pub fn read(env: &Env, paths: &Paths) -> HarnessesReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use huddle_harness::check::CheckLine;
+    use huddle_harness::check::{CheckLine, State};
     use huddle_testkit::temp_home::TempHome;
 
     fn line(name: &str, ok: bool, detail: &str) -> CheckLine {
@@ -113,10 +113,18 @@ mod tests {
     }
 
     fn report(binary: CheckLine, version: CheckLine) -> Report {
+        let ready = binary.ok && version.ok;
+        let state = match (binary.ok, ready) {
+            (false, _) => State::NotInstalled,
+            (true, true) => State::Ready,
+            (true, false) => State::Broken,
+        };
         Report {
             id: "codex".into(),
             label: "Codex CLI".into(),
-            ready: binary.ok && version.ok,
+            ready,
+            state,
+            reason: String::new(),
             checks: vec![binary, version],
             flags_verified: true,
             report_kind: "extracted".into(),

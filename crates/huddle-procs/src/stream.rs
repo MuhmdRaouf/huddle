@@ -723,6 +723,8 @@ pub struct ToolOutput {
     pub signal: Option<String>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// The timeout fired and the group got its SIGTERM; false for an exit and for a budget kill.
+    pub timed_out: bool,
 }
 
 /// How many bytes stdout and stderr have produced together.
@@ -738,9 +740,9 @@ impl OutputBudget {
     }
 }
 
-/// Runs a short tool (`<bin> --version`, a keystore tool) to completion: no shell, no process
-/// group, stdin written then closed, a timeout that SIGTERMs the child, and an output budget
-/// that SIGKILLs it once stdout plus stderr pass it. A tool that cannot start (not on PATH, not
+/// Runs a short tool (`<bin> --version`, a keystore tool) to completion: no shell, its own
+/// process group, stdin written then closed, a timeout that SIGTERMs the whole group, and an
+/// output budget that SIGKILLs the child once stdout plus stderr pass it. A tool that cannot start (not on PATH, not
 /// executable, a bad cwd) is an error value.
 pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
     let mut command = Command::new(&spec.program);
@@ -753,6 +755,7 @@ pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
         command.envs(env.iter().map(|(name, value)| (name, value)));
     }
     command
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -800,8 +803,9 @@ pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
     });
 
     // Waiting polls so a fast tool never pays its own timeout budget; past the deadline the
-    // child gets one SIGTERM and the poll keeps going until it is reaped.
+    // group gets one SIGTERM and the poll keeps going until the child is reaped.
     let deadline = spec.timeout.map(|timeout| Instant::now() + timeout);
+    let mut timed_out = false;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -809,7 +813,8 @@ pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline)
             && !stopped.swap(true, Ordering::SeqCst)
         {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            timed_out = true;
+            signal_group(pid as u32, libc::SIGTERM);
         }
         thread::sleep(STOP_POLL);
     };
@@ -823,6 +828,7 @@ pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
         signal,
         stdout,
         stderr,
+        timed_out,
     })
 }
 
@@ -856,40 +862,95 @@ fn collected(handle: JoinHandle<Vec<u8>>) -> Vec<u8> {
     handle.join().unwrap_or_default()
 }
 
-/// The first line of the version output, or why there is none: the spawn error's text, or
-/// `command failed: <program> <version args>` on a non-zero exit or a signal, or
-/// `printed no version` on empty output. The tool runs in `cwd`: a harness must never be
-/// started inside the user's repository before its worktree exists.
-pub fn tool_version(
+/// What one `<tool> --version` run says about the tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VersionProbe {
+    /// Exit 0; the first stdout line, empty when the tool printed none.
+    Ran { first_line: String },
+    /// Started and exited non-zero or by a signal; the first stderr line.
+    Failed {
+        code: Option<i32>,
+        signal: Option<String>,
+        stderr_line: String,
+    },
+    /// The spawn failed; `not_found` is `ErrorKind::NotFound`.
+    NotStarted { not_found: bool, message: String },
+    /// The timeout fired before the tool ended.
+    TimedOut,
+}
+
+/// The exit code a shell gives a command it cannot find.
+const COMMAND_NOT_FOUND: i32 = 127;
+
+impl VersionProbe {
+    /// True when the tool is not there to run: its path does not exist, or a wrapper around it
+    /// answered "command not found" (exit 127).
+    pub fn is_absent(&self) -> bool {
+        matches!(
+            self,
+            VersionProbe::NotStarted {
+                not_found: true,
+                ..
+            } | VersionProbe::Failed {
+                code: Some(COMMAND_NOT_FOUND),
+                ..
+            }
+        )
+    }
+}
+
+/// Runs `<program> <prefix_args> <version_args>` in `cwd` and says how it went. The tool runs in
+/// `cwd`: a harness must never be started inside the user's repository before its worktree
+/// exists. The timeout ends the tool's whole process group.
+pub fn probe_version(
     program: &Path,
     prefix_args: &[String],
     version_args: &[String],
     cwd: &Path,
     env: Option<Vec<(String, String)>>,
-) -> Result<String, String> {
+    timeout: Duration,
+) -> VersionProbe {
     let mut args = prefix_args.to_vec();
     args.extend(version_args.iter().cloned());
-    let output = run_tool(ToolSpec {
+    let run = run_tool(ToolSpec {
         program: program.to_path_buf(),
         args,
         cwd: Some(cwd.to_path_buf()),
         env,
         stdin: None,
-        timeout: Some(VERSION_TIMEOUT),
+        timeout: Some(timeout),
         max_output: DEFAULT_TOOL_OUTPUT,
-    })
-    .map_err(|error| error.to_string())?;
-    if output.code != Some(0) {
-        return Err(format!(
-            "command failed: {} {}",
-            program.display(),
-            version_args.join(" ")
-        ));
+    });
+    let output = match run {
+        Ok(output) => output,
+        Err(error) => {
+            return VersionProbe::NotStarted {
+                not_found: error.kind() == io::ErrorKind::NotFound,
+                message: error.to_string(),
+            };
+        }
+    };
+    if output.timed_out {
+        return VersionProbe::TimedOut;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let first = stdout.trim().lines().next().unwrap_or_default();
-    if first.is_empty() {
-        return Err("printed no version".to_string());
+    if output.code == Some(0) {
+        return VersionProbe::Ran {
+            first_line: first_line(&output.stdout),
+        };
     }
-    Ok(first.to_string())
+    VersionProbe::Failed {
+        code: output.code,
+        signal: output.signal,
+        stderr_line: first_line(&output.stderr),
+    }
+}
+
+/// The first non-blank line of a tool's output, trimmed.
+fn first_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string()
 }

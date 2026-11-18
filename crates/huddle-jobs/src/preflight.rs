@@ -1,5 +1,7 @@
 //! The checks a run passes before a job exists: the harness is known, supports the access and
-//! has its binary. The run word and the MCP tool share them.
+//! has its binary. Only a failed "binary" line blocks, so a harness that is not installed
+//! blocks and one that starts and fails its version check does not. The run word and the MCP
+//! tool share them.
 
 use std::fmt;
 

@@ -481,3 +481,20 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-jobs/tests/driver.rs:x27_a_driven_job_stores_its_change_count
 - **Rule:** an attempt that ends stores its change size in the job record; a finished row reads that
   copy, and an unreadable diff stores no count rather than zero.
+
+## 2026-11-18, a wrapper that could not find its tool was read as a broken harness
+
+- **What happened:** a wrapper on PATH that answers `--version` with "command not found" (exit 127) was
+  reported as a harness that "fails to start", and a job could start a binary the check called absent.
+- **Cause:** resolution took the first PATH match without asking whether it answers, the version probe
+  dropped the exit code and stderr, and a job resolved the binary on its own.
+- **Guard:** crates/huddle-procs/tests/run_tool.rs:x1_probe_tells_ran_failed_not_started_and_timed_out,
+  crates/huddle-procs/tests/run_tool.rs:x1_a_timed_out_probe_kills_its_group,
+  crates/huddle-harness/tests/locate.rs:x1_an_absent_candidate_is_skipped_in_either_folder_order,
+  crates/huddle-harness/tests/locate.rs:x1_a_candidate_that_exits_3_is_broken_and_not_skipped,
+  crates/huddle-harness/tests/check.rs:x1_report_states_and_reasons,
+  crates/huddle-harness/tests/runner_text.rs:x1_a_job_never_starts_an_absent_binary,
+  crates/huddle-jobs/tests/c1_preflight.rs:x1_not_installed_blocks_and_names_the_harness
+- **Rule:** a candidate that cannot be started, or exits 127 on `--version`, is skipped for the next one;
+  a candidate that starts and fails is broken, never skipped. The check and a job choose their binary
+  through `locate`, so a job never starts a harness the check calls not installed.

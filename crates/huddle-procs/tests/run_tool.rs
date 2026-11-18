@@ -1,4 +1,4 @@
-use huddle_procs::stream::{DEFAULT_TOOL_OUTPUT, ToolSpec, run_tool, tool_version};
+use huddle_procs::stream::{DEFAULT_TOOL_OUTPUT, ToolSpec, VersionProbe, probe_version, run_tool};
 use huddle_testkit::script::write_executable;
 use huddle_testkit::temp_home::TempHome;
 use std::path::PathBuf;
@@ -61,31 +61,104 @@ fn a_missing_tool_is_an_error_value() {
     assert!(run_tool(spec).is_err());
 }
 
-#[test]
-fn tool_version_takes_the_first_line() {
-    let home = TempHome::new();
-    let bin = home.root().join("vtool");
-    write_executable(&bin, "#!/bin/sh\necho omp/18.6.1\necho second\n").expect("write");
-    let got =
-        tool_version(&bin, &[], &["--version".to_string()], home.root(), None).expect("version");
-    assert_eq!(got, "omp/18.6.1");
+fn probe(bin: &std::path::Path, home: &TempHome, timeout: Duration) -> VersionProbe {
+    probe_version(
+        bin,
+        &[],
+        &["--version".to_string()],
+        home.root(),
+        None,
+        timeout,
+    )
 }
 
 #[test]
-fn tool_version_failures_are_exact() {
+fn x1_probe_tells_ran_failed_not_started_and_timed_out() {
     let home = TempHome::new();
-    let bad = home.root().join("badtool");
-    write_executable(&bad, "#!/bin/sh\nexit 1\n").expect("write");
-    let err =
-        tool_version(&bad, &[], &["--version".to_string()], home.root(), None).expect_err("fails");
-    assert_eq!(err, format!("command failed: {} --version", bad.display()));
+    let long = Duration::from_secs(10);
+
+    let good = home.root().join("good");
+    write_executable(&good, "#!/bin/sh\necho omp/18.6.1\necho second\n").expect("write");
+    assert_eq!(
+        probe(&good, &home, long),
+        VersionProbe::Ran {
+            first_line: "omp/18.6.1".into()
+        }
+    );
 
     let silent = home.root().join("silent");
     write_executable(&silent, "#!/bin/sh\nexit 0\n").expect("write");
-    let err = tool_version(&silent, &[], &["--version".to_string()], home.root(), None)
-        .expect_err("fails");
-    assert_eq!(err, "printed no version");
+    assert_eq!(
+        probe(&silent, &home, long),
+        VersionProbe::Ran {
+            first_line: String::new()
+        }
+    );
+
+    let bad = home.root().join("bad");
+    write_executable(
+        &bad,
+        "#!/bin/sh\necho 'no login' 1>&2\necho more 1>&2\nexit 3\n",
+    )
+    .expect("write");
+    let failed = probe(&bad, &home, long);
+    assert_eq!(
+        failed,
+        VersionProbe::Failed {
+            code: Some(3),
+            signal: None,
+            stderr_line: "no login".into()
+        }
+    );
+    assert!(!failed.is_absent());
+
+    let wrapper = home.root().join("wrapper");
+    write_executable(
+        &wrapper,
+        "#!/bin/sh\necho 'tool: command not found' 1>&2\nexit 127\n",
+    )
+    .expect("write");
+    let absent = probe(&wrapper, &home, long);
+    assert!(
+        matches!(
+            absent,
+            VersionProbe::Failed {
+                code: Some(127),
+                ..
+            }
+        ),
+        "{absent:?}"
+    );
+    assert!(absent.is_absent());
 
     let missing = home.root().join("nope");
-    assert!(tool_version(&missing, &[], &["--version".to_string()], home.root(), None).is_err());
+    let not_started = probe(&missing, &home, long);
+    assert!(
+        matches!(
+            not_started,
+            VersionProbe::NotStarted {
+                not_found: true,
+                ..
+            }
+        ),
+        "{not_started:?}"
+    );
+    assert!(not_started.is_absent());
+
+    let sleeper = home.root().join("sleeper");
+    write_executable(&sleeper, "#!/bin/sh\nexec sleep 30\n").expect("write");
+    let timed_out = probe(&sleeper, &home, Duration::from_millis(300));
+    assert_eq!(timed_out, VersionProbe::TimedOut);
+    assert!(!timed_out.is_absent());
+}
+
+#[test]
+fn x1_a_timed_out_probe_kills_its_group() {
+    let home = TempHome::new();
+    let bin = home.root().join("forker");
+    write_executable(&bin, "#!/bin/sh\nsleep 5 &\nwait\n").expect("write");
+    let started = Instant::now();
+    let got = probe(&bin, &home, Duration::from_millis(300));
+    assert_eq!(got, VersionProbe::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(3));
 }

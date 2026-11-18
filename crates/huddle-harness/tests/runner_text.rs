@@ -215,15 +215,40 @@ fn a_text_harness_runs_against_the_testkit_fake() {
     assert_eq!(out.report_text, "plain answer");
     assert_eq!(out.failure, None);
     let calls = fake.calls().expect("calls");
+    // The first call is the version probe `locate` makes; the turn is the second.
+    assert_eq!(calls[0].argv[1..], ["--version".to_string()]);
     assert_eq!(
-        calls[0].argv[1..],
+        calls[1].argv[1..],
         ["run".to_string(), "--allow".to_string()]
     );
-    assert!(calls[0].stdin.join("\n").starts_with("do it"));
+    assert!(calls[1].stdin.join("\n").starts_with("do it"));
     assert!(
-        calls[0]
+        calls[1]
             .env
             .iter()
             .any(|(k, v)| k == "MY_ENV" && v == "yes")
     );
+}
+
+#[test]
+fn x1_a_job_never_starts_an_absent_binary() {
+    let home = TempHome::new();
+    let e = entry_for(Transport::Argv, Some("-p"));
+    let ran = home.root().join("ran.txt");
+    let body = format!(
+        r#"if [ "$1" = "--version" ]; then echo 'mytool: command not found' 1>&2; exit 127; fi; touch {}; echo started"#,
+        ran.display()
+    );
+    let tool = install_tool(home.root(), &body);
+    // The stand-in sits on PATH, so locate treats the 127 answer as "not installed".
+    let bin_dir = Path::new(&tool)
+        .parent()
+        .expect("parent")
+        .display()
+        .to_string();
+    let env = Env::with(&[("PATH", bin_dir.as_str())]);
+    let ctx = RunCtx::new(&env, home.root().to_path_buf(), home.root().join("logs"));
+    let error = run_turn(&e, &brief(), &ctx).expect_err("absent");
+    assert!(matches!(error, RunError::Resolve(_)), "{error:?}");
+    assert!(!ran.exists());
 }

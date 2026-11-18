@@ -1,6 +1,7 @@
 use huddle_config::env::Env;
 use huddle_harness::check::{
-    Report, SmokeRunner, check_all, check_entry, render_all_markdown, render_json, render_markdown,
+    Report, SmokeRunner, State, check_all, check_entry, render_all_markdown, render_json,
+    render_markdown,
 };
 use huddle_harness::entries::{builtin, find};
 use huddle_harness::resolve::override_var;
@@ -61,7 +62,7 @@ fn a_missing_binary_skips_the_version_and_tells_what_to_install() {
     let report = check_entry(&entry, &env, None);
     assert!(!report.ready);
     assert!(!report.checks[0].ok);
-    assert_eq!(report.checks[0].detail, "omp is not on PATH");
+    assert_eq!(report.checks[0].detail, "omp is not installed");
     assert_eq!(report.checks[1].detail, "not run: no binary");
     assert_eq!(report.next_steps, vec![entry.check.install_hint.clone()]);
 }
@@ -74,7 +75,7 @@ fn a_failing_version_probe_points_at_login() {
     let report = check_entry(&entry, &with_override(&entry, &path), None);
     assert!(!report.ready);
     assert!(!report.checks[1].ok);
-    assert!(report.checks[1].detail.contains("--version"));
+    assert!(report.checks[1].detail.contains("(exit 1)"));
     assert_eq!(report.next_steps, vec![entry.check.login_hint.clone()]);
 }
 
@@ -141,11 +142,13 @@ fn the_markdown_report_reads_as_specified() {
         id: "omp".into(),
         label: "Oh My Pi".into(),
         ready: false,
+        state: State::NotInstalled,
+        reason: "omp is not installed".into(),
         checks: vec![
             huddle_harness::check::CheckLine {
                 name: "binary".into(),
                 ok: false,
-                detail: "omp is not on PATH".into(),
+                detail: "omp is not installed".into(),
             },
             huddle_harness::check::CheckLine {
                 name: "version".into(),
@@ -160,7 +163,7 @@ fn the_markdown_report_reads_as_specified() {
         notes: vec!["a note".into()],
         next_steps: vec!["Install Oh My Pi and make sure `omp` is on PATH.".into()],
     };
-    let expected = "# Oh My Pi (omp)\nStatus: needs attention\nChecks:\n- binary: FAILED: omp is not on PATH\n- version: FAILED: not run: no binary\nFlags: checked\nReport: checked\nResume: yes\nAccess: readonly, exec, write\nNotes:\n- a note\nNext steps:\n- Install Oh My Pi and make sure `omp` is on PATH.\n";
+    let expected = "# Oh My Pi (omp)\nStatus: needs attention\nChecks:\n- binary: FAILED: omp is not installed\n- version: FAILED: not run: no binary\nFlags: checked\nReport: checked\nResume: yes\nAccess: readonly, exec, write\nNotes:\n- a note\nNext steps:\n- Install Oh My Pi and make sure `omp` is on PATH.\n";
     assert_eq!(render_markdown(&report), expected);
 }
 
@@ -178,7 +181,7 @@ fn every_builtin_entry_gets_a_report() {
     assert_eq!(reports.len(), builtin().len());
     let table = render_all_markdown(&reports);
     assert!(table.starts_with("| Harness | Status | Binary | Version | Flags | Report | Access |\n|---|---|---|---|---|---|---|\n"));
-    assert!(table.contains("| Oh My Pi (omp) | needs attention | FAILED: omp is not on PATH |"));
+    assert!(table.contains("| Oh My Pi (omp) | needs attention | FAILED: omp is not installed |"));
     assert!(table.contains("| Grok (grok) | needs attention |"));
     let json: serde_json::Value =
         serde_json::from_str(&huddle_harness::check::render_all_json(&reports)).expect("json");
@@ -239,4 +242,64 @@ fn a_version_probe_never_runs_in_the_callers_directory() {
         !Path::new("probe_cwd.txt").exists(),
         "the probe never runs in the caller's cwd"
     );
+}
+
+#[test]
+fn x1_report_states_and_reasons() {
+    let home = TempHome::new();
+    let entry = find("omp").expect("omp");
+
+    let ready = tool(home.root(), "omp", "omp/18.6.1", 0);
+    let report = check_entry(&entry, &with_override(&entry, &ready), None);
+    assert_eq!(report.state, State::Ready);
+    assert_eq!(report.reason, "");
+
+    let broken_path = home.root().join("broken/omp");
+    fs::create_dir_all(broken_path.parent().expect("parent")).expect("dir");
+    write_executable(
+        &broken_path,
+        "#!/bin/sh\necho 'please log in' 1>&2\necho more 1>&2\nexit 3\n",
+    )
+    .expect("write");
+    let path = broken_path.display().to_string();
+    let report = check_entry(&entry, &with_override(&entry, &path), None);
+    assert_eq!(report.state, State::Broken);
+    assert_eq!(report.reason, "please log in (exit 3)");
+    assert!(report.checks[0].ok);
+    assert!(!report.checks[1].ok);
+
+    let empty_dir = home.root().join("empty");
+    fs::create_dir_all(&empty_dir).expect("dir");
+    let env = Env::with(&[("PATH", empty_dir.to_str().expect("utf8"))]);
+    let report = check_entry(&entry, &env, None);
+    assert_eq!(report.state, State::NotInstalled);
+    assert_eq!(report.reason, "omp is not installed");
+    assert!(!report.checks[0].ok);
+
+    let wrapper_dir = home.root().join("wrapper");
+    fs::create_dir_all(&wrapper_dir).expect("dir");
+    write_executable(
+        &wrapper_dir.join("omp"),
+        "#!/bin/sh\necho 'omp: command not found' 1>&2\nexit 127\n",
+    )
+    .expect("write");
+    let env = Env::with(&[("PATH", wrapper_dir.to_str().expect("utf8"))]);
+    let report = check_entry(&entry, &env, None);
+    assert_eq!(report.state, State::NotInstalled);
+    assert_eq!(report.reason, "omp is not installed");
+
+    let sleeper = home.root().join("sleeper/omp");
+    fs::create_dir_all(sleeper.parent().expect("parent")).expect("dir");
+    write_executable(&sleeper, "#!/bin/sh\nexec sleep 30\n").expect("write");
+    let path = sleeper.display().to_string();
+    let started = std::time::Instant::now();
+    let report = check_entry(&entry, &with_override(&entry, &path), None);
+    assert_eq!(report.state, State::Broken);
+    assert_eq!(report.reason, "timed out after 10 s");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let silent = tool(home.root(), "silent/omp", "", 0);
+    let report = check_entry(&entry, &with_override(&entry, &silent), None);
+    assert_eq!(report.state, State::Broken);
+    assert_eq!(report.reason, "printed no version");
 }

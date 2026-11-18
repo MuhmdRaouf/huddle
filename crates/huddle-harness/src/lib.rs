@@ -3,6 +3,7 @@ pub mod check;
 pub mod correction;
 pub mod entries;
 pub mod env;
+pub mod locate;
 pub mod resolve;
 pub mod rpc_common;
 pub mod rpc_omp;

@@ -1,13 +1,12 @@
 //! The readiness report `/huddle:setup` prints: one object per harness, rendered as Markdown
 //! or JSON.
 
-use crate::env::harness_env;
-use crate::resolve;
+use crate::locate::{Located, locate};
 use crate::runner::{RunCtx, new_session_key, run_turn};
 use crate::table::{Access, Brief, Entry, ReportKind, RunStats, SessionRef};
 use huddle_config::env::Env;
 use huddle_config::files::{DIR_MODE, create_dir};
-use huddle_procs::stream::tool_version;
+use huddle_procs::stream::{VERSION_TIMEOUT, VersionProbe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -18,11 +17,25 @@ pub struct CheckLine {
     pub detail: String,
 }
 
+/// What the checks say about a harness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Ready,
+    /// The binary starts and a check fails.
+    Broken,
+    /// The binary cannot be started, or a wrapper around it exits 127.
+    NotInstalled,
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Report {
     pub id: String,
     pub label: String,
     pub ready: bool,
+    pub state: State,
+    /// Empty when ready; else the first failing check's own words.
+    pub reason: String,
     pub checks: Vec<CheckLine>,
     pub flags_verified: bool,
     /// "checked", "extracted" or "free text".
@@ -109,62 +122,49 @@ fn answered(entry: &Entry, stats: &RunStats) -> String {
     )
 }
 
-/// The directory a version probe runs in: the env's HOME, or the OS temp directory when the env
-/// names none. The probe starts the harness binary, and a harness must never be started inside
-/// the user's repository before its worktree exists.
-fn probe_cwd(env: &Env) -> PathBuf {
-    match env.get("HOME") {
-        Some(home) if !home.trim().is_empty() => PathBuf::from(home),
-        _ => std::env::temp_dir(),
-    }
-}
-
 /// Runs the cheap checks in order: binary, version, then the smoke run when one is wired.
-/// The version probe starts with the harness env, never the caller's whole environment, and
-/// runs in the env's HOME, never the caller's directory.
+/// The binary is chosen by `locate`, which probes the version with the harness env, never the
+/// caller's whole environment, and in the env's HOME, never the caller's directory.
 pub fn check_entry(entry: &Entry, env: &Env, smoke: Option<&dyn SmokeRunner>) -> Report {
-    let (binary_line, resolved) = match resolve::resolve(entry, env) {
-        Ok(found) => (
-            CheckLine {
+    let (binary_line, version_line, mut state, mut reason) = match locate(entry, env) {
+        Located::NotInstalled { name } => {
+            let reason = format!("{name} is not installed");
+            (
+                failed_binary(&reason),
+                not_run("no binary"),
+                State::NotInstalled,
+                reason,
+            )
+        }
+        Located::Unusable(error) => {
+            let reason = error.to_string();
+            (
+                failed_binary(&reason),
+                not_run("no binary"),
+                State::NotInstalled,
+                reason,
+            )
+        }
+        Located::Chosen { resolved, probe } => {
+            let binary = CheckLine {
                 name: "binary".into(),
                 ok: true,
-                detail: found.path.display().to_string(),
-            },
-            Some(found),
-        ),
-        Err(error) => (
-            CheckLine {
-                name: "binary".into(),
-                ok: false,
-                detail: error.to_string(),
-            },
-            None,
-        ),
-    };
-    let version_line = match &resolved {
-        Some(found) => match tool_version(
-            &found.program,
-            &found.prefix_args,
-            &entry.check.version,
-            &probe_cwd(env),
-            Some(harness_env(env, &found.env)),
-        ) {
-            Ok(line) => CheckLine {
-                name: "version".into(),
-                ok: true,
-                detail: line,
-            },
-            Err(error) => CheckLine {
-                name: "version".into(),
-                ok: false,
-                detail: error,
-            },
-        },
-        None => CheckLine {
-            name: "version".into(),
-            ok: false,
-            detail: "not run: no binary".into(),
-        },
+                detail: resolved.path.display().to_string(),
+            };
+            match probe_reason(&probe) {
+                None => (binary, version_ok(&probe), State::Ready, String::new()),
+                Some(reason) => (
+                    binary,
+                    CheckLine {
+                        name: "version".into(),
+                        ok: false,
+                        detail: reason.clone(),
+                    },
+                    State::Broken,
+                    reason,
+                ),
+            }
+        }
     };
     let smoke_line = smoke.map(|runner| {
         if binary_line.ok && version_line.ok {
@@ -193,6 +193,13 @@ pub fn check_entry(entry: &Entry, env: &Env, smoke: Option<&dyn SmokeRunner>) ->
         None => true,
     };
     let ready = binary_line.ok && version_line.ok && smoke_ok;
+    if let Some(line) = smoke_line
+        .as_ref()
+        .filter(|line| !line.ok && state == State::Ready)
+    {
+        state = State::Broken;
+        reason = line.detail.lines().next().unwrap_or_default().to_string();
+    }
     let next_steps = next_steps(entry, &binary_line, &version_line, smoke_line.as_ref());
     let mut checks = vec![binary_line, version_line];
     if let Some(line) = &smoke_line {
@@ -202,6 +209,8 @@ pub fn check_entry(entry: &Entry, env: &Env, smoke: Option<&dyn SmokeRunner>) ->
         id: entry.id.clone(),
         label: entry.label.clone(),
         ready,
+        state,
+        reason,
         checks,
         flags_verified: entry.check.verified,
         report_kind: report_kind_word(&entry.caps.report).to_string(),
@@ -214,6 +223,64 @@ pub fn check_entry(entry: &Entry, env: &Env, smoke: Option<&dyn SmokeRunner>) ->
             .collect(),
         notes: entry.caps.notes.clone(),
         next_steps,
+    }
+}
+
+fn failed_binary(reason: &str) -> CheckLine {
+    CheckLine {
+        name: "binary".into(),
+        ok: false,
+        detail: reason.to_string(),
+    }
+}
+
+fn not_run(why: &str) -> CheckLine {
+    CheckLine {
+        name: "version".into(),
+        ok: false,
+        detail: format!("not run: {why}"),
+    }
+}
+
+fn version_ok(probe: &VersionProbe) -> CheckLine {
+    let detail = match probe {
+        VersionProbe::Ran { first_line } => first_line.clone(),
+        _ => String::new(),
+    };
+    CheckLine {
+        name: "version".into(),
+        ok: true,
+        detail,
+    }
+}
+
+/// Why a probe is not a good version: the tool's own first error line with its exit code, the
+/// timeout, an empty answer, or the spawn error. None when the tool printed a version.
+fn probe_reason(probe: &VersionProbe) -> Option<String> {
+    match probe {
+        VersionProbe::Ran { first_line } if first_line.is_empty() => {
+            Some("printed no version".to_string())
+        }
+        VersionProbe::Ran { .. } => None,
+        VersionProbe::Failed {
+            code,
+            signal,
+            stderr_line,
+        } => {
+            let how = match (code, signal) {
+                (Some(code), _) => format!("exit {code}"),
+                (None, Some(signal)) => format!("signal {signal}"),
+                (None, None) => "no exit code".to_string(),
+            };
+            let said = if stderr_line.is_empty() {
+                "failed with no message"
+            } else {
+                stderr_line
+            };
+            Some(format!("{said} ({how})"))
+        }
+        VersionProbe::NotStarted { message, .. } => Some(message.clone()),
+        VersionProbe::TimedOut => Some(format!("timed out after {} s", VERSION_TIMEOUT.as_secs())),
     }
 }
 
