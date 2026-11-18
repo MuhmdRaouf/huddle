@@ -24,9 +24,12 @@ use huddle_mcp::Machine;
 use huddle_procs::fds;
 use huddle_procs::live::start_token;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
+use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig};
 use huddle_router::health::FdGauge;
-use huddle_router::server::{ROUTER_NAME, ServerLimits, serve_tracked};
+use huddle_router::keycache::sources_for;
+use huddle_router::quota::{QuotaFetcher, catalog_urls};
+use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 
 use crate::dashboard_inputs;
@@ -508,7 +511,7 @@ async fn engine(
             anthropic_url,
             log: Arc::clone(&log),
             history: Some(history.clone()),
-            dashboard,
+            dashboard_hosts: Arc::clone(&dashboard.hosts),
             mcp: Some(mcp_mount(
                 &version,
                 &paths,
@@ -562,9 +565,10 @@ async fn engine(
         }
     };
     let connections = router.connections();
+    let admin = admin_handler(&router, dashboard, &cleaned, &paths);
     let mut serve_task = tokio::spawn(serve_tracked(
         tokio_listener,
-        router.handler(),
+        router.handler(Some(admin)),
         ServerLimits::default(),
         serve_stop_rx,
         Arc::clone(&connections),
@@ -822,6 +826,38 @@ pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
 /// name it.
 /// The wrapper that mounts `/mcp` on the router's forward handler. The token is made here, and
 /// the tools report `executable` (the running binary) as the one that serves them.
+/// The handler for the page, the state, the live feed and the history: the dashboard over the
+/// router's live state, its upstream client and its provider list. Feeds end when the router
+/// leaves Serving, and finished requests are credited off the request path.
+fn admin_handler(
+    router: &Arc<Router>,
+    mut inputs: DashboardInputs,
+    env: &Env,
+    paths: &Paths,
+) -> Handler {
+    let tunnels = router.tunnels();
+    inputs.connections = Arc::new(move || tunnels.count());
+    let quota = QuotaFetcher::new(
+        router.client(),
+        {
+            let (env, paths) = (env.clone(), paths.clone());
+            Arc::new(move |provider| sources_for(provider, &env, &paths))
+        },
+        catalog_urls(env),
+    );
+    let providers = {
+        let router = Arc::clone(router);
+        Arc::new(move || router.providers())
+    };
+    let dashboard = Arc::new(
+        Dashboard::new(router.live(), inputs, providers)
+            .with_quota(quota)
+            .ending_with(router.connections().phase_signal()),
+    );
+    dashboard.credit_after_finishes();
+    dashboard.handler()
+}
+
 fn mcp_mount(
     version: &str,
     paths: &Paths,

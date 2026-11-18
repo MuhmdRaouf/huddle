@@ -1,5 +1,8 @@
 //! K18: the state snapshot carries the router's recent events and the Anthropic path's state.
 
+mod admin_support;
+use huddle_router::dashboard::DashboardInputs;
+
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::dispatch::{Router, RouterConfig, Tuning};
 use huddle_router::server::{ServerLimits, bind, serve};
@@ -30,13 +33,13 @@ async fn rig(anthropic: &str) -> Rig {
     let sink = sunk.clone();
     let router = Router::with_tuning(
         RouterConfig {
-            env,
-            paths,
+            env: env.clone(),
+            paths: paths.clone(),
             port,
             anthropic_url: anthropic.parse::<Uri>().expect("uri"),
             log: Arc::new(move |l| sink.lock().unwrap().push(l)),
             history: None,
-            dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &[],
@@ -44,7 +47,12 @@ async fn rig(anthropic: &str) -> Rig {
     );
     let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(Some(admin_support::admin_for(
+        &router,
+        DashboardInputs::default(),
+        &env,
+        &paths,
+    )));
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

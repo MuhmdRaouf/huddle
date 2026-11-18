@@ -12,9 +12,7 @@ use std::task::{Context, Poll};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{
-    ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, ORIGIN,
-};
+use hyper::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, ORIGIN};
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -22,9 +20,17 @@ use tokio::sync::watch;
 use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
-use crate::dashboard::{Dashboard, HISTORY_PATH, LIVE_PATH, PAGE_PATH, STATE_PATH};
 use crate::health::{FdGauge, HEALTH_PATH, health_answer};
 use crate::upstream::IDLE_TIMEOUT;
+
+/// The path of the page.
+pub const PAGE_PATH: &str = "/";
+/// The path of the state snapshot.
+pub const STATE_PATH: &str = "/huddle-router/state";
+/// The path of the live feed.
+pub const LIVE_PATH: &str = "/huddle-router/live";
+/// The path of the history queries.
+pub const HISTORY_PATH: &str = "/huddle-router/history";
 
 pub const ROUTER_NAME: &str = "huddle-router";
 
@@ -279,8 +285,9 @@ pub struct EntryCtx {
     pub providers: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The open-file sample the health answer reports.
     pub fds: Arc<FdGauge>,
-    /// The page, the state and the live feed; `None` leaves those paths to `forward`.
-    pub dashboard: Option<Arc<Dashboard>>,
+    /// Answers a GET of the page, the state, the live feed and the history; `None` leaves those
+    /// paths to `forward`.
+    pub admin: Option<Handler>,
     /// The hosts besides the loopback that may reach the dashboard's read-only paths, read
     /// fresh per request so a config change applies without a restart.
     pub dashboard_hosts: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -291,8 +298,8 @@ pub struct EntryCtx {
 pub enum HostKind {
     /// The loopback on this port: full access.
     Local,
-    /// A configured dashboard host: the dashboard's read-only paths only.
-    Dashboard,
+    /// A configured dashboard host: the admin read-only paths only.
+    Admin,
     /// Anything else, a missing header included.
     Refused,
 }
@@ -318,7 +325,7 @@ pub fn classify_host(host: Option<&str>, port: u16, dashboard_hosts: &[String]) 
         .strip_suffix(&format!(":{port}"))
         .unwrap_or(host.as_str());
     if dashboard_hosts.iter().any(|listed| listed == bare) {
-        HostKind::Dashboard
+        HostKind::Admin
     } else {
         HostKind::Refused
     }
@@ -367,9 +374,9 @@ fn wrong_host() -> Response<RespBody> {
     )
 }
 
-/// True for the only requests a dashboard host may make: a GET of the page, the state or the
-/// live feed.
-fn is_dashboard_read(req: &Request<Incoming>) -> bool {
+/// True for the only requests a dashboard host may make: a GET of the page, the state, the live
+/// feed or the history.
+fn is_admin_read(req: &Request<Incoming>) -> bool {
     req.method() == Method::GET
         && matches!(
             req.uri().path(),
@@ -393,8 +400,8 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                 let host = req.headers().get(HOST).and_then(|v| v.to_str().ok());
                 match classify_host(host, port, &(ctx.dashboard_hosts)()) {
                     HostKind::Local => {}
-                    HostKind::Dashboard if is_dashboard_read(&req) => {}
-                    HostKind::Dashboard | HostKind::Refused => return wrong_host(),
+                    HostKind::Admin if is_admin_read(&req) => {}
+                    HostKind::Admin | HostKind::Refused => return wrong_host(),
                 }
                 // The live feed is the one dashboard path a page opens cross-origin, so its
                 // Origin is checked too.
@@ -422,78 +429,24 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                     "huddle-router: no such path",
                 );
             }
-            if let Some(dashboard) = &ctx.dashboard
-                && let Some(answer) = dashboard_answer(dashboard, &req).await
-            {
-                return answer;
+            if let Some(admin) = &ctx.admin {
+                let path = req.uri().path();
+                if req.method() == Method::GET
+                    && matches!(path, PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH)
+                {
+                    return admin(req).await;
+                }
+                if matches!(path, STATE_PATH | LIVE_PATH | HISTORY_PATH) {
+                    return anthropic_error(
+                        StatusCode::NOT_FOUND,
+                        "not_found_error",
+                        "huddle-router: no such path",
+                    );
+                }
             }
             (ctx.forward)(req).await
         })
     })
-}
-
-/// What the `/state` query string asks for: `recent=0` (no recent rows), `quota=refresh` and
-/// `harnesses=fresh`, as `&`-separated pairs in any order. Other pairs are ignored.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct StateQuery {
-    slim: bool,
-    quota_refresh: bool,
-    fresh_harnesses: bool,
-}
-
-impl StateQuery {
-    fn parse(query: Option<&str>) -> StateQuery {
-        let mut parsed = StateQuery::default();
-        for pair in query.unwrap_or("").split('&') {
-            match pair {
-                "recent=0" => parsed.slim = true,
-                "quota=refresh" => parsed.quota_refresh = true,
-                "harnesses=fresh" => parsed.fresh_harnesses = true,
-                _ => {}
-            }
-        }
-        parsed
-    }
-}
-
-/// The dashboard's answer for this request, or none when it is not a dashboard path. A bare
-/// `GET /` is the page; a wrong method on the state and live paths is a 404, as on health.
-async fn dashboard_answer(
-    dashboard: &Arc<Dashboard>,
-    req: &Request<Incoming>,
-) -> Option<Response<RespBody>> {
-    let get = req.method() == Method::GET;
-    match req.uri().path() {
-        PAGE_PATH if get => {
-            let accept = req
-                .headers()
-                .get(ACCEPT_ENCODING)
-                .and_then(|v| v.to_str().ok());
-            Some(dashboard.page_answer(accept))
-        }
-        STATE_PATH if get => {
-            let query = StateQuery::parse(req.uri().query());
-            Some(if query.quota_refresh {
-                dashboard.state_answer_with_quota().await
-            } else if query.slim {
-                dashboard.state_slim_answer_hinted(query.fresh_harnesses)
-            } else {
-                dashboard.state_answer_hinted(query.fresh_harnesses)
-            })
-        }
-        LIVE_PATH if get => Some(dashboard.live_answer(req.uri().query() == Some("recent=0"))),
-        HISTORY_PATH if get => Some(
-            dashboard
-                .history_answer(req.uri().query().unwrap_or(""))
-                .await,
-        ),
-        STATE_PATH | LIVE_PATH | HISTORY_PATH => Some(anthropic_error(
-            StatusCode::NOT_FOUND,
-            "not_found_error",
-            "huddle-router: no such path",
-        )),
-        _ => None,
-    }
 }
 
 /// Binds `127.0.0.1:port`.
@@ -573,41 +526,6 @@ async fn wait_stop(stop: &mut watch::Receiver<bool>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn x2_state_query_parses_the_hint() {
-        let parsed = |q| StateQuery::parse(Some(q));
-        assert_eq!(
-            parsed("recent=0&harnesses=fresh"),
-            StateQuery {
-                slim: true,
-                fresh_harnesses: true,
-                ..StateQuery::default()
-            }
-        );
-        assert_eq!(
-            parsed("harnesses=fresh"),
-            StateQuery {
-                fresh_harnesses: true,
-                ..StateQuery::default()
-            }
-        );
-        assert_eq!(
-            parsed("recent=0"),
-            StateQuery {
-                slim: true,
-                ..StateQuery::default()
-            }
-        );
-        assert_eq!(
-            parsed("quota=refresh"),
-            StateQuery {
-                quota_refresh: true,
-                ..StateQuery::default()
-            }
-        );
-        assert_eq!(StateQuery::parse(None), StateQuery::default());
-    }
-
     fn hosts() -> Vec<String> {
         vec!["hub.raouf.me".to_string()]
     }
@@ -630,10 +548,7 @@ mod tests {
     #[test]
     fn a_listed_host_matches_bare_or_with_this_port_in_any_case() {
         for host in ["hub.raouf.me", "HUB.raouf.me", "hub.raouf.me:4835"] {
-            assert_eq!(
-                classify_host(Some(host), 4835, &hosts()),
-                HostKind::Dashboard
-            );
+            assert_eq!(classify_host(Some(host), 4835, &hosts()), HostKind::Admin);
         }
     }
 

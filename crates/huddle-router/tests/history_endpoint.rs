@@ -108,7 +108,7 @@ async fn rig_seeded(fill: impl FnOnce(&Path)) -> Rig {
         forward: refuse,
         providers,
         fds: Arc::default(),
-        dashboard: Some(Arc::new(dashboard)),
+        admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(|| vec![HOST.to_string()]),
     }));
     let (_tx, rx) = watch::channel(false);

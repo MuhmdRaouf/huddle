@@ -297,14 +297,14 @@ async fn t5_decrypted_model_requests_reach_the_history() {
             anthropic_url: anthropic.url().parse().expect("uri"),
             log: Arc::new(|_| {}),
             history: Some(rows.clone()),
-            dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &["zai".to_string()],
     );
     let listener = bind(port).await.expect("bind");
     let (_stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(None);
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

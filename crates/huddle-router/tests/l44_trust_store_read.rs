@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use http_body_util::BodyExt;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_router::dashboard::DashboardInputs;
 use huddle_router::dispatch::{Router, RouterConfig, Tuning};
 use huddle_router::upstream::{
     FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamClient, UpstreamRequest,
@@ -62,7 +61,7 @@ async fn l44_an_idle_router_never_reads_the_trust_store() {
             anthropic_url: "http://127.0.0.1:9".parse::<Uri>().expect("uri"),
             log: Arc::new(|_| {}),
             history: None,
-            dashboard: DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &[],

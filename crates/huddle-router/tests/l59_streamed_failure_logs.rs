@@ -108,13 +108,13 @@ async fn rig(anthropic_url: &str) -> Rig {
             anthropic_url: anthropic_url.parse().expect("uri"),
             log: Arc::new(move |l| sink.lock().unwrap().push(l)),
             history: None,
-            dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &[],
     );
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(None);
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

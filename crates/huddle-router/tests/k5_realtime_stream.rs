@@ -1,6 +1,8 @@
 //! K5: the event stream behind the refresh picker's `Realtime`: throttled pushes, the state
 //! fields only, the Origin guard, and a bounded set of open streams.
 
+mod admin_support;
+
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::{
     dashboard::{DashboardInputs, MAX_LIVE_STREAMS, PING_EVERY},
@@ -45,19 +47,21 @@ async fn rig_with(anthropic: FakeUpstream, dashboard: DashboardInputs) -> Rig {
     let port = listener.local_addr().expect("addr").port();
     let router = Router::new(
         RouterConfig {
-            env,
-            paths,
+            env: env.clone(),
+            paths: paths.clone(),
             port,
             anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
             log: Arc::new(|_| {}),
             history: None,
-            dashboard,
+            dashboard_hosts: Arc::clone(&dashboard.hosts),
             mcp: None,
         },
         &["zai".to_string()],
     );
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(Some(admin_support::admin_for(
+        &router, dashboard, &env, &paths,
+    )));
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

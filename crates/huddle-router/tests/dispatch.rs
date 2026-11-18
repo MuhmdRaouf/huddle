@@ -94,13 +94,13 @@ async fn rig_with_ports(enabled: &[&str], next_port: impl Fn() -> u16) -> Rig {
         anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
         log: Arc::new(|_| {}),
         history: None,
-        dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        dashboard_hosts: Arc::new(Vec::new),
         mcp: None,
     };
     let enabled: Vec<String> = enabled.iter().map(|s| s.to_string()).collect();
     let router = Router::new(config, &enabled);
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(None);
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

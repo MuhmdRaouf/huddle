@@ -53,7 +53,7 @@ async fn entry() -> Rig {
         forward: counting("forward", forwards.clone()),
         providers: Arc::new(|| vec!["zai".to_string()]),
         fds: Arc::default(),
-        dashboard: None,
+        admin: None,
         dashboard_hosts: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
@@ -157,6 +157,17 @@ async fn a_request_with_no_body_and_any_other_path_goes_to_forward() {
         body_of(&raw(rig.port, close_req("GET", "/anything", &host, "", "")).await),
         "forward"
     );
+}
+
+#[tokio::test]
+async fn x38_an_entry_with_no_admin_handler_answers_the_page_path_by_forwarding() {
+    let rig = entry().await;
+    let host = format!("127.0.0.1:{}", rig.port);
+    assert_eq!(
+        body_of(&raw(rig.port, close_req("GET", "/", &host, "", "")).await),
+        "forward"
+    );
+    assert_eq!(rig.forwards.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -290,7 +301,7 @@ async fn dashboard_entry() -> Rig {
         forward: counting("forward", forwards.clone()),
         providers,
         fds: Arc::default(),
-        dashboard: Some(Arc::new(dashboard)),
+        admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
     }));
     let (_tx, rx) = watch::channel(false);

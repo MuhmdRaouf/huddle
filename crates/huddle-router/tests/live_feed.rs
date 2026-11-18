@@ -1,3 +1,4 @@
+mod admin_support;
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::{
     dashboard::DashboardInputs,
@@ -36,19 +37,24 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
     let port = listener.local_addr().expect("addr").port();
     let router = Router::new(
         RouterConfig {
-            env,
-            paths,
+            env: env.clone(),
+            paths: paths.clone(),
             port,
             anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
             log: Arc::new(|_| {}),
             history: None,
-            dashboard: DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &["zai".to_string()],
     );
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(Some(admin_support::admin_for(
+        &router,
+        DashboardInputs::default(),
+        &env,
+        &paths,
+    )));
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

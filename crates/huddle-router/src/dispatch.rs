@@ -11,17 +11,16 @@ use crate::anthropic::{
 use crate::body::model_of;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, connect_handler};
 use crate::crashlog::is_event;
-use crate::dashboard::{Dashboard, DashboardInputs, HISTORY_PATH, LIVE_PATH, STATE_PATH};
 use crate::health::FdGauge;
 use crate::keycache::sources_for;
 use crate::lane::{Lane, LaneError, Logger};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
-use crate::quota::{QuotaFetcher, catalog_urls};
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
-    BODY_LIMIT, EntryCtx, Handler, ServerLimits, cut_response, entry_handler, receive_within,
+    BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, cut_response,
+    entry_handler, receive_within,
 };
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
@@ -175,8 +174,8 @@ pub fn os_roots(log: &dyn Fn(String)) -> RootCertStore {
 }
 
 /// The router's fixed wiring: the environment, the paths, the port, the Anthropic origin,
-/// where the metadata lines go, the history sink when finished requests are recorded, and what
-/// the dashboard reads from outside the router, and the `/mcp` mount when there is one.
+/// where the metadata lines go, the history sink when finished requests are recorded, the hosts
+/// besides the loopback that may reach the admin paths, and the `/mcp` mount when there is one.
 pub struct RouterConfig {
     pub env: Env,
     pub paths: Paths,
@@ -184,7 +183,8 @@ pub struct RouterConfig {
     pub anthropic_url: hyper::Uri,
     pub log: Logger,
     pub history: Option<Arc<dyn HistorySink>>,
-    pub dashboard: DashboardInputs,
+    /// The hosts besides the loopback that may reach the admin paths, read fresh per request.
+    pub dashboard_hosts: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Mounts `/mcp` on the forward handler; `None` serves no MCP endpoint.
     pub mcp: Option<McpMount>,
 }
@@ -204,7 +204,7 @@ pub struct Router {
     port: u16,
     log: Logger,
     live: Arc<LiveState>,
-    dashboard: DashboardInputs,
+    dashboard_hosts: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     mcp: Option<McpMount>,
     tunnels: Arc<TunnelTracker>,
     connections: Arc<TunnelTracker>,
@@ -366,7 +366,7 @@ impl Router {
                 port: config.port,
                 log,
                 live,
-                dashboard: config.dashboard,
+                dashboard_hosts: config.dashboard_hosts,
                 mcp: config.mcp,
                 tunnels,
                 connections,
@@ -387,8 +387,9 @@ impl Router {
     }
 
     /// The router's entry handler: CONNECT first, then the Host guard, then the health answer,
-    /// then the forwarded request. The handler holds the router, so serving keeps it alive.
-    pub fn handler(self: &Arc<Self>) -> Handler {
+    /// then the admin handler's paths when there is one, then the forwarded request. The handler
+    /// holds the router, so serving keeps it alive.
+    pub fn handler(self: &Arc<Self>, admin: Option<Handler>) -> Handler {
         let connect = connect_handler(Arc::new(ConnectCtx {
             env: self.env.clone(),
             dial: None,
@@ -439,31 +440,14 @@ impl Router {
             let router = Arc::clone(self);
             Arc::new(move || router.providers())
         };
-        let mut inputs = self.dashboard.clone();
-        let tunnels = Arc::clone(&self.tunnels);
-        inputs.connections = Arc::new(move || tunnels.count());
-        let quota = QuotaFetcher::new(
-            Arc::clone(&self.client),
-            {
-                let (env, paths) = (self.env.clone(), self.paths.clone());
-                Arc::new(move |provider| sources_for(provider, &env, &paths))
-            },
-            catalog_urls(&self.env),
-        );
-        let dashboard = Arc::new(
-            Dashboard::new(Arc::clone(&self.live), inputs, Arc::clone(&providers))
-                .with_quota(quota)
-                .ending_with(self.connections.phase_signal()),
-        );
-        dashboard.credit_after_finishes();
         let entry = entry_handler(Arc::new(EntryCtx {
             port: Some(self.port),
             connect,
             forward,
             providers,
             fds: Arc::clone(&self.fds),
-            dashboard: Some(dashboard),
-            dashboard_hosts: Arc::clone(&self.dashboard.hosts),
+            admin,
+            dashboard_hosts: Arc::clone(&self.dashboard_hosts),
         }));
         logged_admin(entry, Arc::clone(&self.log))
     }
@@ -516,6 +500,16 @@ impl Router {
     /// The counter of every client connection the server holds, for the update drain.
     pub fn connections(&self) -> Arc<TunnelTracker> {
         Arc::clone(&self.connections)
+    }
+
+    /// The live state the router records every request into.
+    pub fn live(&self) -> Arc<LiveState> {
+        Arc::clone(&self.live)
+    }
+
+    /// The upstream client the router's lanes and the Anthropic path dial through.
+    pub fn client(&self) -> Arc<UpstreamClient> {
+        Arc::clone(&self.client)
     }
 
     /// The open-file sample the health answer reports; the daemon refreshes it.

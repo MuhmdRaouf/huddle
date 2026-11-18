@@ -58,13 +58,13 @@ async fn rig(anthropic: FakeUpstream, zai: FakeUpstream) -> Rig {
         anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
         log: Arc::new(|_| {}),
         history: Some(rows.clone()),
-        dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        dashboard_hosts: Arc::new(Vec::new),
         mcp: None,
     };
     let router = Router::new(config, &["zai".to_string()]);
     let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(None);
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

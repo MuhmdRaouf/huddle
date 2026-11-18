@@ -139,13 +139,13 @@ async fn router_rig(anthropic: &str, tuning: Tuning) -> RouterRig {
         anthropic_url: anthropic.parse::<Uri>().expect("uri"),
         log: Arc::new(move |l| sink.lock().unwrap().push(l)),
         history: None,
-        dashboard: huddle_router::dashboard::DashboardInputs::default(),
+        dashboard_hosts: Arc::new(Vec::new),
         mcp: None,
     };
     let router = Router::with_tuning(config, &[], tuning);
     let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(None);
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

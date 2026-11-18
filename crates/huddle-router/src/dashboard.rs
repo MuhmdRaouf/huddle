@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use hyper::body::{Bytes, Frame};
-use hyper::header::{CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, VARY};
-use hyper::{Response, StatusCode};
+use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::{
+    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, VARY,
+};
+use hyper::{Method, Request, Response, StatusCode};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -27,16 +29,14 @@ use crate::live_view::{
     self, JobRow, Machine, ProcessUsage, Snapshot, SnapshotInputs, Supervision, Wiring, WiringState,
 };
 use crate::quota::QuotaFetcher;
-use crate::server::{RespBody, full_body, json_answer};
+use crate::server::{
+    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, anthropic_error, full_body,
+    json_answer,
+};
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
 use huddle_history::{GroupBy, History};
 use huddle_sessions::Worktree;
-
-pub const PAGE_PATH: &str = "/";
-pub const STATE_PATH: &str = "/huddle-router/state";
-pub const LIVE_PATH: &str = "/huddle-router/live";
-pub const HISTORY_PATH: &str = "/huddle-router/history";
 
 /// The dashboard page: the files in `dashboard/` joined by `build.rs`. Only tests read this; the
 /// router serves `PAGE_GZIP`, so the plain text is not part of the binary.
@@ -134,6 +134,38 @@ pub struct DashboardInputs {
     pub keep_days: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// How often an idle feed sends its keep-alive comment: `PING_EVERY` unless a test sets it.
     pub ping_every: Duration,
+}
+
+/// What the `/state` query string asks for: `recent=0` (no recent rows), `quota=refresh` and
+/// `harnesses=fresh`, as `&`-separated pairs in any order. Other pairs are ignored.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StateQuery {
+    slim: bool,
+    quota_refresh: bool,
+    fresh_harnesses: bool,
+}
+
+impl StateQuery {
+    fn parse(query: Option<&str>) -> StateQuery {
+        let mut parsed = StateQuery::default();
+        for pair in query.unwrap_or("").split('&') {
+            match pair {
+                "recent=0" => parsed.slim = true,
+                "quota=refresh" => parsed.quota_refresh = true,
+                "harnesses=fresh" => parsed.fresh_harnesses = true,
+                _ => {}
+            }
+        }
+        parsed
+    }
+}
+
+fn no_such_path() -> Response<RespBody> {
+    anthropic_error(
+        StatusCode::NOT_FOUND,
+        "not_found_error",
+        "huddle-router: no such path",
+    )
 }
 
 /// A page that has no reading yet.
@@ -368,6 +400,44 @@ impl Dashboard {
     pub fn ending_with(mut self, drain: watch::Receiver<Phase>) -> Dashboard {
         self.drain = Some(drain);
         self
+    }
+
+    /// The handler the router entry serves the page, the state, the live feed and the history
+    /// with: it answers a GET of each of those paths and nothing else.
+    pub fn handler(self: Arc<Self>) -> Handler {
+        Arc::new(move |req: Request<Incoming>| {
+            let dashboard = Arc::clone(&self);
+            Box::pin(async move { dashboard.answer(&req).await })
+        })
+    }
+
+    /// The answer for a GET of one of the four paths; any other request is a 404.
+    async fn answer(self: &Arc<Self>, req: &Request<Incoming>) -> Response<RespBody> {
+        if req.method() != Method::GET {
+            return no_such_path();
+        }
+        match req.uri().path() {
+            PAGE_PATH => {
+                let accept = req
+                    .headers()
+                    .get(ACCEPT_ENCODING)
+                    .and_then(|v| v.to_str().ok());
+                self.page_answer(accept)
+            }
+            STATE_PATH => {
+                let query = StateQuery::parse(req.uri().query());
+                if query.quota_refresh {
+                    self.state_answer_with_quota().await
+                } else if query.slim {
+                    self.state_slim_answer_hinted(query.fresh_harnesses)
+                } else {
+                    self.state_answer_hinted(query.fresh_harnesses)
+                }
+            }
+            LIVE_PATH => self.live_answer(req.uri().query() == Some("recent=0")),
+            HISTORY_PATH => self.history_answer(req.uri().query().unwrap_or("")).await,
+            _ => no_such_path(),
+        }
     }
 
     /// The page gzipped, never cached: it changes with the binary. A client whose
@@ -1865,5 +1935,45 @@ mod l30_tests {
         assert!(machine.contains("\"sessions\""));
         assert!(machine.starts_with("event: machine\ndata: {"));
         assert!(machine.ends_with("\n\n"));
+    }
+}
+
+#[cfg(test)]
+mod state_query_tests {
+    use super::StateQuery;
+
+    #[test]
+    fn x2_state_query_parses_the_hint() {
+        let parsed = |q| StateQuery::parse(Some(q));
+        assert_eq!(
+            parsed("recent=0&harnesses=fresh"),
+            StateQuery {
+                slim: true,
+                fresh_harnesses: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("harnesses=fresh"),
+            StateQuery {
+                fresh_harnesses: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("recent=0"),
+            StateQuery {
+                slim: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("quota=refresh"),
+            StateQuery {
+                quota_refresh: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(StateQuery::parse(None), StateQuery::default());
     }
 }

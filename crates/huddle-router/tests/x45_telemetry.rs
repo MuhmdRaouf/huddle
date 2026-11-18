@@ -1,6 +1,9 @@
 //! X45: every request that reached an upstream attempt shows `conn`, `dial_ms` and `router_us`
 //! in its live row and in its one log line, on the whole-body and the streamed route.
 
+mod admin_support;
+use huddle_router::dashboard::DashboardInputs;
+
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::dispatch::{Router, RouterConfig};
 use huddle_router::server::{ServerLimits, bind, serve};
@@ -36,19 +39,24 @@ async fn rig(anthropic_url: &str) -> Rig {
     let sink = lines.clone();
     let router = Router::new(
         RouterConfig {
-            env,
-            paths,
+            env: env.clone(),
+            paths: paths.clone(),
             port,
             anthropic_url: anthropic_url.parse().expect("uri"),
             log: Arc::new(move |l| sink.lock().unwrap().push(l)),
             history: None,
-            dashboard: huddle_router::dashboard::DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
             mcp: None,
         },
         &[],
     );
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(Some(admin_support::admin_for(
+        &router,
+        DashboardInputs::default(),
+        &env,
+        &paths,
+    )));
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await

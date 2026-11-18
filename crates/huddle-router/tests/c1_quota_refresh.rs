@@ -62,7 +62,7 @@ async fn router(quota_url: String) -> u16 {
         forward: refuse,
         providers,
         fds: Arc::default(),
-        dashboard: Some(Arc::new(dashboard)),
+        admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);

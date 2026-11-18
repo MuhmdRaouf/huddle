@@ -1,6 +1,8 @@
 //! A lane request whose client leaves before the answer head leaves no in-flight row and
 //! writes one 499 history row.
 
+mod admin_support;
+
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::{
     dashboard::DashboardInputs,
@@ -74,20 +76,25 @@ async fn rig_at(zai_url: String, key: bool) -> Rig {
     let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "x")).await;
     let router = Router::new(
         RouterConfig {
-            env,
-            paths,
+            env: env.clone(),
+            paths: paths.clone(),
             port,
             anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
             log: Arc::new(|_| {}),
             history: Some(rows.clone()),
             mcp: None,
-            dashboard: DashboardInputs::default(),
+            dashboard_hosts: Arc::new(Vec::new),
         },
         &["zai".to_string()],
     );
     let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
-    let handler = router.handler();
+    let handler = router.handler(Some(admin_support::admin_for(
+        &router,
+        DashboardInputs::default(),
+        &env,
+        &paths,
+    )));
     tokio::spawn(async move {
         serve(listener, handler, ServerLimits::default(), rx)
             .await
