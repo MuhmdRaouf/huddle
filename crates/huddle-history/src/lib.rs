@@ -15,8 +15,8 @@ mod writer;
 pub use error::HistoryError;
 pub use history::{History, missing_usage_sql};
 pub use query::{
-    Bounds, Bucket, Cursor, Filter, GroupBy, ModelUsage, Narrow, Page, SearchResult, Sort, SortKey,
-    StatusClass, Total, Values,
+    Bounds, Bucket, Cursor, Facet, FacetCounts, Filter, GroupBy, ModelUsage, Narrow, Page,
+    SearchResult, Sort, SortKey, StatusClass, Total, Values,
 };
 pub use row::{Credit, Range, Row};
 pub use schema::{COLUMNS, STEPS, VERSION};

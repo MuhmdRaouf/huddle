@@ -843,6 +843,96 @@ impl History {
     }
 }
 
+/// A column the filter bar lists values of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facet {
+    Model,
+    Lane,
+    Project,
+    Status,
+    Reason,
+    Agent,
+}
+
+/// The most values one facet lists; one more is read to tell whether the list is cut.
+const FACET_VALUES: u64 = 20;
+
+/// One facet's values with their row counts, the most common first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacetCounts {
+    pub facet: Facet,
+    pub values: Vec<(String, u64)>,
+    /// Whether more values exist than `values` lists.
+    pub cut: bool,
+}
+
+impl Facet {
+    /// The SQL expression of the value; a missing value is the empty string.
+    fn expression(self) -> String {
+        match self {
+            Facet::Model => "COALESCE(model, '')".to_string(),
+            Facet::Lane => "COALESCE(lane, '')".to_string(),
+            Facet::Project => "COALESCE(project, '')".to_string(),
+            Facet::Reason => "COALESCE(reason, '')".to_string(),
+            Facet::Agent => "COALESCE(agent, '')".to_string(),
+            Facet::Status => {
+                format!(
+                    "CASE WHEN {IS_ERROR} THEN 'error' WHEN status = 499 THEN 'left' ELSE 'ok' END"
+                )
+            }
+        }
+    }
+
+    /// `filter` without this facet's own include and exclude lists.
+    fn without_own(self, filter: &Filter) -> Filter {
+        let mut other = filter.clone();
+        match self {
+            Facet::Model => other.model = Values::default(),
+            Facet::Lane => other.lane = Values::default(),
+            Facet::Project => other.project = Values::default(),
+            Facet::Status => other.status = Values::default(),
+            Facet::Reason => other.reason = Values::default(),
+            Facet::Agent => other.agent = Values::default(),
+        }
+        other
+    }
+}
+
+impl History {
+    /// For each facet in `names`, its top 20 values under `filter` minus that facet's own
+    /// lists. `before` and `sort` do not apply.
+    pub fn facets(
+        &self,
+        filter: &Filter,
+        names: &[Facet],
+    ) -> Result<Vec<FacetCounts>, HistoryError> {
+        names
+            .iter()
+            .map(|facet| {
+                let (clause, args) = where_clause(&facet.without_own(filter));
+                let value = facet.expression();
+                let take = FACET_VALUES + 1;
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {value} AS v, COUNT(*) AS n FROM requests WHERE {clause}
+                     GROUP BY v ORDER BY n DESC, v LIMIT {take}"
+                ))?;
+                let mut values = stmt
+                    .query_map(params_from_iter(args.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, count(r, 1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let cut = values.len() as u64 > FACET_VALUES;
+                values.truncate(FACET_VALUES as usize);
+                Ok(FacetCounts {
+                    facet: *facet,
+                    values,
+                    cut,
+                })
+            })
+            .collect()
+    }
+}
+
 /// The SQL condition for one status class; `Any` has none.
 fn status_test(class: &StatusClass) -> Option<&'static str> {
     match class {

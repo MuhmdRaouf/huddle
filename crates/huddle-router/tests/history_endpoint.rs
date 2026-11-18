@@ -13,7 +13,7 @@ use huddle_router::server::{
 use huddle_testkit::temp_home::TempHome;
 use hyper::body::Incoming;
 use hyper::{Request, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -966,4 +966,97 @@ async fn x58_the_query_the_list_builds_gets_a_200() {
     )
     .await;
     assert!(ok["total"].is_u64());
+}
+
+fn facet_rows(db: &Path) {
+    let t = now();
+    let mut rows = vec![
+        row(t - 5 * MIN, "glm-5.3", "zai", 200),
+        row(t - 4 * MIN, "glm-5.3", "zai", 500),
+        row(t - 3 * MIN, "kimi-k2", "kimi", 200),
+    ];
+    rows[0].agent = Some("claude".into());
+    History::open(db)
+        .expect("open")
+        .insert(&rows)
+        .expect("insert");
+}
+
+#[tokio::test]
+async fn x59_facets_ride_on_the_search_answer() {
+    let rig = rig_seeded(facet_rows).await;
+    let answer = json(
+        &rig,
+        "view=search&range=24h&model=glm-5.3&facets=model,lane,status",
+    )
+    .await;
+    assert_eq!(answer["total"], 2);
+    let facets = &answer["facets"];
+    assert_eq!(
+        facets["model"],
+        json!([{"v": "glm-5.3", "n": 2}, {"v": "kimi-k2", "n": 1}])
+    );
+    assert_eq!(facets["lane"], json!([{"v": "zai", "n": 2}]));
+    assert_eq!(
+        facets["status"],
+        json!([{"v": "error", "n": 1}, {"v": "ok", "n": 1}])
+    );
+    assert!(facets.get("agent").is_none());
+    assert_eq!(answer["facets_cut"], json!([]));
+    let empty = rig_seeded(|_| {}).await;
+    let none = json(&empty, "view=search&range=24h&facets=model,agent").await;
+    assert_eq!(none["facets"], json!({"model": [], "agent": []}));
+    assert_eq!(none["facets_cut"], json!([]));
+}
+
+#[tokio::test]
+async fn x59_a_cut_facet_is_named_in_facets_cut() {
+    let rig = rig_seeded(|db| {
+        let t = now();
+        let rows: Vec<Row> = (0..21u64)
+            .map(|i| row(t - MIN + i, &format!("m{i:02}"), "zai", 200))
+            .collect();
+        History::open(db)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+    })
+    .await;
+    let answer = json(&rig, "view=search&range=24h&facets=model,lane").await;
+    assert_eq!(answer["facets_cut"], json!(["model"]));
+    assert_eq!(answer["facets"]["model"].as_array().map(Vec::len), Some(20));
+}
+
+#[tokio::test]
+async fn x59_unknown_facet_is_a_400() {
+    let rig = rig(true).await;
+    for query in [
+        "facets=model,bogus",
+        "facets=session",
+        "facets=model,lane,project,status,reason,agent,model",
+    ] {
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+        assert!(body.contains("facets"), "{query}: {body}");
+    }
+    let ok = json(
+        &rig,
+        "view=search&range=24h&facets=model,lane,project,status,reason,agent",
+    )
+    .await;
+    assert!(ok["facets"].is_object());
+}
+
+#[tokio::test]
+async fn x59_no_facets_param_means_no_facets_key() {
+    let rig = rig(true).await;
+    let answer = json(&rig, "view=search&range=24h").await;
+    assert!(answer.get("facets").is_none());
+    let blank = json(&rig, "view=search&range=24h&facets=").await;
+    assert!(blank.get("facets").is_none());
 }

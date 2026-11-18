@@ -10,8 +10,8 @@ use huddle_catalog::prices::{
     CLAUDE_PRICES_RETRIEVED, PRICES_RETRIEVED, TokenCounts, cost_usd, is_api_equivalent, price_of,
 };
 use huddle_history::{
-    Bounds, Cursor, Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, Sort,
-    SortKey, StatusClass, Total, Values,
+    Bounds, Cursor, Facet, FacetCounts, Filter, GroupBy, History, HistoryError, Narrow, Page,
+    Range, Row, Sort, SortKey, StatusClass, Total, Values,
 };
 use serde_json::{Value, json};
 
@@ -121,6 +121,8 @@ pub enum Query {
         window: Window,
         filter: Box<Filter>,
         page: Page,
+        /// The facets whose value counts ride on the answer; none when not asked.
+        facets: Vec<Facet>,
     },
     /// How much history the router keeps.
     Meta {
@@ -264,7 +266,7 @@ fn values_of<T>(
 const MAX_Q_CHARS: usize = 100;
 
 /// The keys a search reads besides the filters and ranges below.
-const SEARCH_KEYS: [&str; 9] = [
+const SEARCH_KEYS: [&str; 10] = [
     "view",
     "range",
     "from",
@@ -274,6 +276,7 @@ const SEARCH_KEYS: [&str; 9] = [
     "offset",
     "sort",
     "before",
+    "facets",
 ];
 const SEARCH_VALUE_KEYS: [&str; 6] = ["model", "lane", "session", "agent", "project", "status"];
 const SEARCH_RANGE_KEYS: [&str; 4] = ["dur", "ttft", "tok_in", "tok_out"];
@@ -311,6 +314,31 @@ fn sort_of(text: Option<&str>) -> Result<Sort, Refusal> {
         }
     };
     Ok(Sort { key, desc })
+}
+
+/// The most facets one search lists.
+const MAX_FACETS: usize = 6;
+
+/// The facets `facets=a,b` names: known names only, each once, at most six.
+fn facets_of(text: Option<&str>) -> Result<Vec<Facet>, Refusal> {
+    let wrong = || bad("facets must list model, lane, project, status, reason or agent, each once");
+    let mut found = Vec::new();
+    for name in text.into_iter().flat_map(|text| text.split(',')) {
+        let facet = match name {
+            "model" => Facet::Model,
+            "lane" => Facet::Lane,
+            "project" => Facet::Project,
+            "status" => Facet::Status,
+            "reason" => Facet::Reason,
+            "agent" => Facet::Agent,
+            _ => return Err(wrong()),
+        };
+        if found.contains(&facet) || found.len() == MAX_FACETS {
+            return Err(wrong());
+        }
+        found.push(facet);
+    }
+    Ok(found)
 }
 
 /// A cursor as `<at_ms>:<id>`.
@@ -456,6 +484,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
                 window,
                 filter: Box::new(filter),
                 page,
+                facets: facets_of(get("facets"))?,
             })
         }
         Some(_) => Err(Refusal::UnknownView),
@@ -629,6 +658,7 @@ pub fn answer(
             window,
             filter,
             page,
+            facets,
         } => {
             let found = history.search(Filter::clone(filter), *page)?;
             let rows: Vec<Value> = found.rows.iter().map(row_json).collect();
@@ -638,6 +668,16 @@ pub fn answer(
             out.insert("offset".into(), json!(page.offset));
             out.insert("next".into(), json!(found.next.map(|c| c.to_string())));
             out.insert("rows".into(), Value::Array(rows));
+            if !facets.is_empty() {
+                let counts = history.facets(filter, facets)?;
+                let cut: Vec<&str> = counts
+                    .iter()
+                    .filter(|c| c.cut)
+                    .map(|c| facet_name(c.facet))
+                    .collect();
+                out.insert("facets_cut".into(), json!(cut));
+                out.insert("facets".into(), facets_json(counts));
+            }
             Ok(Value::Object(out))
         }
         Query::Meta { keep_days } => Ok(meta_answer(*keep_days)),
@@ -659,6 +699,29 @@ fn reason_row(total: &Total) -> Option<Value> {
         "first_ms": total.first_ms, "last_ms": total.last_ms,
         "models": total.models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
     }))
+}
+
+fn facet_name(facet: Facet) -> &'static str {
+    match facet {
+        Facet::Model => "model",
+        Facet::Lane => "lane",
+        Facet::Project => "project",
+        Facet::Status => "status",
+        Facet::Reason => "reason",
+        Facet::Agent => "agent",
+    }
+}
+
+fn facets_json(counts: Vec<FacetCounts>) -> Value {
+    let named = counts.into_iter().map(|c| {
+        let values: Vec<Value> = c
+            .values
+            .iter()
+            .map(|(v, n)| json!({"v": v, "n": n}))
+            .collect();
+        (facet_name(c.facet).to_string(), Value::Array(values))
+    });
+    Value::Object(named.collect())
 }
 
 fn meta_answer(keep_days: u64) -> Value {
@@ -709,7 +772,14 @@ pub fn empty_answer(query: &Query) -> Value {
             out.insert("by".into(), json!(group_name(*by)));
             out.insert("totals".into(), json!([]));
         }
-        Query::Search { page, .. } => {
+        Query::Search { page, facets, .. } => {
+            if !facets.is_empty() {
+                let none = facets
+                    .iter()
+                    .map(|f| (facet_name(*f).to_string(), json!([])));
+                out.insert("facets_cut".into(), json!([]));
+                out.insert("facets".into(), Value::Object(none.collect()));
+            }
             out.insert("total".into(), json!(0));
             out.insert("limit".into(), json!(page.limit));
             out.insert("offset".into(), json!(page.offset));
