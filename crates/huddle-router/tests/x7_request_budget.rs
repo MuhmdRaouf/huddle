@@ -383,10 +383,23 @@ fn x7_allocations_per_lane_answer_frame_stay_in_budget() {
     );
 }
 
+// Background work on the counted workers only ever adds allocations, so the lowest of
+// several runs of the same rig is the request's own cost, and the two-sided comparison
+// gives the same verdict every run under load.
+fn lowest_of(runs: usize, mut measure: impl FnMut() -> usize) -> usize {
+    (0..runs)
+        .map(|_| measure())
+        .min()
+        .expect("at least one run")
+}
+
 fn per_request_allocations(connection: ConnectionLine) -> usize {
-    let (per_request, _) = run_allocation_rig(connection, "claude-opus-5-5", false);
-    println!("allocations per request with {connection:?}: {per_request}");
-    per_request
+    let mut run = || {
+        let (per_request, _) = run_allocation_rig(connection, "claude-opus-5-5", false);
+        println!("allocations per request with {connection:?}: {per_request}");
+        per_request
+    };
+    lowest_of(3, &mut run)
 }
 
 // Two runs of the same request differ by one allocation from scheduling alone (118 and 119
@@ -412,6 +425,20 @@ fn x122_a_connection_token_list_allocates_as_much_as_none() {
     let listed = per_request_allocations(Some("keep-alive, x-hop"));
     let none = per_request_allocations(None);
     assert_same_cost(listed, none);
+}
+
+#[test]
+fn x137_the_lowest_of_three_ignores_a_noisy_run() {
+    let mut noisy = [131, 129, 129].into_iter();
+    let mut spiky = [129, 131, 140].into_iter();
+    assert_eq!(lowest_of(3, || noisy.next().expect("run")), 129);
+    assert_eq!(lowest_of(3, || spiky.next().expect("run")), 129);
+}
+
+#[test]
+#[should_panic(expected = "with the header")]
+fn x137_the_guard_still_catches_two_added_allocations() {
+    assert_same_cost(lowest_of(3, || 131), lowest_of(3, || 129));
 }
 
 #[test]
