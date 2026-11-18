@@ -19,7 +19,6 @@ huddle-history.workspace = true
 huddle-jobs.workspace = true
 huddle-keystore.workspace = true
 huddle-mcp.workspace = true
-huddle-pki.workspace = true
 huddle-procs.workspace = true
 huddle-router.workspace = true
 huddle-setup.workspace = true
@@ -33,6 +32,7 @@ toml.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+huddle-pki.workspace = true
 huddle-testkit.workspace = true
 libc.workspace = true
 rustls.workspace = true

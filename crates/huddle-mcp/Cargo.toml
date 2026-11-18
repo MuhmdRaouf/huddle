@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 huddle-config.workspace = true
-huddle-harness.workspace = true
 huddle-jobs.workspace = true
 huddle-catalog.workspace = true
 huddle-history.workspace = true
