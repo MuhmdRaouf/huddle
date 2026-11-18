@@ -8,6 +8,7 @@ mod query;
 mod row;
 mod scan;
 mod schema;
+mod text;
 mod writer;
 
 pub use error::HistoryError;
@@ -17,4 +18,5 @@ pub use query::{
 };
 pub use row::{Credit, Range, Row};
 pub use schema::{COLUMNS, STEPS, VERSION};
+pub use text::{FetchedText, Hash, StoredText, TextStore, text_path};
 pub use writer::Writer;
