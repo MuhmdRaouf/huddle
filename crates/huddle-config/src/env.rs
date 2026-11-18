@@ -40,6 +40,13 @@ impl Env {
         pairs
     }
 
+    /// A copy with one variable set.
+    pub fn with_var(&self, name: &str, value: &str) -> Env {
+        let mut vars = self.0.clone();
+        vars.insert(name.to_string(), value.to_string());
+        Env(vars)
+    }
+
     /// A copy without the named variables.
     pub fn without(&self, names: &[&str]) -> Env {
         Env(self

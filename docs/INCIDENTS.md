@@ -589,3 +589,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a cost that leaves out unpriced requests says so with the count from the row's
   `unpriced_n`; a group with nothing priced says "no price"; a missing price is never inferred
   from a zero cost.
+
+## 2026-11-18, a harness was found through a wrapper folder on the starting terminal's PATH
+
+- **What happened:** a router started from a terminal that puts a wrapper folder (`~/.paradev/bin`) first on
+  `PATH` found a wrapper script named like the harness, or no harness, so the check, `huddle run` and the MCP
+  `huddle_run` disagreed with the user's own shell.
+- **Cause:** every harness lookup read `PATH` from the process that started it.
+- **Guard:** crates/huddle-harness/tests/x22_search_path.rs:x22_the_real_binary_wins_over_a_wrapper_with_the_same_name,
+  crates/huddle-daemon/tests/x22_login_path_once.rs:x22_the_daemon_reads_the_login_shell_once
+- **Rule:** harness lookup never trusts the starter's PATH alone: the login shell's folders come first,
+  read once at start with a 3 s limit, and the wrapper folders are skipped.

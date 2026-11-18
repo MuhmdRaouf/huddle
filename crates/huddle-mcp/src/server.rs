@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use huddle_config::env::Env;
+use huddle_harness::search_path::{read_login_path, with_search_path};
 use rmcp::RoleServer;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -47,9 +48,10 @@ impl HuddleServer {
         }
     }
 
-    /// The environment the delegation tools read their folders and harness settings from.
+    /// The environment the delegation tools read their folders and harness settings from. The
+    /// login shell is read here, once, and harnesses are searched in its folders first.
     pub fn with_env(mut self, env: Env) -> HuddleServer {
-        self.env = env;
+        self.env = with_search_path(&env, read_login_path(&env).as_deref());
         self
     }
 

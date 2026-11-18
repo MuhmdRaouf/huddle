@@ -106,7 +106,7 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
     );
     let record_paths = paths.clone();
     let harness_checks = Cache::new(
-        Arc::new(move || harnesses::read(&env, &paths)),
+        Arc::new(harnesses::reader(&env, &paths)),
         HARNESSES_WINDOW,
         runtime,
     );

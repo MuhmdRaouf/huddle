@@ -9,6 +9,7 @@ use std::time::Duration;
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
+use huddle_harness::search_path::{read_login_path, with_search_path};
 use huddle_jobs::checks::{self, Checks};
 use huddle_jobs::checks_render;
 use huddle_jobs::driver::{self, DriveError};
@@ -115,7 +116,8 @@ pub fn run(args: &[String], env: &Env) -> i32 {
             forbid: parsed.all("forbid"),
         },
     };
-    let launched = match launch(&paths, env, &exe, request, |job| {
+    let harness_env = with_search_path(env, read_login_path(env).as_deref());
+    let launched = match launch(&paths, &harness_env, &exe, request, |job| {
         let _ = writeln!(
             std::io::stdout(),
             "huddle job {} started: {} ({}, {})",

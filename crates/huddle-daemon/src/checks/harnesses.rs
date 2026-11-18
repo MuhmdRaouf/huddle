@@ -4,6 +4,7 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_harness::check::{Report, State, check_all};
 use huddle_harness::entries::builtin;
+use huddle_harness::search_path::{read_login_path, with_search_path};
 use huddle_harness::user_entries::all_entries;
 
 use super::Phase;
@@ -74,6 +75,14 @@ pub fn row(report: &Report) -> HarnessRow {
         access: report.access.clone(),
         why,
     }
+}
+
+/// The harness check as a closure. The login shell is read once, here, and every read searches
+/// the login shell's folders first.
+pub fn reader(env: &Env, paths: &Paths) -> impl Fn() -> HarnessesReport + Send + Sync + 'static {
+    let env = with_search_path(env, read_login_path(env).as_deref());
+    let paths = paths.clone();
+    move || read(&env, &paths)
 }
 
 /// Checks every harness, builtin then user entries, with no smoke run. Each version probe is

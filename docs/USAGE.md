@@ -105,6 +105,7 @@ Inside Claude Code the plugin's commands run the words for you. The launcher ans
 | `CLAUDE_CONFIG_DIR` | Moves Claude Code's config directory, `~/.claude` by default. Setup patches `settings.json` and `agents/` there. |
 | `<P>_API_KEY` | The provider key setup checks before the keystore: `ZAI_API_KEY`, `KIMI_API_KEY`, `DEEPSEEK_API_KEY`, `MINIMAX_API_KEY`, `QWEN_API_KEY`; qwen also takes `DASHSCOPE_API_KEY`. |
 | `HUDDLE_<ID>_BIN` | One harness's binary, for example `HUDDLE_CURSOR_AGENT_BIN`. Checked before the harness's own variable, `PATH` and the fixed install paths. |
+| `SHELL` | The login shell the router, `huddle run` and the MCP server run once at start (`-l -c 'printf %s "$PATH"'`, 3 s limit, `/bin/sh` when unset) to learn where harnesses live. Harnesses are searched in that `PATH`'s folders first, then the starting terminal's, without `~/.paradev/bin`, `~/.paradev-*/bin` and `~/.superset*/bin`; a shell that fails or times out leaves the starting terminal's `PATH`. |
 | `ZCODE_CLI` | zcode's own binary override. |
 
 ## Reading router.log

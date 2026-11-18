@@ -9,6 +9,7 @@ pub mod rpc_common;
 pub mod rpc_omp;
 pub mod rpc_pi;
 pub mod runner;
+pub mod search_path;
 pub mod table;
 pub mod user_entries;
 pub mod wire_jsondoc;

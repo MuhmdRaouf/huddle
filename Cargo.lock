@@ -633,6 +633,7 @@ version = "0.0.9"
 dependencies = [
  "huddle-catalog",
  "huddle-config",
+ "huddle-harness",
  "huddle-history",
  "huddle-jobs",
  "huddle-keystore",
