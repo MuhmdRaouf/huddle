@@ -405,16 +405,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   had looked; that router recreated the state folder and, on its first CONNECT, the CA key.
 - **Guard:** crates/huddle/tests/uninstall_word.rs:l67_uninstall_is_final_while_a_router_is_starting,
   crates/huddle/tests/uninstall_word.rs:l67_a_router_started_after_uninstall_writes_nothing,
-  crates/huddle/src/words/router/stop.rs:l67_a_held_lock_with_no_proven_pid_waits_then_gives_up_never_not_running,
-  crates/huddle/src/words/router/stop.rs:l67_after_a_handover_the_taker_and_then_the_draining_holder_are_signalled,
-  crates/huddle/src/words/router/stop.rs:l67_a_reused_record_pid_with_another_holder_is_never_signalled,
+  crates/huddle-daemon/src/stop.rs:l67_a_held_lock_with_no_proven_pid_waits_then_gives_up_never_not_running,
+  crates/huddle-daemon/src/stop.rs:l67_after_a_handover_the_taker_and_then_the_draining_holder_are_signalled,
+  crates/huddle-daemon/src/stop.rs:l67_a_reused_record_pid_with_another_holder_is_never_signalled,
   crates/huddle-daemon/src/singleton.rs:l67_a_held_lock_that_names_no_live_token_proves_nobody,
   crates/huddle-daemon/tests/l67_install_mark.rs:l67_a_router_without_the_install_mark_leaves_nothing_after_taking_the_lock,
   crates/huddle-daemon/tests/l67_install_mark.rs:l73_a_router_without_the_mark_leaves_before_it_binds_or_logs,
   crates/huddle/tests/uninstall_word.rs:l73_stop_never_signals_an_unproven_pid,
   crates/huddle/tests/uninstall_word.rs:l73_stop_ends_when_a_start_time_cannot_be_read,
-  crates/huddle/src/words/router/stop.rs:l73_the_overall_deadline_gives_up_whatever_the_look_says,
-  crates/huddle/src/words/router/stop.rs:l73_nothing_left_ends_the_word_only_on_a_second_look
+  crates/huddle-daemon/src/stop.rs:l73_the_overall_deadline_gives_up_whatever_the_look_says,
+  crates/huddle-daemon/src/stop.rs:l73_nothing_left_ends_the_word_only_on_a_second_look
 - **Rule:** uninstall removes the install mark first, and a router without the mark writes nothing.
   `huddle router stop` returns 0 or 6 only when no process of this install holds the router lock or answers
   on its port; it signals only a pid the record (answering on the port) or the lock file (pid and start
