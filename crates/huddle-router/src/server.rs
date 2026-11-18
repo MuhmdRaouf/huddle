@@ -32,6 +32,9 @@ pub const LIVE_PATH: &str = "/huddle-router/live";
 /// The path of the history queries.
 pub const HISTORY_PATH: &str = "/huddle-router/history";
 
+/// One captured request's stored text, a dashboard read.
+pub const TEXT_PATH: &str = "/huddle-router/text";
+
 pub const ROUTER_NAME: &str = "huddle-router";
 
 /// Sleep after a failed accept before accepting again; a transient failure must not end the server.
@@ -380,7 +383,7 @@ fn is_admin_read(req: &Request<Incoming>) -> bool {
     req.method() == Method::GET
         && matches!(
             req.uri().path(),
-            PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH
+            PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH
         )
 }
 
@@ -403,9 +406,9 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                     HostKind::Admin if is_admin_read(&req) => {}
                     HostKind::Admin | HostKind::Refused => return wrong_host(),
                 }
-                // The live feed is the one dashboard path a page opens cross-origin, so its
-                // Origin is checked too.
-                if req.uri().path() == LIVE_PATH {
+                // The live feed and the text are the dashboard paths a page opens cross-origin,
+                // so their Origin is checked too.
+                if matches!(req.uri().path(), LIVE_PATH | TEXT_PATH) {
                     // `to_str` takes only printable ASCII, space and tab; an Origin with any other byte is
                     // refused like a wrong one.
                     let origin = match req.headers().get(ORIGIN).map(HeaderValue::to_str) {
@@ -432,11 +435,14 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
             if let Some(admin) = &ctx.admin {
                 let path = req.uri().path();
                 if req.method() == Method::GET
-                    && matches!(path, PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH)
+                    && matches!(
+                        path,
+                        PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH
+                    )
                 {
                     return admin(req).await;
                 }
-                if matches!(path, STATE_PATH | LIVE_PATH | HISTORY_PATH) {
+                if matches!(path, STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH) {
                     return anthropic_error(
                         StatusCode::NOT_FOUND,
                         "not_found_error",

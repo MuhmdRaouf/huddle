@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -30,9 +31,10 @@ use crate::live_view::{
 };
 use crate::quota::QuotaFetcher;
 use crate::server::{
-    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, anthropic_error, full_body,
-    json_answer,
+    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
+    full_body, json_answer,
 };
+use crate::text_answer;
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
 use huddle_history::{GroupBy, History};
@@ -130,6 +132,9 @@ pub struct DashboardInputs {
     pub harnesses: Arc<dyn Fn(bool) -> serde_json::Value + Send + Sync>,
     /// The history database for `/huddle-router/history`. Called only when such a request comes.
     pub history: HistoryOpen,
+    /// The captured text's database file. Read only when `/huddle-router/text` is asked for; a
+    /// missing file answers 404 and is never created.
+    pub text_db: PathBuf,
     /// How many days of history the router keeps (`[history] keep_days`).
     pub keep_days: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// How often an idle feed sends its keep-alive comment: `PING_EVERY` unless a test sets it.
@@ -193,6 +198,7 @@ impl Default for DashboardInputs {
             plugins: Arc::new(checking),
             harnesses: Arc::new(|_| checking()),
             history: Arc::new(|| None),
+            text_db: PathBuf::new(),
             keep_days: Arc::new(|| DEFAULT_KEEP_DAYS),
             ping_every: PING_EVERY,
         }
@@ -402,7 +408,7 @@ impl Dashboard {
         self
     }
 
-    /// The handler the router entry serves the page, the state, the live feed and the history
+    /// The handler the router entry serves the page, the state, the live feed, the history and the text
     /// with: it answers a GET of each of those paths and nothing else.
     pub fn handler(self: Arc<Self>) -> Handler {
         Arc::new(move |req: Request<Incoming>| {
@@ -411,7 +417,7 @@ impl Dashboard {
         })
     }
 
-    /// The answer for a GET of one of the four paths; any other request is a 404.
+    /// The answer for a GET of one of the five paths; any other request is a 404.
     async fn answer(self: &Arc<Self>, req: &Request<Incoming>) -> Response<RespBody> {
         if req.method() != Method::GET {
             return no_such_path();
@@ -436,6 +442,10 @@ impl Dashboard {
             }
             LIVE_PATH => self.live_answer(req.uri().query() == Some("recent=0")),
             HISTORY_PATH => self.history_answer(req.uri().query().unwrap_or("")).await,
+            TEXT_PATH => {
+                text_answer::answer(self.inputs.text_db.clone(), req.uri().query().unwrap_or(""))
+                    .await
+            }
             _ => no_such_path(),
         }
     }
@@ -925,7 +935,7 @@ fn folder_aliases(worktrees: &[Worktree]) -> BTreeMap<String, String> {
 }
 
 /// A one-line plain-text answer.
-fn plain(status: StatusCode, reason: &str) -> Response<RespBody> {
+pub(crate) fn plain(status: StatusCode, reason: &str) -> Response<RespBody> {
     let mut response = Response::new(full_body(format!("{reason}\n")));
     *response.status_mut() = status;
     response.headers_mut().insert(

@@ -493,6 +493,7 @@ async fn engine(
         let db = history_db.clone();
         Arc::new(move || history_upkeep::open_for_read(&db))
     };
+    dashboard.text_db = huddle_history::text_path(&paths.state_dir);
     dashboard.keep_days = {
         let config = dashboard_hosts::config_path(&paths);
         Arc::new(move || history_upkeep::keep_days(&config))

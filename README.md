@@ -287,7 +287,12 @@ It shows:
 
 The sidebar badges read as ratios, for example providers set up out of five.
 
-The page never receives prompt text, tool output, keys or header values.
+The state, live and history answers never hold prompt text, tool output, keys or header values.
+
+With capture on (`huddle capture on`), the text of a request is stored in `~/.local/state/huddle/text/text.db` and
+served only by `GET /huddle-router/text?capture=<id>`: GET only, `Cache-Control: no-store`, the same Origin check as
+the live feed, no token. It answers on the loopback and on every dashboard host, so anyone who can open a dashboard
+host can read the stored text. A missing id or store answers 404.
 
 ### Open it at your own domain
 

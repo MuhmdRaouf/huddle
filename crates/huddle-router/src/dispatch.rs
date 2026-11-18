@@ -22,8 +22,8 @@ use crate::probe::{self, ProbeHandle, ProbeTarget};
 use crate::route_table::RouteTable;
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
-    BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, cut_response,
-    entry_handler, receive_within,
+    BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, TEXT_PATH,
+    cut_response, entry_handler, receive_within,
 };
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
@@ -867,7 +867,7 @@ fn current_routes(routes: &RwLock<Arc<RouteTable>>) -> Arc<RouteTable> {
 }
 
 /// Logs every request to `/huddle-router/*` as `<method> <path> -> <status>`, except the
-/// dashboard's own reads of the state, the live feed and the history. Headers, bodies and
+/// dashboard's own reads of the state, the live feed, the history and the text. Headers, bodies and
 /// queries never reach the line.
 fn logged_admin(inner: Handler, log: Logger) -> Handler {
     Arc::new(move |req| {
@@ -876,7 +876,10 @@ fn logged_admin(inner: Handler, log: Logger) -> Handler {
         let path = req.uri().path().to_owned();
         let method = req.method().as_str().to_owned();
         let logged = path.starts_with("/huddle-router/")
-            && !matches!(path.as_str(), STATE_PATH | LIVE_PATH | HISTORY_PATH);
+            && !matches!(
+                path.as_str(),
+                STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH
+            );
         Box::pin(async move {
             let answer = inner(req).await;
             if logged {

@@ -27,6 +27,7 @@ pub mod server;
 pub mod sse;
 pub mod stats;
 pub mod telemetry;
+pub mod text_answer;
 pub mod tokens_note;
 pub mod trace;
 pub mod upstream;
