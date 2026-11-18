@@ -23,7 +23,7 @@ use huddle_config::env::Env;
 use huddle_config::paths::DEFAULT_ROUTER_PORT;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{SendRequest, handshake};
-use hyper::header::{CONTENT_LENGTH, HOST, HeaderMap, HeaderValue};
+use hyper::header::{CONNECTION, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Error as HyperError, Method, Request, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -176,12 +176,14 @@ fn is_origin_form(path_and_query: &str) -> bool {
         && !path_and_query.chars().any(|c| c == '\\' || c.is_control())
 }
 
-/// The client's headers for the next hop: hop-by-hop ones dropped, `Host` and `Content-Length`
-/// set for the target. Every other header passes unchanged; nothing is added.
+/// The client's headers for the next hop: hop-by-hop ones and every header a `Connection` header
+/// names dropped, `Host` and `Content-Length` set for the target. Every other header passes
+/// unchanged; nothing is added.
 pub fn forward_headers(incoming: &HeaderMap, target: &Uri, length: u64) -> HeaderMap {
+    let named = connection_tokens(incoming);
     let mut out = HeaderMap::new();
     for (name, value) in incoming.iter() {
-        if HOP_BY_HOP.contains(&name.as_str()) {
+        if HOP_BY_HOP.contains(&name.as_str()) || named.contains(name) {
             continue;
         }
         out.append(name.clone(), value.clone());
@@ -195,6 +197,18 @@ pub fn forward_headers(incoming: &HeaderMap, target: &Uri, length: u64) -> Heade
         out.insert(CONTENT_LENGTH, length);
     }
     out
+}
+
+/// The header names the request's `Connection` headers list: they describe the first hop only.
+/// Empty, and unallocated, when the request has no `Connection` header.
+fn connection_tokens(incoming: &HeaderMap) -> Vec<HeaderName> {
+    incoming
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|token| HeaderName::from_bytes(token.trim().as_bytes()).ok())
+        .collect()
 }
 
 /// The upstream's response headers for the client: the connection-level ones belong to each hop,
