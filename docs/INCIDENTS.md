@@ -679,3 +679,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   `your_turn`) decides what is open now; the sidebar badge counts it on every page, and the
   Overview's Running row shows working sessions of the open ones and names those waiting.
   A page's own range count stays under a title that names the range.
+
+## 2026-11-18, a provider's p95 was its worst bucket's p95
+
+- **What happened:** the Providers table's time to first token showed a p95 that was the p95 of the
+  range's slowest 30-second bucket, and a p50 that was a count-weighted mean of bucket p50 values.
+  A provider whose slowest minute held its worst requests showed that minute's p95 for the whole
+  range, so the number read slower than any representative request.
+- **Cause:** `histLatency` combined the latency buckets' own percentiles, but percentiles of groups
+  cannot be combined from the groups' percentiles, while the lane totals row already carried the
+  true row-level p50 and p95.
+- **Guard:** crates/huddle-router/tests/x82_provider_percentiles.rs:x82_lane_latency_reads_the_totals_row,
+  crates/huddle-router/tests/history_endpoint.rs:x82_the_totals_row_has_row_level_percentiles
+- **Rule:** the Providers table reads a lane's p50 and p95 from its totals row
+  (`view=totals&by=lane`), which ranks the range's rows in one pass; no page derives a percentile
+  from buckets.

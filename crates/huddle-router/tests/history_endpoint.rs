@@ -211,6 +211,44 @@ async fn j1_totals_carry_row_level_ttft_per_key_and_for_all_rows() {
 }
 
 #[tokio::test]
+async fn x82_the_totals_row_has_row_level_percentiles() {
+    let rig = rig_seeded(|db| {
+        let t30 = now() / 30_000 * 30_000;
+        let mut rows = Vec::new();
+        // The 20 rows of bucket b (b+1 buckets back, so every row sits in the past) hold
+        // the ttft values 1000+100b..1019+100b: each bucket's own p95 is 1018+100b, so the
+        // worst bucket shows 1418, while the p95 of all 100 rows is 1414.
+        for b in 0..5u64 {
+            for j in 0..20u64 {
+                let mut r = row(t30 - (b + 1) * 30_000 + 100 * j, "glm-5.3", "zai", 200);
+                r.ttft_ms = Some(1_000 + 100 * b + j);
+                rows.push(r);
+            }
+        }
+        History::open(db)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+    })
+    .await;
+    let v = json(&rig, "view=totals&by=lane&range=15m").await;
+    let totals = v["totals"].as_array().expect("totals");
+    let zai = totals.iter().find(|t| t["key"] == "zai").expect("zai");
+    assert_eq!(zai["ttft_p95"], 1_414);
+    assert_eq!(zai["ttft_p50"], 1_209);
+    let b = json(&rig, "view=buckets&range=15m").await;
+    let worst = b["buckets"]
+        .as_array()
+        .expect("buckets")
+        .iter()
+        .filter_map(|x| x["ttft_p95"].as_u64())
+        .max()
+        .expect("bucket p95");
+    assert_eq!(worst, 1_418);
+    assert_ne!(zai["ttft_p95"], worst);
+}
+
+#[tokio::test]
 async fn t6_range_widths_follow_the_range() {
     let rig = rig(true).await;
     for (range, width) in [

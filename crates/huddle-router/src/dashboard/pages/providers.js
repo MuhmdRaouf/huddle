@@ -1,10 +1,10 @@
 
 const CAUSE={quota:'quota used up'};
-/* totals by provider for the picked range, and the latency buckets that belong to them */
-const HP={q:null,at:0,lane:null,bk:null,reason:[],err:false};
+/* totals by provider and by failure reason for the picked range */
+const HP={q:null,at:0,lane:null,reason:[],err:false};
 function loadProviders(){const q=rangeQuery();if(HP.q===q&&HP.lane&&rfFresh(HP.at))return;
- if(HP.q!==q){HP.lane=HP.bk=null;HP.reason=[];HP.err=false}HP.q=q;HP.at=Date.now();
- Promise.all([hget(HQ+'totals&by=lane&'+q),liveRange()?null:hget(HQ+'buckets&'+q),liveRange()?null:hget(HQ+'totals&by=reason&'+q)]).then(([t,b,r])=>{if(HP.q!==q)return;HP.lane=hmap(t);HP.bk=b;HP.reason=arr(r&&r.totals);HP.err=false;paint()},()=>{if(HP.q!==q)return;HP.err=true;paint()})}
+ if(HP.q!==q){HP.lane=null;HP.reason=[];HP.err=false}HP.q=q;HP.at=Date.now();
+ Promise.all([hget(HQ+'totals&by=lane&'+q),liveRange()?null:hget(HQ+'totals&by=reason&'+q)]).then(([t,r])=>{if(HP.q!==q)return;HP.lane=hmap(t);HP.reason=arr(r&&r.totals);HP.err=false;paint()},()=>{if(HP.q!==q)return;HP.err=true;paint()})}
 
 const snapLane=id=>arr(SNAP.lanes).find(x=>x.id===id)||null;
 const lastIsQuota=id=>{const l=snapLane(id);return !!l&&l.quota_out===true};
@@ -12,16 +12,13 @@ const lastIsQuota=id=>{const l=snapLane(id);return !!l&&l.quota_out===true};
 /* the failures of a provider in a longer range, from the history's reason totals */
 function histCauses(id){const g={};HP.reason.filter(r=>r.lane===id).forEach(r=>{const k=r.reason||String(r.status);g[k]=(g[k]||0)+n0(r.n)});return Object.entries(g).sort((a,b)=>b[1]-a[1])}
 function causes(id){if(!liveRange())return histCauses(id);const l=snapLane(id);return arr(l&&l.causes).map(c=>[String(c.cause),n0(c.count)])}
-function histLatency(t){const m={};arr(t.models).forEach(x=>{m[x.model]=1});let w=0,c=0,p95=null;
- arr(HP.bk&&HP.bk.buckets).forEach(b=>{if(!m[b.model]||num(b.ttft_p50)==null)return;w+=b.ttft_p50*n0(b.n);c+=n0(b.n);if(num(b.ttft_p95)!=null)p95=Math.max(p95||0,b.ttft_p95)});
- return {p50:c?w/c:null,p95}}
 /* every range counts the window's model rows; the snapshot's lane stats count since start */
 function laneNumbers(id){
  const t=HP.lane&&HP.lane[id],cost=t?{cost:num(t.cost_usd),priced:t.priced,unpricedN:n0(t.unpriced_n)}:{cost:null};
  if(liveRange()){const ms=MODELS.filter(m=>m.lane===id);
   return {n:sum(ms.map(m=>n0(m.n))),err:sum(ms.map(m=>n0(m.err))),p50:null,p95:null,tin:sum(ms.map(m=>n0(m.tin))),tout:sum(ms.map(m=>n0(m.out))),...cost}}
  if(!t)return {n:0,err:0,p50:null,p95:null,tin:0,tout:0,cost:null};
- return {n:n0(t.n),err:n0(t.err),tin:n0(t.tok_in),tout:n0(t.tok_out),...histLatency(t),...cost}}
+ return {n:n0(t.n),err:n0(t.err),tin:n0(t.tok_in),tout:n0(t.tok_out),p50:num(t.ttft_p50),p95:num(t.ttft_p95),...cost}}
 function provRows(){
  const mk=(id,r)=>{const La=LANES.find(l=>l.id===id)||null,built=id==='anthropic',q=provQuota(id),qs=quotaState(q);
   const x={id,name:(La&&La.name)||PNAME[id]||id,built,key:built||(!!r&&r.key===true),
