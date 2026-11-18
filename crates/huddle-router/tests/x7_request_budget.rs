@@ -1,0 +1,382 @@
+//! X7: one guard caps what one request may allocate and spawn.
+//!
+//! The counting allocator tallies allocations only on the router runtime's worker threads:
+//! the fake upstream and the blocking test client run on plain threads that are never
+//! flagged, so their costs stay out of the count. The per-request and per-frame numbers
+//! come from two runs of the same requests that differ only in how many answer frames the
+//! fake sends, so every fixed cost cancels in the difference.
+//!
+//! The alive-task count sees the tasks alive at the sample: for a held streamed answer
+//! those are the long-lived tasks the request keeps (the connection task and the answer
+//! pump, plus the serve loop and background writers at the baseline). Short-lived tasks
+//! that end before the sample are not seen, so the task budget covers long-lived tasks
+//! only.
+
+use huddle_config::{env::Env, paths::Paths};
+use huddle_router::{
+    dispatch::{Router, RouterConfig},
+    live::HistorySink,
+    server::{ServerLimits, bind, serve},
+};
+use huddle_testkit::{
+    fake_upstream::{FakeUpstream, Step},
+    ports::free_port,
+    temp_home::TempHome,
+};
+use hyper::Uri;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    io::{Read, Write},
+    net::TcpStream,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::{
+    runtime::{Builder, Handle},
+    sync::watch,
+};
+
+// Allocations counted on flagged threads since the last reset.
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static COUNTED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Counting;
+
+fn bump() {
+    if COUNTED.try_with(Cell::get).unwrap_or(false) {
+        ALLOCS.fetch_add(1, Relaxed);
+    }
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        bump();
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        bump();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+// The tests share one allocator, so they run one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// One warm-up request fills caches and the idle upstream connection before any count.
+const WARMUPS: usize = 1;
+// Requests per measurement phase.
+const REQUESTS: usize = 50;
+// Answer frames per request: the second phase sends twice as many.
+const FRAMES: usize = 20;
+const DOUBLE_FRAMES: usize = 40;
+// Requests held open at once for the alive-task count.
+const HELD: usize = 10;
+// How long per-request teardown settles before a phase count is read.
+const SETTLE: Duration = Duration::from_millis(100);
+
+// Caps the allocations of one whole request over the counted runtime (warm-up excluded):
+// measured 118, plus 10%, rounded up.
+const BUDGET_ALLOCATIONS_PER_REQUEST: usize = 130;
+// Caps the allocations of one extra answer frame: measured 0. Frames are parsed in place
+// off reused buffers today, so any allocation per frame trips this guard.
+const BUDGET_ALLOCATIONS_PER_FRAME: usize = 0;
+// Caps the long-lived tasks one held streamed request keeps alive: measured 3, plus 10%,
+// rounded up. Short tasks that end before the sample are not counted.
+const BUDGET_TASKS_PER_REQUEST: usize = 4;
+
+#[derive(Default)]
+struct Collect {
+    rows: Mutex<Vec<huddle_history::Row>>,
+    ready: Condvar,
+}
+
+impl HistorySink for Collect {
+    fn finished(&self, row: huddle_history::Row) {
+        let rows = &mut self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        rows.push(row);
+        self.ready.notify_all();
+    }
+
+    fn credited(&self, _credits: Vec<huddle_history::Credit>) {}
+}
+
+struct Rig {
+    rows: Arc<Collect>,
+    port: u16,
+    stop: watch::Sender<bool>,
+}
+
+async fn rig(anthropic: FakeUpstream) -> Rig {
+    let home = TempHome::new();
+    let root = home.root().to_str().expect("utf8").to_string();
+    let env = Env::with(&[("HOME", root.as_str())]);
+    let paths = Paths::from_env(&env).expect("paths");
+    let port = free_port();
+    let rows = Arc::new(Collect::default());
+    let config = RouterConfig {
+        env,
+        paths,
+        port,
+        anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
+        log: Arc::new(|_| {}),
+        history: Some(rows.clone()),
+        dashboard: huddle_router::dashboard::DashboardInputs::default(),
+    };
+    let router = Router::new(config, &[]);
+    let listener = bind(port).await.expect("bind");
+    let (stop, rx) = watch::channel(false);
+    let handler = router.handler();
+    tokio::spawn(async move {
+        serve(listener, handler, ServerLimits::default(), rx)
+            .await
+            .expect("serve")
+    });
+    std::mem::forget(anthropic);
+    Rig { rows, port, stop }
+}
+
+// The router runtime: only its worker threads are flagged, so only their allocations count.
+fn runtime() -> tokio::runtime::Runtime {
+    Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(|| COUNTED.with(|flag| flag.set(true)))
+        .build()
+        .expect("router runtime")
+}
+
+fn request_head(port: u16, body: &str) -> String {
+    format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn post(port: u16, body: &str) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .write_all(request_head(port, body).as_bytes())
+        .expect("write");
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).expect("read");
+    out
+}
+
+fn post_ok(port: u16, body: &str) {
+    let out = post(port, body);
+    assert!(
+        out.starts_with(b"HTTP/1.1 200"),
+        "answer: {}",
+        String::from_utf8_lossy(&out[..out.len().min(120)])
+    );
+}
+
+fn wait_rows(rows: &Collect, want: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut guard = rows.rows.lock().unwrap_or_else(PoisonError::into_inner);
+    while guard.len() < want && Instant::now() < deadline {
+        let (next, _) = rows
+            .ready
+            .wait_timeout(guard, Duration::from_millis(200))
+            .unwrap_or_else(PoisonError::into_inner);
+        guard = next;
+    }
+    assert!(
+        guard.len() >= want,
+        "only {} of {} rows recorded",
+        guard.len(),
+        want
+    );
+}
+
+// One answer frame: padded so an answer of `FRAMES` frames cannot fit in one socket read
+// and the doubled phase moves measurably more bytes.
+fn frame(index: usize) -> String {
+    let text = "x".repeat(8 * 1024);
+    format!(
+        "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}{index}\"}}}}\n\n"
+    )
+}
+
+// Runs the warm-up and the two phases; returns (per request, per frame).
+fn allocation_counts(port: u16, rows: &Collect) -> (usize, usize) {
+    let body = r#"{"model":"claude-opus-5-5","messages":[]}"#;
+    post_ok(port, body);
+    wait_rows(rows, WARMUPS);
+    thread::sleep(SETTLE);
+
+    ALLOCS.store(0, Relaxed);
+    for _ in 0..REQUESTS {
+        post_ok(port, body);
+    }
+    wait_rows(rows, WARMUPS + REQUESTS);
+    thread::sleep(SETTLE);
+    let with_m = ALLOCS.load(Relaxed);
+
+    ALLOCS.store(0, Relaxed);
+    for _ in 0..REQUESTS {
+        post_ok(port, body);
+    }
+    wait_rows(rows, WARMUPS + 2 * REQUESTS);
+    thread::sleep(SETTLE);
+    let with_double = ALLOCS.load(Relaxed);
+
+    let extra_frames = REQUESTS * (DOUBLE_FRAMES - FRAMES);
+    let per_frame = with_double.saturating_sub(with_m) / extra_frames;
+    let per_request = with_m.saturating_sub(per_frame * REQUESTS * FRAMES) / REQUESTS;
+    (per_request, per_frame)
+}
+
+fn run_allocation_rig() -> (usize, usize) {
+    let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
+    let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
+    let rt = runtime();
+    let rig = rt.block_on(async {
+        let upstream = FakeUpstream::start(move |_, n: usize| {
+            let chunks = if n <= WARMUPS + REQUESTS {
+                singles.clone()
+            } else {
+                doubles.clone()
+            };
+            Step::sse(chunks, Duration::ZERO)
+        })
+        .await;
+        rig(upstream).await
+    });
+    let counts = allocation_counts(rig.port, &rig.rows);
+    let _ = rig.stop.send(true);
+    rt.shutdown_timeout(Duration::from_secs(2));
+    counts
+}
+
+#[test]
+fn x7_allocations_per_request_stay_in_budget() {
+    let _serial = serial();
+    let (per_request, per_frame) = run_allocation_rig();
+    println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
+    println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
+    assert!(
+        per_request <= BUDGET_ALLOCATIONS_PER_REQUEST,
+        "allocations per request: {per_request} over budget {BUDGET_ALLOCATIONS_PER_REQUEST}"
+    );
+}
+
+#[test]
+// The budget is 0: frames allocate nothing today, so any per-frame allocation is over.
+#[allow(clippy::absurd_extreme_comparisons)]
+fn x7_allocations_per_answer_frame_stay_in_budget() {
+    let _serial = serial();
+    let (per_request, per_frame) = run_allocation_rig();
+    println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
+    println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
+    assert!(
+        per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
+        "allocations per answer frame: {per_frame} over budget {BUDGET_ALLOCATIONS_PER_FRAME}"
+    );
+}
+
+#[test]
+fn x7_alive_tasks_per_request_stay_in_budget() {
+    let _serial = serial();
+    let rt = runtime();
+    let handle = Handle::clone(rt.handle());
+    let rig = rt.block_on(async {
+        let upstream = FakeUpstream::start(|_, _| Step::sse_head_then_silence()).await;
+        rig(upstream).await
+    });
+
+    let alive = || handle.metrics().num_alive_tasks();
+    let before = alive();
+
+    // Hold HELD streamed answers open at once: each client has the answer head and the
+    // upstream never sends a frame.
+    let body = r#"{"model":"claude-opus-5-5","messages":[]}"#;
+    let mut held = Vec::new();
+    for _ in 0..HELD {
+        let mut stream = TcpStream::connect(("127.0.0.1", rig.port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        stream
+            .write_all(request_head(rig.port, body).as_bytes())
+            .expect("write");
+        held.push(stream);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut heads = [false; HELD];
+    let mut done = [false; HELD];
+    let mut received: [Vec<u8>; HELD] = std::array::from_fn(|_| Vec::new());
+    while done.iter().any(|finished| !finished) && Instant::now() < deadline {
+        for (i, stream) in held.iter_mut().enumerate() {
+            if done[i] {
+                continue;
+            }
+            let mut chunk = [0u8; 4096];
+            match stream.read(&mut chunk) {
+                Ok(0) => done[i] = true,
+                Ok(count) => {
+                    received[i].extend_from_slice(&chunk[..count]);
+                    if received[i].windows(4).any(|window| window == b"\r\n\r\n") {
+                        heads[i] = true;
+                        done[i] = true;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    assert!(
+        heads.iter().all(|sent| *sent),
+        "{} of {} held answers sent a head; first: {}",
+        heads.iter().filter(|sent| **sent).count(),
+        HELD,
+        String::from_utf8_lossy(&received[0][..received[0].len().min(120)])
+    );
+
+    // Every held request's tasks are alive once the count stops growing.
+    let mut last = alive();
+    let mut stable = 0;
+    for _ in 0..40 {
+        thread::sleep(Duration::from_millis(50));
+        let now = alive();
+        if now == last {
+            stable += 1;
+            if stable >= 3 {
+                break;
+            }
+        } else {
+            stable = 0;
+            last = now;
+        }
+    }
+    let during = last;
+    let per_request = during.saturating_sub(before).div_ceil(HELD);
+    println!("alive tasks per held request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
+    assert!(
+        per_request <= BUDGET_TASKS_PER_REQUEST,
+        "alive tasks per request: {per_request} over budget {BUDGET_TASKS_PER_REQUEST}"
+    );
+
+    drop(held);
+    let _ = rig.stop.send(true);
+    rt.shutdown_timeout(Duration::from_secs(3));
+}
