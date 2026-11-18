@@ -179,6 +179,8 @@ pub struct Total {
     pub cache_read: u64,
     pub cache_write: u64,
     pub tok_out: u64,
+    /// Of `n`, the rows whose tokens are unknown: their columns add nothing to the sums.
+    pub n_unknown: u64,
     pub first_ms: u64,
     pub last_ms: u64,
     /// Time to first token over this key's rows that have one (nearest rank).
@@ -195,6 +197,7 @@ impl Total {
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
         self.tok_out += other.tok_out;
+        self.n_unknown += other.n_unknown;
         self.first_ms = self.first_ms.min(other.first_ms);
         self.last_ms = self.last_ms.max(other.last_ms);
         // Percentiles of two groups cannot be combined from their own percentiles.
@@ -595,6 +598,7 @@ impl History {
                     cache_read: 0,
                     cache_write: 0,
                     tok_out: 0,
+                    n_unknown: 0,
                     first_ms: u64::MAX,
                     last_ms: 0,
                     models: Vec::with_capacity(per_model.len()),
@@ -606,6 +610,7 @@ impl History {
                     total.cache_read += sums.cache_read;
                     total.cache_write += sums.cache_write;
                     total.tok_out += sums.tok_out;
+                    total.n_unknown += sums.n_unknown;
                     total.first_ms = total.first_ms.min(sums.first_ms);
                     total.last_ms = total.last_ms.max(sums.last_ms);
                     total.models.push(ModelUsage {

@@ -70,6 +70,8 @@ pub(crate) struct Sums {
     pub(crate) cache_read: u64,
     pub(crate) cache_write: u64,
     pub(crate) tok_out: u64,
+    /// Rows whose tokens are still unknown: their columns hold no counts for the sums.
+    pub(crate) n_unknown: u64,
     pub(crate) first_ms: u64,
     pub(crate) last_ms: u64,
 }
@@ -83,6 +85,7 @@ impl Default for Sums {
             cache_read: 0,
             cache_write: 0,
             tok_out: 0,
+            n_unknown: 0,
             first_ms: u64::MAX,
             last_ms: 0,
         }
@@ -91,7 +94,8 @@ impl Default for Sums {
 
 impl Sums {
     /// Adds a row at `at` whose four token columns, from `first` on, are tokens_in, cache_read,
-    /// cache_write and tokens_out.
+    /// cache_write and tokens_out. A row with no token counts joins the sums as zeros and
+    /// counts in `n_unknown`, so a reader can tell an empty group from an unknown one.
     pub(crate) fn add(
         &mut self,
         at: u64,
@@ -105,6 +109,7 @@ impl Sums {
         self.cache_read += opt_count(r, first + 1)?.unwrap_or(0);
         self.cache_write += opt_count(r, first + 2)?.unwrap_or(0);
         self.tok_out += opt_count(r, first + 3)?.unwrap_or(0);
+        self.n_unknown += u64::from(opt_count(r, first)?.is_none());
         self.first_ms = self.first_ms.min(at);
         self.last_ms = self.last_ms.max(at);
         Ok(())
@@ -120,6 +125,7 @@ impl Sums {
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
         self.tok_out += other.tok_out;
+        self.n_unknown += other.n_unknown;
         self.first_ms = self.first_ms.min(other.first_ms);
         self.last_ms = self.last_ms.max(other.last_ms);
     }

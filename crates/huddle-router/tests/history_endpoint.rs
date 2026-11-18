@@ -1116,3 +1116,40 @@ async fn x60_bad_by_lists_every_valid_value() {
         assert!(body.contains(value), "{value} missing from {body}");
     }
 }
+
+#[tokio::test]
+async fn x87_a_row_without_usage_is_flagged() {
+    let rig = rig(true).await;
+    let v = json(&rig, "view=search&range=15m").await;
+    let rows = v["rows"].as_array().expect("rows");
+    let known = rows
+        .iter()
+        .find(|r| r["model"] == "glm-5.3" && r["status"] == 200)
+        .expect("the glm row");
+    assert_eq!(known["usage_known"], true, "a row with tokens says so");
+    let unknown = rows
+        .iter()
+        .find(|r| r["status"] == 500)
+        .expect("the failed row");
+    assert_eq!(
+        unknown["usage_known"], false,
+        "a row with no tokens is flagged"
+    );
+    assert!(unknown["tokens_in"].is_null());
+    let totals = json(&rig, "view=totals&by=model&range=15m").await;
+    let totals = totals["totals"].as_array().expect("totals");
+    let glm = totals
+        .iter()
+        .find(|t| t["key"] == "glm-5.3")
+        .expect("the glm total");
+    assert_eq!(
+        (&glm["n"], &glm["n_unknown"]),
+        (&Value::from(2), &Value::from(1)),
+        "the total counts its unknown rows, one of two here"
+    );
+    let claude = totals
+        .iter()
+        .find(|t| t["key"] == "claude-opus-5-5")
+        .expect("the claude total");
+    assert_eq!(claude["n_unknown"], 0, "a fully priced total says zero");
+}

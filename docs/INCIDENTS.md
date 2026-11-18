@@ -750,3 +750,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** one helper (`rateNow`, the average of the last 60 seconds of `PS`) is the request
   rate; the sidebar badge, the Overview's Running row and the Router page all read it, and each
   one says "last minute".
+
+## 2026-11-18, the dashboard read unknown tokens as 0
+
+- **What happened:** a request whose usage never arrived (a cancelled stream, an answer cut
+  early) showed `0` tokens and `$0.00`. Zero means "none used"; here it meant "unknown".
+- **Cause:** the totals query summed the unknown token columns as zeros, and the page cells had
+  no way to say "not recorded", so a row with no recorded usage read like a row that used none.
+- **Guard:** crates/huddle-router/tests/x87_not_recorded.rs:x87_a_token_cell_has_a_not_recorded_branch,
+  crates/huddle-router/tests/history_endpoint.rs:x87_a_row_without_usage_is_flagged
+- **Rule:** a token cell prints a number only when the row recorded tokens; an unknown count
+  reads "not recorded", and a recorded zero still reads 0. Totals rows carry an `n_unknown`
+  count, and search rows a `usage_known` flag.

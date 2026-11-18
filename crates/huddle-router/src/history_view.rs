@@ -616,7 +616,8 @@ pub fn answer(
                     let mut row = json!({
                         "key": t.key, "n": t.n, "err": t.err, "tok_in": t.tok_in,
                         "cache_read": t.cache_read, "cache_write": t.cache_write,
-                        "tok_out": t.tok_out, "first_ms": t.first_ms, "last_ms": t.last_ms,
+                        "tok_out": t.tok_out, "n_unknown": t.n_unknown,
+                        "first_ms": t.first_ms, "last_ms": t.last_ms,
                         "ttft_p50": t.ttft_p50, "ttft_p95": t.ttft_p95,
                         "cost_usd": cost,
                         "api_equivalent": t.models.iter().any(|m| is_api_equivalent(&m.model)),
@@ -752,6 +753,7 @@ fn row_json(row: &Row) -> Value {
         "reason": row.reason, "ttft_ms": row.ttft_ms, "dur_ms": row.dur_ms,
         "tokens_in": row.tokens_in, "cache_read": row.cache_read,
         "cache_write": row.cache_write, "tokens_out": row.tokens_out,
+        "usage_known": row.tokens_in.is_some(),
         "stop": row.stop, "upstream_id": row.upstream_id,
         "stream": row.stream, "router_us": row.router_us,
         "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,

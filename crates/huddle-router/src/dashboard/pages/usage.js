@@ -52,11 +52,11 @@ PAGES.usage={title:'Usage',after:loadUsage,body:()=>head('Usage',`Where the toke
   {k:'Saved by the cache',v:cacheSaved(),d:'vs the full input price'}])})}</div></section>`+
  `<section>${secH('Tokens by model')}<div class="card t">${reg('tokm',()=>table('tokm',rangeCols([
   {k:'m',label:'Model',v:x=>x.id,h:x=>modelTag(x.id)},
-  {k:'in',label:'Fresh input',num:1,v:x=>x.fresh,h:x=>fmt(x.fresh)},
-  {k:'cw',label:'Cache write',num:1,v:x=>x.cw,h:x=>fmt(x.cw),sm:1},
-  {k:'cr',label:'Cache read',num:1,v:x=>x.cr,h:x=>fmt(x.cr)},
-  {k:'out',label:'Output',num:1,v:x=>x.out,h:x=>fmt(x.out)},
-  {k:'tot',label:'Total',num:1,v:x=>x.tin+x.out,h:x=>`<b>${fmt(x.tin+x.out)}</b>`},
-  {k:'hit',label:'Cache hit',num:1,v:x=>x.hit,h:x=>`<div class="sharebar"><span class="mono">${Math.round(x.hit*100)}%</span>${meter(x.hit*100,'acc')}</div>`,sm:1}
+  {k:'in',label:'Fresh input',num:1,v:x=>x.fresh,h:x=>tokCell(x.fresh,x.toksKnown)},
+  {k:'cw',label:'Cache write',num:1,v:x=>x.cw,h:x=>tokCell(x.cw,x.toksKnown),sm:1},
+  {k:'cr',label:'Cache read',num:1,v:x=>x.cr,h:x=>tokCell(x.cr,x.toksKnown)},
+  {k:'out',label:'Output',num:1,v:x=>x.out,h:x=>tokCell(x.out,x.toksKnown)},
+  {k:'tot',label:'Total',num:1,v:x=>x.tin+x.out,h:x=>`<b>${tokCell(x.tin+x.out,x.toksKnown)}</b>`},
+  {k:'hit',label:'Cache hit',num:1,v:x=>x.hit,h:x=>x.toksKnown===false?tokCell(x.hit,false):`<div class="sharebar"><span class="mono">${Math.round(x.hit*100)}%</span>${meter(x.hit*100,'acc')}</div>`,sm:1}
  ]),rangeRows(),{sort:{k:'tot',d:-1},empty:rangeEmpty()}))}<div class="legendrow"><span>API price: ${FLAT}. A model with no list price reads no price.</span></div></div>${reg('prices',priceNote)}</section>`+
  `<section>${secH('Projects × models',`<span class="note">total tokens in ${rangeText()}, grouped by repository, darker is more</span>`)}<div class="card t">${reg('matrix',matrix)}</div></section>`};

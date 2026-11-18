@@ -15,6 +15,8 @@ const arr=v=>Array.isArray(v)?v:[];
 const n0=v=>num(v)||0;
 /* The router's tokens_in already holds the cache tokens; every page splits it here. */
 const tokSplit=(tin,cr,cw)=>{const t=n0(tin),r=n0(cr),w=n0(cw),fresh=Math.max(0,t-r-w);return {tin:t,fresh,cr:r,cw:w,hit:t?r/t:0}};
+/* A count the row never recorded reads as such; a recorded zero still reads 0. */
+const tokCell=(n,known)=>known===false?'<span class="faint">not recorded</span>':fmt(n);
 /* Rates read per second, one decimal under 10. */
 const rate=n=>num(n)==null?'—':n<10?n.toFixed(1):fmt(Math.round(n));
 const rateNow=()=>PS.length?sum(PS.slice(-60))/Math.min(60,PS.length):null;
@@ -292,9 +294,10 @@ function histSeries(d){const w=Math.max(1,num(d.width_ms)||3e5),s0=Math.floor(d.
  arr(d.buckets).forEach(x=>{const k=b[Math.min(N-1,Math.max(0,Math.floor((x.start_ms-s0)/w)))],o={n:n0(x.n),err:n0(x.err),tok:n0(x.tok_in)+n0(x.tok_out),p50:n0(x.ttft_p50),cost:n0(x.cost_usd)};
   k.byM[x.model]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;k.cost+=o.cost;k.w+=o.p50*o.n;names.add(x.model)});
  b.forEach(k=>{k.p50=k.n?k.w/k.n:0});return {b,mn:[...names].filter(Boolean).sort(),bw:w}}
-/* per-model rows for a history range: totals carry counts, cost and their rows' latency */
+/* per-model rows for a history range: totals carry counts, cost and their rows' latency;
+   toksKnown is false only when every request of the row kept no token counts */
 function histRows(){const ts=arr(HIST.tot&&HIST.tot.totals),all=Math.max(1,sum(ts.map(t=>n0(t.n))));
- return ts.map(t=>({id:t.key,n:n0(t.n),err:n0(t.err),...tokSplit(t.tok_in,t.cache_read,t.cache_write),out:n0(t.tok_out),p50:num(t.ttft_p50),p95:num(t.ttft_p95),cost:num(t.cost_usd),priced:t.priced!==false,share:n0(t.n)/all}))}
+ return ts.map(t=>({id:t.key,n:n0(t.n),err:n0(t.err),...tokSplit(t.tok_in,t.cache_read,t.cache_write),out:n0(t.tok_out),toksKnown:t.n_unknown<t.n,p50:num(t.ttft_p50),p95:num(t.ttft_p95),cost:num(t.cost_usd),priced:t.priced!==false,share:n0(t.n)/all}))}
 const RM=()=>liveRange()?MODELS:histRows();
 const HIDE_IN_RANGE=['lane','trend','speed','sess','last'];
 const COSTCOL={k:'cost',label:'API price',num:1,v:x=>x.cost||0,h:x=>costText(x.cost,x.priced)};
@@ -468,7 +471,7 @@ function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key;
 const costCell=t=>t.priced!==false?costText(t.cost_usd,true):(n0(t.cost_usd)>0?`${costText(t.cost_usd)}<div class="cs">+ ${fmt(n0(t.unpriced_n))} unpriced</div>`:noPrice);
 const histCols=get=>[
  {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
- {k:'htok',get label(){return `Tokens (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).tok_in)+n0((get(x)||HZERO).tok_out),h:x=>hCell(get(x),t=>t.n?`${fmt(t.tok_in)} <span class="faint">/</span> ${fmt(t.tok_out)}`:NA)},
+ {k:'htok',get label(){return `Tokens (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).tok_in)+n0((get(x)||HZERO).tok_out),h:x=>hCell(get(x),t=>t.n?`${tokCell(t.tok_in,t.n_unknown<t.n)} <span class="faint">/</span> ${tokCell(t.tok_out,t.n_unknown<t.n)}`:NA)},
  {k:'hcost',get label(){return `API price (${rangeShort()})`},num:1,v:x=>n0((get(x)||HZERO).cost_usd),h:x=>hCell(get(x),t=>t.n?costCell(t):NA)}];
 /* the History block of a session or project sheet: totals, daily trend, models */
 function histBlock(key,t){const tr=HT.trend[key],models=key.startsWith('session:')?HT.mod[key]:t&&t.models,head=`<h4>History <span class="faint">${rangeText()}</span></h4>`;
