@@ -172,7 +172,7 @@ impl Lane {
                     model,
                     400,
                     FailureCode::EPath,
-                    Trace::default(),
+                    &Trace::default().line(),
                 );
                 events.emit(400, Some("bad request path".to_owned()));
                 return anthropic_error(
@@ -259,14 +259,9 @@ impl Lane {
                     .as_deref()
                     .is_some_and(StreamedBody::client_stalled) =>
             {
-                self.read_failed(
-                    FailureCode::ETimedOut,
-                    failure.trace.stalled(Side::Client),
-                    method,
-                    path,
-                    model,
-                    &events,
-                )
+                let trace = failure.trace.stalled(Side::Client);
+                events.note_attempt(&trace);
+                self.read_failed(FailureCode::ETimedOut, trace, method, path, model, &events)
             }
             Err(failure)
                 if failure.client_closed
@@ -276,9 +271,11 @@ impl Lane {
                 cut_response()
             }
             Err(failure) => {
+                events.note_attempt(&failure.trace);
                 self.read_failed(failure.code, failure.trace, method, path, model, &events)
             }
             Ok(answer) => {
+                events.note_attempt(&answer.trace);
                 let status = answer.status.as_u16();
                 let plain = !compressed(&answer.headers);
                 if may_refuse(status) && plain {
@@ -297,7 +294,11 @@ impl Lane {
                                 method,
                                 path,
                                 model,
-                                &format!("-> provider {}", answer.status.as_u16()),
+                                &format!(
+                                    "-> provider {}{}",
+                                    answer.status.as_u16(),
+                                    telemetry_tail(&events)
+                                ),
                             );
                             stream_answer(
                                 *answer,
@@ -311,7 +312,12 @@ impl Lane {
                         }
                     }
                 } else {
-                    self.note(method, path, model, &format!("-> provider {status}"));
+                    self.note(
+                        method,
+                        path,
+                        model,
+                        &format!("-> provider {status}{}", telemetry_tail(&events)),
+                    );
                     let tap = if plain
                         && (answer.status.is_success() || answer.status.is_redirection())
                     {
@@ -339,7 +345,7 @@ impl Lane {
     /// The line of a request that never left because its destination is unusable: a 502 with
     /// the code and an empty trace.
     fn refused_note(&self, method: &str, path: &str, model: &str, code: FailureCode) {
-        self.failure_note(method, path, model, 502, code, Trace::default());
+        self.failure_note(method, path, model, 502, code, &Trace::default().line());
     }
 
     /// The one shape of a lane failure line: `-> <lane> <status> error <code> <trace>`.
@@ -350,17 +356,16 @@ impl Lane {
         model: &str,
         status: u16,
         code: FailureCode,
-        trace: Trace,
+        trace: &str,
     ) {
         self.note(
             method,
             path,
             model,
             &format!(
-                "-> {} {status} error {} {}",
+                "-> {} {status} error {} {trace}",
                 self.provider.id,
                 code.as_str(),
-                trace.line()
             ),
         );
     }
@@ -463,7 +468,11 @@ impl Lane {
                 method,
                 path,
                 model,
-                &format!("-> provider answered 400 ({})", refusal_word(refusal)),
+                &format!(
+                    "-> provider answered 400 ({}){}",
+                    refusal_word(refusal),
+                    telemetry_tail(events)
+                ),
             );
             let answer = refusal_answer(&self.names(), refusal, &why);
             events.emit(answer.status, Some(refusal_word(refusal).to_owned()));
@@ -474,7 +483,11 @@ impl Lane {
                 method,
                 path,
                 model,
-                &format!("-> provider answered {} (key redacted)", status.as_u16()),
+                &format!(
+                    "-> provider answered {} (key redacted){}",
+                    status.as_u16(),
+                    telemetry_tail(events)
+                ),
             );
             events.emit(status.as_u16(), Some("key redacted".to_owned()));
             return Judged::Replaced(plain_answer(
@@ -491,7 +504,11 @@ impl Lane {
             method,
             path,
             model,
-            &format!("-> provider {}{tail}", status.as_u16()),
+            &format!(
+                "-> provider {}{tail}{}",
+                status.as_u16(),
+                telemetry_tail(events)
+            ),
         );
         events.emit(status.as_u16(), reason);
         Judged::Passed {
@@ -517,7 +534,17 @@ impl Lane {
         } else {
             502
         };
-        self.failure_note(method, path, model, status, code, trace);
+        let router = events
+            .telemetry()
+            .map_or_else(String::new, |t| t.router_suffix());
+        self.failure_note(
+            method,
+            path,
+            model,
+            status,
+            code,
+            &format!("{}{router}", trace.line()),
+        );
         events.emit(status, Some(code.as_str().to_owned()));
         let status = match code {
             FailureCode::ETimedOut => StatusCode::GATEWAY_TIMEOUT,
@@ -541,6 +568,13 @@ impl Lane {
             billing_url: self.provider.billing_url.to_owned(),
         }
     }
+}
+
+/// ` conn=fresh dial_ms=12 router_us=410` once the request's first attempt is known, else empty.
+fn telemetry_tail(events: &RequestEvents) -> String {
+    events
+        .telemetry()
+        .map_or_else(String::new, |t| format!(" {}", t.line()))
 }
 
 /// Whether the provider may be handed this request: an https target, or http on this machine.

@@ -29,6 +29,7 @@ use crate::server::{
     receive_within, safe_path,
 };
 use crate::sse::Usage;
+use crate::telemetry::Telemetry;
 use crate::trace::{Side, Trace};
 use crate::upstream::{
     Failure, FailureCode, RequestBody, StreamedBody, UpstreamAnswer, UpstreamClient,
@@ -200,7 +201,8 @@ impl AnthropicPath {
                 events.track("anthropic", &model);
                 let answer = self.forward_streamed(parts, stream).await;
                 if let Some(log) = &self.log
-                    && answer.extensions().get::<UpstreamFailure>().is_some()
+                    && (answer.extensions().get::<UpstreamFailure>().is_some()
+                        || answer.extensions().get::<Telemetry>().is_some())
                 {
                     log(anthropic_line(&method, &path, &model, &answer));
                 }
@@ -241,19 +243,24 @@ impl AnthropicPath {
         let mut done = OutcomeWatch::new(Some(self.answer_hook(events.clone(), &usage_out)));
         match self.client.send(request).await {
             Ok(answer) => {
+                let telemetry = events.note_attempt(&answer.trace);
                 let shape = answer_shape(&answer, &events, usage_out);
-                stream_answer(answer, self.client.idle(), done, shape)
+                with_telemetry(
+                    stream_answer(answer, self.client.idle(), done, shape),
+                    telemetry,
+                )
             }
             Err(failure) if failure.client_closed => {
                 done.finish(AnswerOutcome::ClientClosed { bytes: 0 });
                 cut_response()
             }
             Err(failure) => {
+                let telemetry = events.note_attempt(&failure.trace);
                 done.finish(AnswerOutcome::Failed {
                     code: failure.code,
                     trace: failure.trace,
                 });
-                failed(failure)
+                with_telemetry(failed(failure), telemetry)
             }
         }
     }
@@ -275,8 +282,12 @@ impl AnthropicPath {
         let mut done = OutcomeWatch::new(Some(self.answer_hook(events.clone(), &usage_out)));
         match self.client.send(request).await {
             Ok(answer) => {
+                let telemetry = events.note_attempt(&answer.trace);
                 let shape = answer_shape(&answer, &events, usage_out);
-                stream_answer(answer, self.client.idle(), done, shape)
+                with_telemetry(
+                    stream_answer(answer, self.client.idle(), done, shape),
+                    telemetry,
+                )
             }
             Err(failure) if stream.client_stalled() => {
                 let failure = Failure {
@@ -284,22 +295,24 @@ impl AnthropicPath {
                     client_closed: false,
                     trace: failure.trace.stalled(Side::Client),
                 };
+                let telemetry = events.note_attempt(&failure.trace);
                 done.finish(AnswerOutcome::Failed {
                     code: failure.code,
                     trace: failure.trace,
                 });
-                failed(failure)
+                with_telemetry(failed(failure), telemetry)
             }
             Err(failure) if failure.client_closed || stream.client_failed() => {
                 done.finish(AnswerOutcome::ClientClosed { bytes: 0 });
                 cut_response()
             }
             Err(failure) => {
+                let telemetry = events.note_attempt(&failure.trace);
                 done.finish(AnswerOutcome::Failed {
                     code: failure.code,
                     trace: failure.trace,
                 });
-                failed(failure)
+                with_telemetry(failed(failure), telemetry)
             }
         }
     }
@@ -385,11 +398,19 @@ pub(crate) fn failure_line(
     lane: &str,
     answer: &Response<RespBody>,
 ) -> String {
-    let why = answer
-        .extensions()
-        .get::<UpstreamFailure>()
-        .map(|f| format!(" error {} {}", f.code.as_str(), f.trace.line()))
-        .unwrap_or_default();
+    let telemetry = answer.extensions().get::<Telemetry>();
+    // A failure's trace holds the connection kind and the dial times; an answer carries the
+    // three numbers on their own.
+    let why = match (answer.extensions().get::<UpstreamFailure>(), telemetry) {
+        (Some(f), telemetry) => format!(
+            " error {} {}{}",
+            f.code.as_str(),
+            f.trace.line(),
+            telemetry.map_or_else(String::new, Telemetry::router_suffix)
+        ),
+        (None, Some(telemetry)) => format!(" {}", telemetry.line()),
+        (None, None) => String::new(),
+    };
     // A refused target is never echoed: the request's path is the refused part.
     let refused = answer
         .extensions()
@@ -401,6 +422,12 @@ pub(crate) fn failure_line(
         crate::dispatch::model_or_dash(model),
         answer.status().as_u16(),
     )
+}
+
+/// The answer with the first attempt's numbers on its extensions, where the log line reads them.
+fn with_telemetry(mut answer: Response<RespBody>, telemetry: Telemetry) -> Response<RespBody> {
+    answer.extensions_mut().insert(telemetry);
+    answer
 }
 
 /// A request that never left: its event and its live entry end with the answer it got.

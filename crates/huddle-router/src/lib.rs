@@ -24,6 +24,7 @@ pub mod router_events;
 pub mod server;
 pub mod sse;
 pub mod stats;
+pub mod telemetry;
 pub mod trace;
 pub mod upstream;
 pub mod watched;

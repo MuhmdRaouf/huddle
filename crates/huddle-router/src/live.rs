@@ -14,6 +14,7 @@ use crate::live_view::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lan
 use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
 use crate::sse::Usage;
 use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample};
+use crate::trace::Conn;
 
 /// Finished requests the ring keeps, newest first.
 const RING_CAPACITY: usize = 200;
@@ -54,6 +55,10 @@ pub struct Finish {
     pub plan: Option<PlanUsage>,
     /// Milliseconds the router held the request before the first attempt left.
     pub router_ms: Option<u64>,
+    /// The first attempt's connection kind, dial time and router time; see `Telemetry`.
+    pub conn: Option<Conn>,
+    pub dial_ms: Option<u64>,
+    pub router_us: Option<u64>,
     pub now_ms: u64,
 }
 
@@ -641,6 +646,9 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         agent: None,
         dur_ms,
         router_ms: finish.router_ms,
+        conn: finish.conn,
+        dial_ms: finish.dial_ms,
+        router_us: finish.router_us,
         cache_read,
         cache_write,
         stop,

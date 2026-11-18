@@ -63,7 +63,8 @@ impl Side {
 }
 
 /// Whether an attempt ran on a pooled socket or a fresh dial.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Conn {
     Fresh,
     Reused,

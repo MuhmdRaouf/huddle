@@ -24,6 +24,7 @@ use crate::server::{
     BODY_LIMIT, EntryCtx, Handler, ServerLimits, cut_response, entry_handler, receive_within,
 };
 use crate::sse::Usage;
+use crate::telemetry::Telemetry;
 use crate::trace::Trace;
 use crate::upstream::{FailureCode, IDLE_TIMEOUT, RootsSource, UpstreamClient, log_failures};
 use huddle_catalog::providers::{provider_by_id, provider_ids};
@@ -574,6 +575,8 @@ pub struct RequestContext {
     pub error: Mutex<Option<String>>,
     /// The Anthropic answer's `request-id` and plan numbers.
     pub answer_facts: Mutex<AnswerFacts>,
+    /// The first upstream attempt's connection kind, dial time and router time.
+    pub telemetry: OnceLock<Telemetry>,
     /// Set for a request the dashboard lists.
     live: Option<LiveEntry>,
 }
@@ -610,6 +613,7 @@ impl RequestContext {
             return;
         };
         let facts = lock(&self.answer_facts).clone();
+        let telemetry = self.telemetry.get().copied();
         live.state.finish(
             *id,
             Finish {
@@ -619,6 +623,9 @@ impl RequestContext {
                 upstream_id: facts.upstream_id,
                 plan: facts.plan,
                 router_ms: self.sent_us.get().map(|us| us / 1000),
+                conn: telemetry.map(|t| t.conn),
+                dial_ms: telemetry.and_then(|t| t.dial_ms),
+                router_us: telemetry.and_then(|t| t.router_us),
                 now_ms: now_ms(),
             },
         );
@@ -699,6 +706,22 @@ impl RequestEvents {
         if let Some(context) = &self.context {
             context.mark_sent();
         }
+    }
+
+    /// Keeps the first attempt's connection kind and dial time with the router time, and gives
+    /// them back for the response head and the log line. A retry keeps the first attempt's.
+    pub fn note_attempt(&self, trace: &Trace) -> Telemetry {
+        let Some(context) = &self.context else {
+            return Telemetry::of(trace, None);
+        };
+        *context
+            .telemetry
+            .get_or_init(|| Telemetry::of(trace, context.sent_us.get().copied()))
+    }
+
+    /// The attempt's numbers once `note_attempt` has run.
+    pub fn telemetry(&self) -> Option<Telemetry> {
+        self.context.as_ref()?.telemetry.get().copied()
     }
 
     /// Ends the request: it leaves the live state and the history sink gets its row.

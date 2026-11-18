@@ -13,6 +13,7 @@ use crate::quota::QuotaView;
 use crate::recent_counts::{self, CauseCount, RecentCounts};
 use crate::router_events::{EventRow, PathView};
 use crate::stats::{Buckets, ModelRow, percentile};
+use crate::trace::Conn;
 
 /// Whether Claude Code points at this router.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -176,6 +177,12 @@ pub struct RecentRow {
     pub agent: Option<String>,
     pub dur_ms: u64,
     pub router_ms: Option<u64>,
+    /// `fresh` or `reused`: the socket the first attempt ran on.
+    pub conn: Option<Conn>,
+    /// DNS, connect and TLS milliseconds of a fresh dial; `None` for a reused socket.
+    pub dial_ms: Option<u64>,
+    /// Microseconds the router held the request before the first attempt left.
+    pub router_us: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
     pub stop: Option<String>,
@@ -634,6 +641,9 @@ mod tests {
                 "agent",
                 "dur_ms",
                 "router_ms",
+                "conn",
+                "dial_ms",
+                "router_us",
                 "cache_read",
                 "cache_write",
                 "stop",
