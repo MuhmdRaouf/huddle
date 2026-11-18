@@ -7,6 +7,8 @@
 # it, switches the link, hands the running router over and prints the version change. It exits 0
 # for "nothing to update" and "GitHub unreachable", exits 1 when the plugin is newer than the
 # installed binary and no newer release is published, and leaves settings.json alone.
+# Both words announce a wait before it starts: one stderr line naming the URL before each
+# download attempt, and one naming the build log before a local build.
 # Every other word runs the installed binary. A hook does nothing and exits 0 until
 # /huddle:setup has installed a binary.
 # HUDDLE_DOWNLOAD_BASE and HUDDLE_LATEST_URL move the release URLs for tests.
@@ -113,6 +115,7 @@ fetch_release() {
   make_dir "$bin_dir" && make_dir "$cache_home" || fail_download
   tmp=$cache_home/.huddle.$$.download
   sums=$cache_home/.huddle.$$.sums
+  printf 'huddle: downloading huddle %s (%s)\n' "$version" "$url" >&2
   # curl's own diagnostics stay off stderr: the failure message below names the URL.
   if ! "$curl_bin" -fsSL --max-time 120 -o "$tmp" "$url" 2>/dev/null ||
     ! "$curl_bin" -fsSL --max-time 30 -o "$sums" "$sums_url" 2>/dev/null; then
@@ -180,6 +183,7 @@ build_local() {
   }
   make_dir "$bin_dir" && make_dir "$cache_home" || exit 1
   log=$cache_home/build.log
+  printf 'huddle: building huddle, this takes a few minutes; log: %s\n' "$log" >&2
   if ! (cd "$root" && cargo build --release -p huddle) >"$log" 2>&1; then
     printf 'huddle: building huddle from %s failed; see %s\n' "$root" "$log" >&2
     exit 1

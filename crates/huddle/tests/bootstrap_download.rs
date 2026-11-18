@@ -101,7 +101,10 @@ fn setup_downloads_verifies_installs_and_runs_the_binary() {
 
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
     assert_eq!(stdout_of(&out), "fake huddle setup --install\n");
-    assert_eq!(stderr_of(&out), "");
+    assert_eq!(
+        stderr_of(&out),
+        format!("huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n")
+    );
 
     let bin_dir = root.join(".local/share/huddle/bin");
     let target = bin_dir.join(format!("huddle-{version}"));
@@ -127,6 +130,23 @@ fn setup_downloads_verifies_installs_and_runs_the_binary() {
 }
 
 #[test]
+fn x15_setup_says_what_it_downloads() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let base = fake_release(&root, &version, false);
+    let shim_dir = shims(&root, "Linux", "x86_64");
+
+    let out = run_bootstrap(&home, &shim_dir, &base, &["setup", "--install"]);
+
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
+    let want =
+        format!("huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n");
+    assert_eq!(stderr_of(&out), want, "one stderr line names the download");
+    assert_eq!(stdout_of(&out), "fake huddle setup --install\n");
+}
+
+#[test]
 fn a_checksum_mismatch_installs_nothing() {
     let home = TempHome::new();
     let root = home.root().to_path_buf();
@@ -137,9 +157,10 @@ fn a_checksum_mismatch_installs_nothing() {
     let out = run_bootstrap(&home, &shim_dir, &base, &["setup"]);
 
     assert_eq!(out.status.code(), Some(127));
-    assert_eq!(
-        stderr_of(&out),
-        "huddle: huddle download failed its checksum\n"
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("huddle: huddle download failed its checksum\n"),
+        "{stderr}"
     );
     assert_eq!(stdout_of(&out), "");
     let target = root

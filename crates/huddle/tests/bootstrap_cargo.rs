@@ -183,7 +183,7 @@ fn no_cargo_says_what_to_install_and_exits_127() {
     assert_eq!(out.status.code(), Some(127));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.starts_with("huddle: no huddle release is published; install Rust (cargo) to build it from the marketplace checkout\n"),
+        stderr.contains("huddle: no huddle release is published; install Rust (cargo) to build it from the marketplace checkout\n"),
         "{stderr}"
     );
     assert!(
@@ -212,9 +212,10 @@ fn a_tampered_release_never_falls_back_to_cargo() {
     let out = run(&home, &shim_dir, &base, Some(&src), &dist_run(), &["setup"]);
 
     assert_eq!(out.status.code(), Some(127));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        "huddle: huddle download failed its checksum\n"
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("huddle: huddle download failed its checksum\n"),
+        "{stderr}"
     );
     assert_eq!(
         cargo_calls(&root),
@@ -356,4 +357,41 @@ fn t12_a_relative_cache_variable_is_ignored_by_the_script() {
 
     assert_eq!(out.status.code(), Some(0));
     assert!(root.join(".cache/huddle/build.log").exists());
+}
+
+#[test]
+fn x15_a_local_build_says_it_is_building_and_names_the_log() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let shim_dir = shims(&root, true);
+    let src = checkout(&root, "src");
+    let base = format!("file://{}", root.join("none").display());
+
+    let out = run(&home, &shim_dir, &base, Some(&src), &dist_run(), &["setup"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let download =
+        format!("huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n");
+    let log_path = root.join(".cache/huddle/build.log");
+    let building = format!(
+        "huddle: building huddle, this takes a few minutes; log: {}",
+        log_path.display()
+    );
+    assert!(
+        stderr.matches(building.as_str()).count() == 1,
+        "the building line names the log exactly once: {stderr}"
+    );
+    let download_at = stderr.find(download.as_str()).expect("a download line");
+    let building_at = stderr.find(building.as_str()).expect("the building line");
+    assert!(
+        download_at < building_at,
+        "the building line follows the download line: {stderr}"
+    );
 }
