@@ -766,3 +766,69 @@ async fn x56_more_than_50_values_is_a_400() {
     let ok = json(&rig, &format!("view=search&{}", fifty.join("&"))).await;
     assert_eq!(ok["total"], 0);
 }
+
+#[tokio::test]
+async fn x57_bad_range_is_a_400() {
+    let rig = rig(true).await;
+    for query in [
+        "dur=5",
+        "dur=a..b",
+        "ttft=9..3",
+        "tok_in=1..2..3",
+        "tok_out=-1..5",
+        "dur=..",
+    ] {
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+        let key = query.split('=').next().unwrap_or_default();
+        assert!(body.contains(key), "{query}: names the key: {body}");
+    }
+    let ok = json(
+        &rig,
+        "view=search&dur=0..&ttft=..99999&tok_in=0..9&tok_out=0..9",
+    )
+    .await;
+    assert!(ok["total"].is_u64());
+}
+
+#[tokio::test]
+async fn x57_long_q_is_a_400() {
+    let rig = rig(true).await;
+    let long = "a".repeat(101);
+    let (status, _) = get(
+        rig.port,
+        &format!("/huddle-router/history?view=search&q={long}"),
+        "127.0.0.1",
+    )
+    .await;
+    assert!(status.contains("400"), "{status}");
+    let fine = "a".repeat(100);
+    let ok = json(&rig, &format!("view=search&q={fine}")).await;
+    assert_eq!(ok["total"], 0);
+}
+
+#[tokio::test]
+async fn x57_an_unknown_filter_key_is_a_400() {
+    let rig = rig(true).await;
+    for query in ["-modle=x", "modle=x"] {
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+        assert!(body.contains("modle"), "{query}: names the key: {body}");
+    }
+    let known = json(
+        &rig,
+        "view=search&range=24h&tz_offset_min=0&limit=5&offset=0&-reason=x&reason=y&q=g&dur=1..2",
+    )
+    .await;
+    assert!(known["total"].is_u64());
+}

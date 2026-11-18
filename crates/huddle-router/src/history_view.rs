@@ -10,7 +10,8 @@ use huddle_catalog::prices::{
     CLAUDE_PRICES_RETRIEVED, PRICES_RETRIEVED, TokenCounts, cost_usd, is_api_equivalent, price_of,
 };
 use huddle_history::{
-    Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, StatusClass, Total, Values,
+    Bounds, Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, StatusClass, Total,
+    Values,
 };
 use serde_json::{Value, json};
 
@@ -259,6 +260,63 @@ fn values_of<T>(
     })
 }
 
+/// The longest `q` a search takes, in characters.
+const MAX_Q_CHARS: usize = 100;
+
+/// The keys a search reads besides the filters and ranges below.
+const SEARCH_KEYS: [&str; 7] = [
+    "view",
+    "range",
+    "from",
+    "to",
+    "tz_offset_min",
+    "limit",
+    "offset",
+];
+const SEARCH_VALUE_KEYS: [&str; 6] = ["model", "lane", "session", "agent", "project", "status"];
+const SEARCH_RANGE_KEYS: [&str; 4] = ["dur", "ttft", "tok_in", "tok_out"];
+
+/// Whether a search reads `key`: a plain key, a filter or its `-` exclude form, a range or `q`.
+fn is_search_key(key: &str) -> bool {
+    let filter = key.strip_prefix('-').unwrap_or(key);
+    SEARCH_KEYS.contains(&key)
+        || SEARCH_VALUE_KEYS.contains(&filter)
+        || filter == "reason"
+        || SEARCH_RANGE_KEYS.contains(&key)
+        || key == "q"
+}
+
+/// The range a key names as `lo..hi`, `lo..` or `..hi`; an absent or empty key is open.
+fn bounds_of(pairs: &[(String, String)], key: &str) -> Result<Bounds, Refusal> {
+    let Some((_, text)) = pairs.iter().find(|(k, v)| k == key && !v.is_empty()) else {
+        return Ok(Bounds::default());
+    };
+    let wrong = || {
+        bad(format!(
+            "{key} must be lo..hi, lo.. or ..hi in whole numbers"
+        ))
+    };
+    let (lo, hi) = text.split_once("..").ok_or_else(wrong)?;
+    let end = |part: &str| -> Result<Option<u64>, Refusal> {
+        if part.is_empty() {
+            return Ok(None);
+        }
+        part.parse::<u64>().map(Some).map_err(|_| wrong())
+    };
+    let bounds = Bounds {
+        lo: end(lo)?,
+        hi: end(hi)?,
+    };
+    match bounds {
+        Bounds { lo: None, hi: None } => Err(wrong()),
+        Bounds {
+            lo: Some(lo),
+            hi: Some(hi),
+        } if lo > hi => Err(bad(format!("{key} has a start above its end"))),
+        _ => Ok(bounds),
+    }
+}
+
 /// Parses `query` (the part after `?`) at time `now_ms`.
 pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal> {
     let pairs = pairs(query);
@@ -310,12 +368,26 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             Ok(Query::Totals(window, by, shape))
         }
         Some("search") => {
+            if let Some((key, _)) = pairs.iter().find(|(key, _)| !is_search_key(key)) {
+                return Err(bad(format!("{key} is not a search key")));
+            }
             let mut filter = Filter::new(window.range());
             filter.model = values_of(&pairs, "model", |v| Ok(v.to_owned()))?;
             filter.lane = values_of(&pairs, "lane", |v| Ok(v.to_owned()))?;
             filter.session = values_of(&pairs, "session", |v| Ok(v.to_owned()))?;
             filter.agent = values_of(&pairs, "agent", |v| Ok(v.to_owned()))?;
             filter.project = values_of(&pairs, "project", |v| Ok(v.to_owned()))?;
+            filter.reason = values_of(&pairs, "reason", |v| Ok(v.to_owned()))?;
+            filter.dur = bounds_of(&pairs, "dur")?;
+            filter.ttft = bounds_of(&pairs, "ttft")?;
+            filter.tok_in = bounds_of(&pairs, "tok_in")?;
+            filter.tok_out = bounds_of(&pairs, "tok_out")?;
+            filter.q = match get("q") {
+                Some(text) if text.chars().count() > MAX_Q_CHARS => {
+                    return Err(bad(format!("q takes at most {MAX_Q_CHARS} characters")));
+                }
+                other => other.map(str::to_owned),
+            };
             filter.status = values_of(&pairs, "status", |v| match v {
                 "any" => Ok(StatusClass::Any),
                 "ok" => Ok(StatusClass::Ok),

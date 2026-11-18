@@ -244,6 +244,18 @@ impl<T> Values<T> {
     }
 }
 
+/// A whole-number range; a missing end is open and both ends are inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Bounds {
+    pub lo: Option<u64>,
+    pub hi: Option<u64>,
+}
+
+/// The input tokens a request paid full price for: the stored total minus the cache reads and
+/// writes it holds. NULL when the total is unknown.
+pub(crate) const FRESH_TOKENS_IN: &str =
+    "MAX(0, tokens_in - COALESCE(cache_read, 0) - COALESCE(cache_write, 0))";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
     pub range: Range,
@@ -253,6 +265,13 @@ pub struct Filter {
     pub agent: Values<String>,
     pub project: Values<String>,
     pub status: Values<StatusClass>,
+    pub reason: Values<String>,
+    pub dur: Bounds,
+    pub ttft: Bounds,
+    pub tok_in: Bounds,
+    pub tok_out: Bounds,
+    /// A prefix of the model, session, agent, upstream id or project (also after any slash).
+    pub q: Option<String>,
 }
 
 impl Filter {
@@ -265,6 +284,12 @@ impl Filter {
             agent: Values::default(),
             project: Values::default(),
             status: Values::default(),
+            reason: Values::default(),
+            dur: Bounds::default(),
+            ttft: Bounds::default(),
+            tok_in: Bounds::default(),
+            tok_out: Bounds::default(),
+            q: None,
         }
     }
 }
@@ -741,6 +766,7 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
         ("session", &filter.session),
         ("agent", &filter.agent),
         ("project", &filter.project),
+        ("reason", &filter.reason),
     ];
     for (column, values) in texts {
         for (keyword, names) in [("IN", &values.include), ("NOT IN", &values.exclude)] {
@@ -772,7 +798,46 @@ fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
     for test in filter.status.exclude.iter().filter_map(status_test) {
         clause.push_str(&format!(" AND NOT {test}"));
     }
+    let bounded = [
+        ("dur_ms", &filter.dur),
+        ("ttft_ms", &filter.ttft),
+        (FRESH_TOKENS_IN, &filter.tok_in),
+        ("tokens_out", &filter.tok_out),
+    ];
+    for (expression, bounds) in bounded {
+        for (operator, end) in [(">=", bounds.lo), ("<=", bounds.hi)] {
+            if let Some(value) = end {
+                args.push(Value::Integer(to_db(value)));
+                clause.push_str(&format!(" AND {expression} {operator} ?{}", args.len()));
+            }
+        }
+    }
+    if let Some(prefix) = filter.q.as_deref().filter(|q| !q.is_empty()) {
+        args.push(Value::Text(format!("{}%", escape_like(prefix))));
+        let at_start = args.len();
+        args.push(Value::Text(format!("%/{}%", escape_like(prefix))));
+        let after_slash = args.len();
+        let columns = ["model", "session", "agent", "upstream_id", "project"];
+        let mut tests: Vec<String> = columns
+            .iter()
+            .map(|column| format!("{column} LIKE ?{at_start} ESCAPE '\\'"))
+            .collect();
+        tests.push(format!("project LIKE ?{after_slash} ESCAPE '\\'"));
+        clause.push_str(&format!(" AND ({})", tests.join(" OR ")));
+    }
     (clause, args)
+}
+
+/// `text` with the LIKE wildcards and the escape character made literal.
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
