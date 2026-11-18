@@ -213,27 +213,58 @@ pub enum StatusClass {
     ClientLeft,
 }
 
+/// The values a column must be one of (`include`, when not empty) and must not be one of
+/// (`exclude`). The empty string stands for a row with no value in that column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Values<T> {
+    pub include: Vec<T>,
+    pub exclude: Vec<T>,
+}
+
+impl<T> Default for Values<T> {
+    fn default() -> Self {
+        Values {
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl<T> Values<T> {
+    /// Exactly `one`.
+    pub fn is(one: T) -> Values<T> {
+        Values {
+            include: vec![one],
+            exclude: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
     pub range: Range,
-    pub model: Option<String>,
-    pub lane: Option<String>,
-    pub session: Option<String>,
-    pub agent: Option<String>,
-    pub project: Option<String>,
-    pub status: StatusClass,
+    pub model: Values<String>,
+    pub lane: Values<String>,
+    pub session: Values<String>,
+    pub agent: Values<String>,
+    pub project: Values<String>,
+    pub status: Values<StatusClass>,
 }
 
 impl Filter {
     pub fn new(range: Range) -> Filter {
         Filter {
             range,
-            model: None,
-            lane: None,
-            session: None,
-            agent: None,
-            project: None,
-            status: StatusClass::Any,
+            model: Values::default(),
+            lane: Values::default(),
+            session: Values::default(),
+            agent: Values::default(),
+            project: Values::default(),
+            status: Values::default(),
         }
     }
 }
@@ -683,31 +714,60 @@ impl History {
     }
 }
 
-/// The WHERE clause for a filter and its numbered arguments.
+/// The SQL condition for one status class; `Any` has none.
+fn status_test(class: &StatusClass) -> Option<&'static str> {
+    match class {
+        StatusClass::Any => None,
+        StatusClass::Ok => Some("(status > 0 AND status < 400)"),
+        StatusClass::Error => Some(IS_ERROR),
+        StatusClass::ClientLeft => Some("status = 499"),
+    }
+}
+
+/// The WHERE clause for a filter and its numbered arguments. Only column names and `?N` marks
+/// are formatted into the text; every value is a bound argument.
 fn where_clause(filter: &Filter) -> (String, Vec<Value>) {
     let mut args = vec![
         Value::Integer(to_db(filter.range.from_ms)),
         Value::Integer(to_db(filter.range.to_ms)),
     ];
     let mut clause = String::from("at_ms >= ?1 AND at_ms < ?2");
-    let equals = [
+    let texts = [
         ("model", &filter.model),
         ("lane", &filter.lane),
         ("session", &filter.session),
         ("agent", &filter.agent),
         ("project", &filter.project),
     ];
-    for (column, wanted) in equals {
-        if let Some(value) = wanted {
-            args.push(Value::Text(value.clone()));
-            clause.push_str(&format!(" AND {column} = ?{}", args.len()));
+    for (column, values) in texts {
+        for (keyword, names) in [("IN", &values.include), ("NOT IN", &values.exclude)] {
+            if names.is_empty() {
+                continue;
+            }
+            let marks: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    args.push(Value::Text(name.clone()));
+                    format!("?{}", args.len())
+                })
+                .collect();
+            clause.push_str(&format!(
+                " AND COALESCE({column}, '') {keyword} ({})",
+                marks.join(",")
+            ));
         }
     }
-    match filter.status {
-        StatusClass::Any => {}
-        StatusClass::Ok => clause.push_str(" AND status > 0 AND status < 400"),
-        StatusClass::Error => clause.push_str(&format!(" AND {IS_ERROR}")),
-        StatusClass::ClientLeft => clause.push_str(" AND status = 499"),
+    let included: Vec<&str> = filter
+        .status
+        .include
+        .iter()
+        .filter_map(status_test)
+        .collect();
+    if !included.is_empty() {
+        clause.push_str(&format!(" AND ({})", included.join(" OR ")));
+    }
+    for test in filter.status.exclude.iter().filter_map(status_test) {
+        clause.push_str(&format!(" AND NOT {test}"));
     }
     (clause, args)
 }

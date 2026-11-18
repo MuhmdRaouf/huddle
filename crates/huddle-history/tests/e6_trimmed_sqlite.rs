@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use huddle_history::{Credit, Filter, GroupBy, History, Narrow, Range, Row, StatusClass};
+use huddle_history::{Credit, Filter, GroupBy, History, Narrow, Range, Row, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 use rusqlite::Connection;
 
@@ -144,8 +144,8 @@ fn e6_history_queries_run_on_the_trimmed_sqlite() {
     assert_eq!(merged.len(), 1);
 
     let mut filter = Filter::new(all());
-    filter.model = Some("m1".into());
-    filter.status = StatusClass::Error;
+    filter.model = Values::is("m1".to_string());
+    filter.status = Values::is(StatusClass::Error);
     let found = read.search(filter, page(5, 2)).expect("search");
     assert!(found.total > 0 && found.rows.len() <= 5);
 

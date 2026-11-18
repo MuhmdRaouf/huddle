@@ -9,7 +9,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
-use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass};
+use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 use rusqlite::Connection;
 
@@ -148,8 +148,8 @@ fn views() -> Vec<View<'static>> {
         "search filtered".into(),
         Box::new(move |h| {
             let mut filter = Filter::new(range());
-            filter.lane = Some("zai".into());
-            filter.status = StatusClass::Error;
+            filter.lane = Values::is("zai".to_string());
+            filter.status = Values::is(StatusClass::Error);
             format!("{:?}", h.search(filter, page).expect("search"))
         }),
     ));

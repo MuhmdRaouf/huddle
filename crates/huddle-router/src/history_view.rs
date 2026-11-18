@@ -10,7 +10,7 @@ use huddle_catalog::prices::{
     CLAUDE_PRICES_RETRIEVED, PRICES_RETRIEVED, TokenCounts, cost_usd, is_api_equivalent, price_of,
 };
 use huddle_history::{
-    Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, StatusClass, Total,
+    Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, StatusClass, Total, Values,
 };
 use serde_json::{Value, json};
 
@@ -118,7 +118,7 @@ pub enum Query {
     Totals(Window, GroupBy, TotalsShape),
     Search {
         window: Window,
-        filter: Filter,
+        filter: Box<Filter>,
         page: Page,
     },
     /// How much history the router keeps.
@@ -232,6 +232,33 @@ fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Narrow 
     narrow
 }
 
+/// The most values one key may list.
+const MAX_VALUES: usize = 50;
+
+/// The values a repeated `name` includes and a repeated `-name` excludes. An empty value is
+/// skipped, and the class `any` filters nothing.
+fn values_of<T>(
+    pairs: &[(String, String)],
+    name: &str,
+    read: impl Fn(&str) -> Result<T, Refusal>,
+) -> Result<Values<T>, Refusal> {
+    let list = |key: &str| -> Result<Vec<T>, Refusal> {
+        let given: Vec<&str> = pairs
+            .iter()
+            .filter(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if given.len() > MAX_VALUES {
+            return Err(bad(format!("{key} takes at most {MAX_VALUES} values")));
+        }
+        given.into_iter().map(&read).collect()
+    };
+    Ok(Values {
+        include: list(name)?,
+        exclude: list(&format!("-{name}"))?,
+    })
+}
+
 /// Parses `query` (the part after `?`) at time `now_ms`.
 pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal> {
     let pairs = pairs(query);
@@ -284,19 +311,18 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
         }
         Some("search") => {
             let mut filter = Filter::new(window.range());
-            let text = |name| get(name).map(str::to_owned);
-            filter.model = text("model");
-            filter.lane = text("lane");
-            filter.session = text("session");
-            filter.agent = text("agent");
-            filter.project = text("project");
-            filter.status = match get("status") {
-                None | Some("any") => StatusClass::Any,
-                Some("ok") => StatusClass::Ok,
-                Some("error") => StatusClass::Error,
-                Some("left") => StatusClass::ClientLeft,
-                Some(_) => return Err(bad("status must be any, ok, error or left")),
-            };
+            filter.model = values_of(&pairs, "model", |v| Ok(v.to_owned()))?;
+            filter.lane = values_of(&pairs, "lane", |v| Ok(v.to_owned()))?;
+            filter.session = values_of(&pairs, "session", |v| Ok(v.to_owned()))?;
+            filter.agent = values_of(&pairs, "agent", |v| Ok(v.to_owned()))?;
+            filter.project = values_of(&pairs, "project", |v| Ok(v.to_owned()))?;
+            filter.status = values_of(&pairs, "status", |v| match v {
+                "any" => Ok(StatusClass::Any),
+                "ok" => Ok(StatusClass::Ok),
+                "error" => Ok(StatusClass::Error),
+                "left" => Ok(StatusClass::ClientLeft),
+                _ => Err(bad("status must be any, ok, error or left")),
+            })?;
             let number = |name: &str, default: u64| match get(name) {
                 None => Ok(default),
                 Some(text) => text
@@ -309,7 +335,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             };
             Ok(Query::Search {
                 window,
-                filter,
+                filter: Box::new(filter),
                 page,
             })
         }
@@ -485,7 +511,7 @@ pub fn answer(
             filter,
             page,
         } => {
-            let found = history.search(filter.clone(), *page)?;
+            let found = history.search(Filter::clone(filter), *page)?;
             let rows: Vec<Value> = found.rows.iter().map(row_json).collect();
             let mut out = envelope("search", *window);
             out.insert("total".into(), json!(found.total));

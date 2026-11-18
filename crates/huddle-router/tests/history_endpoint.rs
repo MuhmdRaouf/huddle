@@ -714,3 +714,55 @@ async fn l25_the_same_query_in_a_minute_gets_the_same_answer_and_a_new_row_a_new
         .sum();
     assert_eq!(after, before + 1);
 }
+
+#[tokio::test]
+async fn x56_repeated_keys_include_and_dash_keys_exclude() {
+    let rig = rig(true).await;
+    let both = json(
+        &rig,
+        "view=search&range=24h&model=claude-opus-5-5&model=glm-5.3",
+    )
+    .await;
+    assert_eq!(both["total"], 3);
+    let one = json(&rig, "view=search&range=24h&model=claude-opus-5-5").await;
+    assert_eq!(one["total"], 1);
+    let not_glm = json(&rig, "view=search&range=24h&-model=glm-5.3").await;
+    assert_eq!(not_glm["total"], 1);
+    assert_eq!(not_glm["rows"][0]["model"], "claude-opus-5-5");
+    let sessions = json(&rig, "view=search&range=24h&-session=s1").await;
+    assert_eq!(sessions["total"], 2, "rows with no session stay");
+    let lanes = json(&rig, "view=search&range=24h&lane=zai&lane=anthropic").await;
+    assert_eq!(lanes["total"], 3);
+    let statuses = json(&rig, "view=search&range=24h&status=ok&status=error").await;
+    assert_eq!(statuses["total"], 3);
+    let not_error = json(&rig, "view=search&range=24h&-status=error").await;
+    assert_eq!(not_error["total"], 2);
+    let any = json(&rig, "view=search&range=24h&status=any").await;
+    assert_eq!(any["total"], 3);
+}
+
+#[tokio::test]
+async fn x56_more_than_50_values_is_a_400() {
+    let rig = rig(true).await;
+    for key in ["model", "-model", "status"] {
+        let values: Vec<String> = (0..51)
+            .map(|i| {
+                format!(
+                    "{key}={}",
+                    if key == "status" { "ok" } else { "m" }.to_owned() + &i.to_string()
+                )
+            })
+            .collect();
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{}", values.join("&")),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{key}: {status}");
+        assert_eq!(body.trim().lines().count(), 1, "{key}: one-line reason");
+    }
+    let fifty: Vec<String> = (0..50).map(|i| format!("model=m{i}")).collect();
+    let ok = json(&rig, &format!("view=search&{}", fifty.join("&"))).await;
+    assert_eq!(ok["total"], 0);
+}

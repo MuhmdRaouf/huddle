@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
-use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass};
+use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -108,8 +108,8 @@ fn d1_every_view_answers_fast_on_ninety_days() {
                 .expect("search")
         });
         let mut filtered = Filter::new(range(span));
-        filtered.lane = Some("zai".into());
-        filtered.status = StatusClass::Error;
+        filtered.lane = Values::is("zai".to_string());
+        filtered.status = Values::is(StatusClass::Error);
         timed(&format!("search {name} filtered"), limit, || {
             reader.search(filtered, page).expect("search")
         });

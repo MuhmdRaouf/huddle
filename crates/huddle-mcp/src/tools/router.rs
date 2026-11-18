@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use huddle_history::{Filter, History, Page, StatusClass};
+use huddle_history::{Filter, History, Page, StatusClass, Values};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ErrorData, Json, tool, tool_router};
@@ -279,7 +279,7 @@ fn group_errors(
     range: huddle_history::Range,
 ) -> Result<(Vec<ErrorGroup>, u64), huddle_history::HistoryError> {
     let mut filter = Filter::new(range);
-    filter.status = StatusClass::Error;
+    filter.status = Values::is(StatusClass::Error);
     let mut by_key: BTreeMap<(String, String, u16, &'static str), ErrorGroup> = BTreeMap::new();
     let mut offset = 0;
     let mut total = 0;

@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use huddle_history::{Filter, GroupBy, Range, Row, StatusClass};
+use huddle_history::{Filter, GroupBy, Range, Row, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 
 fn with_status(at_ms: u64, status: u16) -> Row {
@@ -232,35 +232,35 @@ fn t4_search_filters_by_model_lane_session_agent_and_project() {
     let base = || Filter::new(all());
     assert_eq!(
         count(Filter {
-            model: Some("glm".into()),
+            model: Values::is("glm".to_string()),
             ..base()
         }),
         2
     );
     assert_eq!(
         count(Filter {
-            lane: Some("kimi".into()),
+            lane: Values::is("kimi".to_string()),
             ..base()
         }),
         1
     );
     assert_eq!(
         count(Filter {
-            session: Some("s2".into()),
+            session: Values::is("s2".to_string()),
             ..base()
         }),
         1
     );
     assert_eq!(
         count(Filter {
-            project: Some("p1".into()),
+            project: Values::is("p1".to_string()),
             ..base()
         }),
         2
     );
     assert_eq!(
         count(Filter {
-            agent: Some("none".into()),
+            agent: Values::is("none".to_string()),
             ..base()
         }),
         0
@@ -290,11 +290,11 @@ fn t4_search_filters_by_status_class() {
             with_status(5, 499),
         ])
         .expect("insert");
-    let count = |status| {
+    let count = |class| {
         history
             .search(
                 Filter {
-                    status,
+                    status: Values::is(class),
                     ..Filter::new(all())
                 },
                 page(50, 0),
