@@ -498,3 +498,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a candidate that cannot be started, or exits 127 on `--version`, is skipped for the next one;
   a candidate that starts and fails is broken, never skipped. The check and a job choose their binary
   through `locate`, so a job never starts a harness the check calls not installed.
+
+## 2026-11-18, a black-holed address stalled every upstream dial
+
+- **What happened:** the router log held 270 `CONNECT -> 502 error ETIMEDOUT phase=connect` lines. A first
+  address that never answered cost the OS connect timeout, tens of seconds, before the next address was tried,
+  and the line named neither the kind of target nor the address family.
+- **Cause:** the upstream dial resolved with no deadline and connected to each address one after another with
+  no deadline.
+- **Guard:** crates/huddle-router/src/dial.rs:x4_a_black_hole_first_address_loses_to_the_second_in_under_a_second,
+  crates/huddle-router/src/dial.rs:x4_an_attempt_that_never_connects_ends_at_its_deadline,
+  crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_request_answers_through_the_second_address,
+  crates/huddle-router/tests/x4_upstream_dial.rs:x4_a_failed_dial_line_names_target_and_family
+- **Rule:** a dial resolves within 5 s and races its addresses (IPv6 first, a new attempt every 250 ms or at
+  once when one fails, 5 s per attempt); a failed dial's line names `target` and `family`, never a host.

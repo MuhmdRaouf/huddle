@@ -78,6 +78,22 @@ impl Conn {
     }
 }
 
+/// What a dial was for: the Anthropic API, or something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Api,
+    Other,
+}
+
+impl Target {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Target::Api => "api",
+            Target::Other => "other",
+        }
+    }
+}
+
 /// One attempt's phase, peer and connection, with the milliseconds each finished dial phase took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trace {
@@ -89,6 +105,8 @@ pub struct Trace {
     pub tls_ms: Option<u64>,
     /// The end that went quiet when the attempt ended in `Phase::Upload`.
     pub stalled: Option<Side>,
+    /// What the attempt dialled; the line names it, with the peer's address family, only when set.
+    pub target: Option<Target>,
 }
 
 impl Default for Trace {
@@ -102,6 +120,7 @@ impl Default for Trace {
             connect_ms: None,
             tls_ms: None,
             stalled: None,
+            target: None,
         }
     }
 }
@@ -117,6 +136,12 @@ impl Trace {
     pub fn stalled(mut self, side: Side) -> Trace {
         self.phase = Phase::Upload;
         self.stalled = Some(side);
+        self
+    }
+
+    /// The same attempt, marked as a dial for `target`.
+    pub fn toward(mut self, target: Target) -> Trace {
+        self.target = Some(target);
         self
     }
 
@@ -144,6 +169,14 @@ impl Trace {
         }
         if let Some(side) = self.stalled {
             out.push_str(&format!(" stalled={}", side.as_str()));
+        }
+        if let Some(target) = self.target {
+            let family = match self.peer {
+                Some(SocketAddr::V4(_)) => "v4",
+                Some(SocketAddr::V6(_)) => "v6",
+                None => "-",
+            };
+            out.push_str(&format!(" target={} family={family}", target.as_str()));
         }
         out
     }
@@ -177,6 +210,7 @@ mod tests {
             connect_ms: None,
             tls_ms: None,
             stalled: None,
+            target: None,
         };
         assert_eq!(
             trace.line(),
@@ -191,6 +225,20 @@ mod tests {
         assert_eq!(
             trace.line(),
             "phase=upload peer=- conn=fresh stalled=client"
+        );
+    }
+
+    #[test]
+    fn a_dial_names_its_target_and_the_peers_family() {
+        let mut trace = Trace::default().at(Phase::Connect).toward(Target::Api);
+        assert_eq!(
+            trace.line(),
+            "phase=connect peer=- conn=fresh target=api family=-"
+        );
+        trace.peer = Some("[2001:db8::1]:443".parse().expect("addr"));
+        assert_eq!(
+            trace.line(),
+            "phase=connect peer=[2001:db8::1]:443 conn=fresh target=api family=v6"
         );
     }
 

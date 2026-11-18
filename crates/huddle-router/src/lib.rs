@@ -6,6 +6,7 @@ pub mod clock;
 pub mod connect;
 pub mod crashlog;
 pub mod dashboard;
+pub mod dial;
 pub mod dispatch;
 pub mod health;
 pub mod history_cache;

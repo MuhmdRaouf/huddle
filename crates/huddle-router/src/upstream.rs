@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use crate::trace::{Conn, Phase, Side, Trace};
+use crate::dial::{self, BoxFuture};
+use crate::trace::{Conn, Phase, Side, Target, Trace};
 use huddle_config::env::Env;
 use huddle_config::paths::DEFAULT_ROUTER_PORT;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -28,7 +29,7 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::sync::{OnceCell, mpsc};
 use tokio_rustls::TlsConnector;
@@ -725,6 +726,7 @@ impl Dial {
                 connect_ms: None,
                 tls_ms: None,
                 stalled: None,
+                target: None,
             };
         }
         Trace {
@@ -735,6 +737,7 @@ impl Dial {
             connect_ms: self.connect_ms,
             tls_ms: self.tls_ms,
             stalled: None,
+            target: None,
         }
     }
 }
@@ -1240,6 +1243,14 @@ impl TlsSlot {
     }
 }
 
+/// Turns a host and a port into the addresses to dial.
+pub type Resolver =
+    Arc<dyn Fn(String, u16) -> BoxFuture<io::Result<Vec<SocketAddr>>> + Send + Sync>;
+
+fn system_resolver() -> Resolver {
+    Arc::new(|host, port| Box::pin(async move { dial::resolve(&host, port).await }))
+}
+
 /// The keep-alive upstream client: one pool per client, one socket per in-flight request.
 pub struct UpstreamClient {
     env: Env,
@@ -1247,6 +1258,7 @@ pub struct UpstreamClient {
     idle: Duration,
     idle_ttl: Duration,
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
+    resolver: Resolver,
 }
 
 impl UpstreamClient {
@@ -1257,6 +1269,7 @@ impl UpstreamClient {
             idle: cfg.idle,
             idle_ttl: IDLE_CONN_TTL,
             pool: Arc::new(Mutex::new(HashMap::new())),
+            resolver: system_resolver(),
         }
     }
 
@@ -1269,7 +1282,14 @@ impl UpstreamClient {
             idle,
             idle_ttl: IDLE_CONN_TTL,
             pool: Arc::new(Mutex::new(HashMap::new())),
+            resolver: system_resolver(),
         }
+    }
+
+    /// The same client resolving host names through `resolver`.
+    pub fn with_resolver(mut self, resolver: Resolver) -> UpstreamClient {
+        self.resolver = resolver;
+        self
     }
 
     /// Sends one request upstream: one attempt, then one retry on a fresh, unpooled connection
@@ -1451,44 +1471,47 @@ impl UpstreamClient {
         Ok((Box::new(stream), dial))
     }
 
-    /// DNS, then one TCP dial per resolved address until one connects; the peer of a failure is
-    /// the last address tried.
+    /// DNS, then the resolved addresses raced; the peer of a failure is the last address tried.
     async fn dial_tcp(&self, host: &str, port: u16) -> Result<(TcpStream, Dial), DialError> {
         let mut dial = Dial::default();
         let started = Instant::now();
-        let addrs: Vec<SocketAddr> = lookup_host((host, port))
+        let addrs = (self.resolver)(host.to_owned(), port)
             .await
             .map_err(|error| DialError {
                 error,
-                trace: Trace::default().at(Phase::Dns),
-            })?
-            .collect();
+                trace: Trace::default().at(Phase::Dns).toward(Target::Api),
+            })?;
         dial.dns_ms = Some(elapsed_ms(started));
-        let mut last = DialError {
-            error: io::Error::new(ErrorKind::NotFound, "the host has no address"),
-            trace: dial.trace(false, Phase::Dns),
-        };
         let started = Instant::now();
-        for addr in addrs {
-            dial.peer = Some(addr);
-            let failed_at = dial.trace(false, Phase::Connect);
-            match TcpStream::connect(addr)
-                .await
-                .and_then(|tcp| tcp.set_nodelay(true).map(|()| tcp))
-            {
-                Ok(tcp) => {
-                    dial.connect_ms = Some(elapsed_ms(started));
-                    return Ok((tcp, dial));
-                }
-                Err(error) => {
-                    last = DialError {
-                        error,
-                        trace: failed_at,
-                    }
-                }
+        let raced = dial::race(
+            dial::interleave(addrs),
+            dial::STAGGER,
+            dial::ATTEMPT_DEADLINE,
+            |addr| async move {
+                let tcp = TcpStream::connect(addr).await?;
+                tcp.set_nodelay(true)?;
+                Ok(tcp)
+            },
+        )
+        .await;
+        match raced {
+            Ok((tcp, peer)) => {
+                dial.peer = Some(peer);
+                dial.connect_ms = Some(elapsed_ms(started));
+                Ok((tcp, dial))
+            }
+            Err(failure) => {
+                dial.peer = failure.last;
+                let phase = match failure.last {
+                    Some(_) => Phase::Connect,
+                    None => Phase::Dns,
+                };
+                Err(DialError {
+                    error: failure.error,
+                    trace: dial.trace(false, phase).toward(Target::Api),
+                })
             }
         }
-        Err(last)
     }
 
     /// Sends one request on one connection and hands back the answer with its connection guard.
