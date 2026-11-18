@@ -51,16 +51,20 @@ const CH={metric:'req',focus:null,hover:null};
 const CM={
  req:{label:'Requests',val:b=>b.n,agg:bs=>sum(bs.map(b=>b.n)),f:v=>fmt(v),up:null,stack:1},
  tok:{label:'Tokens',val:b=>b.tok,agg:bs=>sum(bs.map(b=>b.tok)),f:v=>fmt(v),up:null,stack:1},
- lat:{label:'Time to first token',val:b=>b.p50||0,agg:bs=>wavg(bs,b=>b.p50||0,b=>b.n)||0,f:v=>Math.round(v)+'<small>ms p50</small>',up:false},
+ lat:{label:'Time to first token',val:b=>num(b.p50),agg:bs=>wavg(bs.filter(x=>num(x.p50)!=null),x=>num(x.p50),x=>x.n),f:v=>(num(v)==null?'—':Math.round(v))+'<small>ms p50</small>',up:false},
  err:{label:'Errors',val:b=>b.err,agg:bs=>sum(bs.map(b=>b.err)),f:v=>fmt(v),up:false,stack:1},
  cost:{label:'Est. cost',val:b=>b.cost||0,agg:bs=>sum(bs.map(b=>b.cost||0)),f:v=>usd(v),up:null,stack:1}
 };
-function mtabs(){const b=ser().b,t=Math.floor(b.length/3);return `<div class="mtabs" role="tablist">${Object.entries(CM).filter(([k])=>k!=='cost'||!liveRange()).map(([k,c])=>`<button class="mtab" role="tab" data-metric="${k}" aria-selected="${k===CH.metric}"><div class="k">${c.label}</div><div class="v">${c.f(c.agg(b))}${deltaH(c.agg(b.slice(-t)),c.agg(b.slice(-2*t,-t)),c.up)}</div></button>`).join('')}</div>`}
-function provBucket(x,p){const o={n:0,tok:0,err:0,cost:0,w:0};ser().mn.forEach(m=>{if(provOf(m)!==p)return;const k=x.byM[m];if(!k)return;o.n+=k.n;o.tok+=k.tok;o.err+=k.err;o.cost+=k.cost||0;o.w+=(k.p50||0)*k.n});o.p50=o.n?o.w/o.n:0;return o}
+/* live latency reads the state's window percentiles, which rank every request together; the
+ chart keeps the bucket values, where a bucket without a first-token time is a gap */
+const liveLatP=()=>({p50:num(RCNT().ttft_p50),p95:num(RCNT().ttft_p95)});
+function mtabs(){const b=ser().b,t=Math.floor(b.length/3);return `<div class="mtabs" role="tablist">${Object.entries(CM).filter(([k])=>k!=='cost'||!liveRange()).map(([k,c])=>{const wl=k==='lat'&&liveRange(),lat=wl?liveLatP():null,v=wl?lat.p50:c.agg(b),d=wl?(lat.p95!=null?`<span class="delta flat" title="p95 over the last 15 minutes">p95 ${Math.round(lat.p95)} ms</span>`:''):deltaH(c.agg(b.slice(-t)),c.agg(b.slice(-2*t,-t)),c.up);
+ return `<button class="mtab" role="tab" data-metric="${k}" aria-selected="${k===CH.metric}"><div class="k">${c.label}</div><div class="v">${c.f(v)}${d}</div></button>`}).join('')}</div>`}
+function provBucket(x,p){const o={n:0,tok:0,err:0,cost:0,w:0,tw:0};ser().mn.forEach(m=>{if(provOf(m)!==p)return;const k=x.byM[m];if(!k)return;o.n+=k.n;o.tok+=k.tok;o.err+=k.err;o.cost+=k.cost||0;if(num(k.p50)!=null){o.w+=k.p50*k.n;o.tw+=k.n}});o.p50=o.tw?o.w/o.tw:null;return o}
 const serProvs=()=>[...new Set(ser().mn.map(provOf))].sort((a,b)=>(PORDER.indexOf(a)<0?9:PORDER.indexOf(a))-(PORDER.indexOf(b)<0?9:PORDER.indexOf(b)));
-function provTotals(metric){const t={},S=ser();serProvs().forEach(p=>{const mb=S.b.map(x=>provBucket(x,p));t[p]=metric==='lat'?(CM.lat.agg(mb)||0):sum(mb.map(x=>CM[metric].val(x)))});return t}
+function provTotals(metric){const t={},S=ser();serProvs().forEach(p=>{const mb=S.b.map(x=>provBucket(x,p));t[p]=metric==='lat'?CM.lat.agg(mb):sum(mb.map(x=>CM[metric].val(x)))});return t}
 function bars(){const t=provTotals(CH.metric),max=Math.max(1,...Object.values(t)),ps=serProvs();
- return `<div class="k"><span>By provider</span><span class="faint">${CH.focus?'click again for all':'click to focus'}</span></div><div class="bars">${ps.length?ps.slice().sort((a,b)=>t[b]-t[a]).map(p=>`<button class="bar${CH.focus&&CH.focus!==p?' off':''}${CH.focus===p?' on':''}" data-focus="${esc(p)}"><i data-css="width:${(t[p]/max*100).toFixed(1)}%;background:color-mix(in srgb,${provCol(p)} 24%,transparent)"></i><span>${swp(p)}<span>${esc(provName(p))}</span></span><span class="n">${CH.metric==='lat'?Math.round(t[p])+' ms':CH.metric==='cost'?usd(t[p]):fmt(t[p])}</span></button>`).join(''):'<div class="faint pad-s">No traffic</div>'}</div>`}
+ return `<div class="k"><span>By provider</span><span class="faint">${CH.focus?'click again for all':'click to focus'}</span></div><div class="bars">${ps.length?ps.slice().sort((a,b)=>t[b]-t[a]).map(p=>`<button class="bar${CH.focus&&CH.focus!==p?' off':''}${CH.focus===p?' on':''}" data-focus="${esc(p)}"><i data-css="width:${((t[p]||0)/max*100).toFixed(1)}%;background:color-mix(in srgb,${provCol(p)} 24%,transparent)"></i><span>${swp(p)}<span>${esc(provName(p))}</span></span><span class="n">${CH.metric==='lat'?(num(t[p])!=null?Math.round(t[p])+' ms':'—'):CH.metric==='cost'?usd(t[p]):fmt(t[p])}</span></button>`).join(''):'<div class="faint pad-s">No traffic</div>'}</div>`}
 function smooth(p){if(p.length<2)return '';let d=`M${p[0][0].toFixed(1)},${p[0][1].toFixed(1)}`;for(let i=0;i<p.length-1;i++){const[x0,y0]=p[i],[x1,y1]=p[i+1],cx=((x0+x1)/2).toFixed(1);d+=` C${cx},${y0.toFixed(1)} ${cx},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`}return d}
 function niceMax(v){if(v<=0)return 1;const p=Math.pow(10,Math.floor(Math.log10(v))),n=v/p;return (n<=1?1:n<=2?2:n<=2.5?2.5:n<=5?5:10)*p}
 function drawChart(){const svg=$('#chart');if(!svg)return;const W=svg.clientWidth;if(!W)return;const H=240,pl=46,pr=14,pt=10,pb=26;
@@ -76,13 +80,18 @@ function drawChart(){const svg=$('#chart');if(!svg)return;const W=svg.clientWidt
  [0,Math.floor(N/3),Math.floor(2*N/3),N-1].forEach((i,j)=>{g+=`<text class="ax" x="${x(i).toFixed(1)}" y="${H-6}" text-anchor="${j===0?'start':j===3?'end':'middle'}">${j===3?'now':tickLabel(b[i].t)}</text>`});
  if(stacked){let base=b.map(()=>0);layers.forEach(L=>{const top=L.v.map((v,i)=>base[i]+v),f=top.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`),r=base.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).reverse();
   g+=`<path d="M${f.join(' L')} L${r.join(' L')}Z" fill="${provCol(L.id)}" fill-opacity=".55"/><path d="M${f.join(' L')}" fill="none" stroke="${provCol(L.id)}" stroke-width="1.5" stroke-linejoin="round"/>`;base=top})}
- else{const pts=data.map((v,i)=>[x(i),y(v)]),line=smooth(pts);
-  g+=`<path d="${line} L${x(N-1).toFixed(1)},${y(0).toFixed(1)} L${x(0).toFixed(1)},${y(0).toFixed(1)} Z" fill="url(#cg)"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`;
-  g+=`<circle cx="${x(N-1).toFixed(1)}" cy="${y(data[N-1]).toFixed(1)}" r="3.5" fill="${color}" stroke="var(--surface)" stroke-width="2"/>`}
+ else{const runs=[];let cur=[];
+  data.forEach((v,i)=>{if(num(v)!=null)cur.push([x(i),y(v)]);else if(cur.length){runs.push(cur);cur=[]}});
+  if(cur.length)runs.push(cur);
+  const whole=runs.length===1&&runs[0].length===N,line=runs.map(r=>smooth(r)).join('');
+  if(whole)g+=`<path d="${line} L${x(N-1).toFixed(1)},${y(0).toFixed(1)} L${x(0).toFixed(1)},${y(0).toFixed(1)} Z" fill="url(#cg)"/>`;
+  if(line)g+=`<path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>`;
+  if(num(data[N-1])!=null)g+=`<circle cx="${x(N-1).toFixed(1)}" cy="${y(data[N-1]).toFixed(1)}" r="3.5" fill="${color}" stroke="var(--surface)" stroke-width="2"/>`}
  const tip=$('#tip');
- if(CH.hover!=null){const i=CH.hover;g+=`<line x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${pt}" y2="${H-pb}" stroke="var(--faint)" stroke-dasharray="3 3"/><circle cx="${x(i).toFixed(1)}" cy="${y(data[i]).toFixed(1)}" r="4" fill="var(--surface)" stroke="${color}" stroke-width="2"/>`;
-  const bk=b[i],rows=ps.map(p=>({p,v:val(bk,p)})).filter(r=>r.v>0&&(!CH.focus||r.p===CH.focus)).sort((a,b)=>b.v-a.v);
-  const f=v=>CH.metric==='lat'?Math.round(v)+' ms':CH.metric==='cost'?usd(v):fmt(v);
+ if(CH.hover!=null){const i=CH.hover;g+=`<line x1="${x(i).toFixed(1)}" x2="${x(i).toFixed(1)}" y1="${pt}" y2="${H-pb}" stroke="var(--faint)" stroke-dasharray="3 3"/>`;
+  if(num(data[i])!=null)g+=`<circle cx="${x(i).toFixed(1)}" cy="${y(data[i]).toFixed(1)}" r="4" fill="var(--surface)" stroke="${color}" stroke-width="2"/>`;
+  const bk=b[i],rows=ps.map(p=>({p,v:val(bk,p),n:provBucket(bk,p).n})).filter(r=>r.v>0||(CH.metric==='lat'&&r.n>0)).filter(r=>!CH.focus||r.p===CH.focus).sort((a,b)=>(b.v||0)-(a.v||0));
+  const f=v=>CH.metric==='lat'?(num(v)==null?'—':Math.round(v)+' ms'):CH.metric==='cost'?usd(v):fmt(v);
   setHtml(tip,`<div class="h">${longBuckets()?tickLabel(bk.t):clock(bk.t)+'–'+clock(bk.t+S.bw).slice(3)}</div>${rows.map(r=>`<div class="r"><span>${swp(r.p)}${esc(provName(r.p))}</span><span>${f(r.v)}</span></div>`).join('')||'<div class="r"><span>No requests</span><span></span></div>'}<div class="r tot"><span>${CH.focus?esc(provName(CH.focus)):'All providers'}</span><span>${f(data[i])}</span></div>`);
   const rect=svg.getBoundingClientRect(),left=x(i)*rect.width/W;tip.classList.add('on');const tw=tip.offsetWidth;tip.style.left=Math.max(0,left>rect.width/2?left-tw-14:left+14)+'px'}
  else tip.classList.remove('on');

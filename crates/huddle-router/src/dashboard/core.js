@@ -154,13 +154,14 @@ function buildModels(){
   MODELS=Object.entries(g).map(([id,rs])=>{const tt=rs.filter(r=>r.ttft!=null).map(r=>r.ttft);return {id,lane:rs[0].lane,n:rs.length,err:rs.filter(isErr).length,p50:pct(tt,.5),p95:pct(tt,.95),speed:null,tin:tokInOf(rs),fresh:sum(rs.map(r=>n0(r.in))),cw:sum(rs.map(r=>n0(r.cw))),cr:sum(rs.map(r=>n0(r.cr))),out:tokOutOf(rs),sess:new Set(rs.map(r=>r.sess).filter(Boolean)).size,last:rs[rs.length-1].t}})}
  const b=SNAP.buckets&&typeof SNAP.buckets==='object'?SNAP.buckets:{};
  BW=num(b.width_ms)||3e4;const end=num(b.end_ms)||NOW;
- BK=Array.from({length:30},(_,i)=>({n:0,tok:0,err:0,p50:0,w:0,byM:{},t:end-(30-i)*BW}));
+ BK=Array.from({length:30},(_,i)=>({n:0,tok:0,err:0,p50:null,w:0,tw:0,byM:{},t:end-(30-i)*BW}));
  const names=new Set(MODELS.map(m=>m.id));
  for(const [m,list] of Object.entries(b.models&&typeof b.models==='object'?b.models:{})){
   names.add(m);const l=arr(list).slice(-30),off=30-l.length;
-  l.forEach((x,j)=>{const k=BK[off+j],o={n:n0(x&&x.n),err:n0(x&&x.err),tok:n0(x&&x.tok_in)+n0(x&&x.tok_out),p50:n0(x&&x.ttft_p50)};k.byM[m]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;k.w+=o.p50*o.n});
+  l.forEach((x,j)=>{const k=BK[off+j],o={n:n0(x&&x.n),err:n0(x&&x.err),tok:n0(x&&x.tok_in)+n0(x&&x.tok_out),p50:num(x&&x.ttft_p50)};k.byM[m]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;if(o.p50!=null){k.w+=o.p50*o.n;k.tw+=o.n}});
  }
- BK.forEach(k=>{k.p50=k.n?k.w/k.n:0});
+ /* p50 stays null when no request in the bucket had a first token: unknown is never 0 */
+ BK.forEach(k=>{k.p50=k.tw?k.w/k.tw:null});
  MN=[...names].filter(Boolean).sort();COLOR={};MN.forEach((m,i)=>{COLOR[m]='var(--c'+(i%6+1)+')'});
 }
 function buildLanes(){

@@ -232,6 +232,22 @@ fn model_row(model: &str, series: &ModelSeries, start: u64) -> Option<ModelRow> 
     Some(row)
 }
 
+/// The window's first-token percentiles over every model's samples together, `(p50, p95)`.
+pub fn window_ttft(
+    models: &HashMap<String, ModelSeries>,
+    now_ms: u64,
+) -> (Option<u64>, Option<u64>) {
+    let since = now_ms.saturating_sub(WINDOW_MS);
+    let mut ttfts: Vec<u64> = models
+        .values()
+        .flat_map(|series| series.samples.iter())
+        .filter(|sample| sample.at_ms >= since)
+        .filter_map(|sample| sample.ttft_ms)
+        .collect();
+    ttfts.sort_unstable();
+    (percentile(&ttfts, 50), percentile(&ttfts, 95))
+}
+
 /// Output tokens per second between the first byte and the end; unknown without tokens or time.
 fn speed(sample: &Sample) -> Option<u64> {
     let streaming = sample.dur_ms.checked_sub(sample.ttft_ms?)?;
@@ -361,6 +377,53 @@ mod tests {
         assert_eq!(row.tokens_out, 2000);
         assert_eq!(row.sessions, 2);
         assert_eq!(row.last_ms, T0 + 20_000);
+    }
+
+    #[test]
+    fn window_ttft_ranks_every_model_together() {
+        let mut models: HashMap<String, ModelSeries> = HashMap::new();
+        let mut a = ModelSeries::default();
+        for n in 0..9u64 {
+            a.push("zai", sample(T0 + n));
+        }
+        models.insert("a".to_owned(), a);
+        let mut b = ModelSeries::default();
+        b.push(
+            "kimi",
+            Sample {
+                ttft_ms: Some(5000),
+                ..sample(T0 + 9)
+            },
+        );
+        models.insert("b".to_owned(), b);
+        assert_eq!(window_ttft(&models, T0 + 10), (Some(100), Some(5000)));
+        let mut old = ModelSeries::default();
+        old.push(
+            "kimi",
+            Sample {
+                ttft_ms: Some(9000),
+                ..sample(T0 - WINDOW_MS)
+            },
+        );
+        models.insert("c".to_owned(), old);
+        assert_eq!(
+            window_ttft(&models, T0 + 10),
+            (Some(100), Some(5000)),
+            "the sample older than the window adds nothing"
+        );
+    }
+
+    #[test]
+    fn window_ttft_is_null_without_first_token_times() {
+        let models = one(
+            "m",
+            "zai",
+            vec![Sample {
+                ttft_ms: None,
+                ..sample(T0)
+            }],
+        );
+        assert_eq!(window_ttft(&models, T0 + 1), (None, None));
     }
 
     #[test]

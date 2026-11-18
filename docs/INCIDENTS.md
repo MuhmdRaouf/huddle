@@ -762,3 +762,20 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a token cell prints a number only when the row recorded tokens; an unknown count
   reads "not recorded", and a recorded zero still reads 0. Totals rows carry an `n_unknown`
   count, and search rows a `usage_known` flag.
+
+## 2026-11-18, the Overview's live p50 was an average of the models' p50 values
+
+- **What happened:** the Overview's time-to-first-token number on the live range was a
+  count-weighted mean of the per-model rows' own p50, with a p95 built the same way. Nine fast
+  requests on one model and one slow request on another showed a p95 near the fast model's,
+  hiding the one request a user was actually waiting on. The chart drew a bucket whose requests
+  had no first-token time as 0 ms, so unknown read as instant.
+- **Cause:** percentiles cannot be combined from the groups' percentiles: the Overview averaged
+  `ModelRow` p50 and p95 weighted by request counts instead of ranking the window's requests
+  together.
+- **Guard:** crates/huddle-router/tests/x81_window_latency.rs:x81_percentiles_are_over_every_request,
+  crates/huddle-router/tests/x81_window_latency.rs:x81_no_first_token_time_is_null,
+  crates/huddle-router/tests/x81_window_latency.rs:x81_overview_reads_the_window_percentiles
+- **Rule:** the snapshot carries `recent_counts.ttft_p50` and `recent_counts.ttft_p95`, which rank
+  every request of the 15-minute window in one pass; the Overview reads them, and a bucket without
+  a first-token time is a gap in the chart, never 0.

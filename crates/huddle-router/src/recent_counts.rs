@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::live_view::{LaneRow, RecentRow};
-use crate::stats::{ModelSeries, WINDOW_MS};
+use crate::stats::{ModelSeries, WINDOW_MS, window_ttft};
 
 const CLIENT_LEFT: u16 = 499;
 
@@ -16,6 +16,10 @@ pub struct RecentCounts {
     /// Finished requests in the window that failed on the lane's side: an error status (400 or more,
     /// not 499) or none at all (0).
     pub failed_15m: u32,
+    /// First-token p50 over every finished request in the window, all models ranked together.
+    pub ttft_p50: Option<u64>,
+    /// First-token p95 over the same requests.
+    pub ttft_p95: Option<u64>,
     /// Finished requests in the window, by the session that sent them.
     pub by_session: BTreeMap<String, SessionCounts>,
 }
@@ -46,7 +50,12 @@ fn is_error(status: u16) -> bool {
 /// models are tracked, so a request past either limit is not counted.
 pub fn count(models: &HashMap<String, ModelSeries>, now_ms: u64) -> RecentCounts {
     let since = now_ms.saturating_sub(WINDOW_MS);
-    let mut counts = RecentCounts::default();
+    let (ttft_p50, ttft_p95) = window_ttft(models, now_ms);
+    let mut counts = RecentCounts {
+        ttft_p50,
+        ttft_p95,
+        ..RecentCounts::default()
+    };
     for sample in models
         .values()
         .flat_map(|series| series.samples.iter())
