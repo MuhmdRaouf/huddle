@@ -66,13 +66,16 @@ build; on Windows, run Claude Code and huddle inside WSL.
 2. Run `/huddle:update`. It asks GitHub for the latest published release. When that
    release is newer than the installed binary it downloads it, checks it against
    `SHA256SUMS`, switches the `huddle` link and hands the running router to the new binary
-   without dropping a connection. It never builds, and it exits 0 in every case below.
+   without dropping a connection. It never builds. It exits 0 in every case below except
+   the last one.
 3. It prints one of:
    - `huddle 0.0.6 → 0.0.7`, plus `Plugin is 0.0.7: run /plugin to update it too.` when the
      installed binary is newer than the plugin;
-   - `huddle 0.0.6 is the latest published version. Nothing to update.`, whether or not the
-     plugin is ahead;
+   - `huddle 0.0.6 is the latest published version. Nothing to update.` when the plugin is
+     not ahead;
    - `huddle: could not check for updates (GitHub unreachable). You stay on 0.0.6.`
+   - `huddle: the binary is 0.0.6 but the plugin is 0.0.7, and no newer release is published.
+     Run /huddle:setup to build 0.0.7.`, exit 1: the plugin is ahead of the binary.
 
    A failed checksum installs nothing and leaves the old binary in place. It does not touch
    `settings.json`.

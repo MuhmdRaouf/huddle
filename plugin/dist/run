@@ -5,7 +5,8 @@
 # cargo while no release is published. The word `update` asks GitHub for the latest published
 # release and never builds: when that release is newer than the installed binary it downloads
 # it, switches the link, hands the running router over and prints the version change. It exits 0
-# for "nothing to update" and "GitHub unreachable", and leaves settings.json alone.
+# for "nothing to update" and "GitHub unreachable", exits 1 when the plugin is newer than the
+# installed binary and no newer release is published, and leaves settings.json alone.
 # Every other word runs the installed binary. A hook does nothing and exits 0 until
 # /huddle:setup has installed a binary.
 # HUDDLE_DOWNLOAD_BASE and HUDDLE_LATEST_URL move the release URLs for tests.
@@ -248,6 +249,10 @@ if [ "$word" = update ]; then
       router_running && "$target" router start >/dev/null
       printf 'huddle %s → %s\n' "$running_version" "$version"
       exit 0
+    fi
+    if newer "$plugin_version" "$from"; then
+      printf 'huddle: the binary is %s but the plugin is %s, and no newer release is published. Run /huddle:setup to build %s.\n' "$from" "$plugin_version" "$plugin_version" >&2
+      exit 1
     fi
     printf 'huddle %s is the latest published version. Nothing to update.\n' "$version"
     exit 0

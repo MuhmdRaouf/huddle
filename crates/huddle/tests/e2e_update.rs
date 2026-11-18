@@ -181,17 +181,37 @@ fn e3_update_nothing_newer_says_so_and_does_nothing() {
 fn u1_update_says_only_the_latest_published_version() {
     let home = TempHome::new();
     let root = home.root().to_path_buf();
+    let pinned = pinned_version();
+    install(&root, &pinned);
+    let base = fake_release(&root, &pinned, false);
+
+    let out = update(&home, &base, &latest_url(&root, &pinned));
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        stdout_of(&out),
+        format!("huddle {pinned} is the latest published version. Nothing to update.\n")
+    );
+    assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{pinned}")));
+}
+
+#[test]
+fn x12_plugin_ahead_of_the_binary_names_both_versions_and_exits_1() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let plugin = pinned_version();
     install(&root, OLD);
     let base = fake_release(&root, OLD, false);
 
     let out = update(&home, &base, &latest_url(&root, OLD));
 
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(
-        stdout_of(&out),
-        format!("huddle {OLD} is the latest published version. Nothing to update.\n")
-    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains(OLD), "{stderr}");
+    assert!(stderr.contains(&plugin), "{stderr}");
+    assert!(stderr.contains("/huddle:setup"), "{stderr}");
     assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{OLD}")));
+    assert_eq!(router_calls(&root), "");
 }
 
 #[test]
