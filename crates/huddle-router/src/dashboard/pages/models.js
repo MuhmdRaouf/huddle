@@ -6,7 +6,7 @@ function loadModels(){const q=rangeQuery();if(HM.q===q&&HM.tot&&rfFresh(HM.at))r
  hget(HQ+'totals&by=model&'+q).then(d=>{if(HM.q!==q)return;HM.tot=hmap(d);HM.err=false;paint()},()=>{if(HM.q!==q)return;HM.err=true;paint()})}
 function modelPriced(){const t=HM.tot||{};return rangeRows().map(x=>{const h=t[x.id];return Object.assign({},x,{lane:x.lane||laneOfModel(x.id),cost:h?num(h.cost_usd):null,priced:h?h.priced!==false:true,known:!!h})})}
 const perMillion=x=>x.n&&x.tin+x.out?x.cost/(x.tin+x.out)*1e6:null;
-const modelPrice=x=>!x.known?(HM.err||HM.tot?NA:checking()):costText(x.cost,x.priced);
+const modelPrice=x=>!x.known?(HM.err||HM.tot?NA:checking()):costCell({cost_usd:x.cost,priced:x.priced,unpriced_n:x.priced?0:x.n});
 const modelPer1M=x=>!x.known?(HM.err||HM.tot?NA:checking()):!x.priced?noPrice:perMillion(x)==null?NA:`<span class="mono" title="Cache reads and writes included">${usd(perMillion(x))}</span>`;
 const modelStat=()=>HM.err?`<div class="legendrow badc">Could not load prices. Showing the last data.</div>`:'';
 const modelCols=()=>[
@@ -23,4 +23,4 @@ const modelCols=()=>[
  ...(liveRange()?[{k:'sess',label:'Sessions',num:1,v:x=>x.sess||0,h:x=>x.sess==null?'—':x.sess},
   {k:'last',label:'Last used',num:1,v:x=>-(x.last||0),h:x=>`<span class="muted">${tspan(x.last,'a')}</span>`}]:[])];
 PAGES.models={title:'Models',after:loadModels,body:()=>head('Models',`Every model seen in ${rangeText()}, with latency, cache use, errors and API price.`)+reg('rstat',rangeStatus)+reg('mstat',modelStat)+
- `<div class="card t">${reg('models',()=>table('models',modelCols(),modelPriced(),{stack:1,sort:{k:'n',d:-1},empty:rangeEmpty()}))}<div class="legendrow"><span>API price is what the same tokens cost at list prices, not what a plan charges. A model with no list price says so.</span></div></div>${reg('prices',priceNote)}`};
+ `<div class="card t">${reg('models',()=>{const rows=modelPriced(),un=sum(rows.filter(x=>x.known&&!x.priced).map(x=>x.n));return table('models',modelCols(),rows,{stack:1,sort:{k:'n',d:-1},empty:rangeEmpty()})+(un?`<div class="legendrow"><span>${fmt(un)} requests not priced</span></div>`:'')})}<div class="legendrow"><span>API price is what the same tokens cost at list prices, not what a plan charges. A model with no list price says so.</span></div></div>${reg('prices',priceNote)}`};
