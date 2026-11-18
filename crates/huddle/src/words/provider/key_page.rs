@@ -29,10 +29,10 @@ use tokio::task::JoinSet;
 
 use huddle_catalog::providers::Provider;
 use huddle_config::atomic::write_atomic;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::files::PRIVATE_FILE_MODE;
 use huddle_config::paths::Paths;
-use huddle_jobs::id::now_ms;
 use huddle_keystore::port::{SecretString, is_valid_key};
 
 use super::finish::{KeyVerdict, Outcome, StepName, StepState, store_and_finish};

@@ -12,6 +12,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use huddle_config::clock::{civil_from_days, days_from_civil};
 use huddle_config::files::{DIR_MODE, PRIVATE_DIR_MODE, create_dir};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, GeneralSubtree,
@@ -247,7 +248,12 @@ fn time_unix(tag: u8, value: &[u8]) -> Option<i64> {
     if rest.as_bytes().get(10) != Some(&b'Z') {
         return None;
     }
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
+    Some(
+        days_from_civil(year, u32::from(month), u32::from(day)) * 86_400
+            + hour * 3_600
+            + minute * 60
+            + second,
+    )
 }
 
 fn subject_common_name(tbs: &mut Der<'_>) -> Option<(u8, Vec<u8>)> {
@@ -593,7 +599,12 @@ fn generate(now: SystemTime) -> Result<(KeyPair, Certificate), PkiError> {
 /// The UTC calendar day of `t`, at midnight: rcgen takes a date, and flooring keeps
 /// `not_before <= now` and the life within a day of ten years.
 fn day_of(t: SystemTime) -> (i32, u8, u8) {
-    civil_from_days(unix_seconds(t).div_euclid(86_400))
+    let (year, month, day) = civil_from_days(unix_seconds(t).div_euclid(86_400));
+    (
+        i32::try_from(year).unwrap_or(i32::MAX),
+        u8::try_from(month).unwrap_or(u8::MAX),
+        u8::try_from(day).unwrap_or(u8::MAX),
+    )
 }
 
 /// The seconds since the unix epoch of `t`, negative before the epoch.
@@ -602,40 +613,6 @@ fn unix_seconds(t: SystemTime) -> i64 {
         Ok(since_epoch) => since_epoch.as_secs() as i64,
         Err(e) => -(e.duration().as_secs() as i64),
     }
-}
-
-/// The (year, month, day) of the whole days since the unix epoch.
-fn civil_from_days(days: i64) -> (i32, u8, u8) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    };
-    (
-        (if month <= 2 { year + 1 } else { year }) as i32,
-        month as u8,
-        day as u8,
-    )
-}
-
-/// The whole days since the unix epoch of a UTC (year, month, day) date.
-fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let year_of_era = y - era * 400;
-    let month_prime = i64::from(if month > 2 { month - 3 } else { month + 9 });
-    let day_of_year = (153 * month_prime + 2) / 5 + i64::from(day) - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }
 
 /// Writes `huddle-ca.pem` from `huddle-ca-key.pem` as it stands when it is missing or differs, so the two files

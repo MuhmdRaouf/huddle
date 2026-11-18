@@ -1,23 +1,15 @@
 //! huddle-jobs: id.
 
+use huddle_config::clock::{civil_from_days, days_from_civil, iso_utc_ms};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Crockford base32, lowercase: no i, l, o or u, so ids survive being read aloud or retyped.
 const BASE32: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 /// Milliseconds in one day.
 const MS_PER_DAY: u64 = 86_400_000;
-
-/// Milliseconds since the Unix epoch; 0 when the clock is before it.
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// "<yymmdd UTC>-<6 chars of 0123456789abcdefghjkmnpqrstvwxyz>", each char a random byte mod 32.
 pub fn new_job_id(now_ms: u64) -> std::io::Result<String> {
@@ -55,13 +47,7 @@ pub fn new_session_id() -> std::io::Result<String> {
 
 /// "2026-11-09T10:00:00.000Z"
 pub fn iso_ms(ms: u64) -> String {
-    let (year, month, day) = civil_from_days((ms / MS_PER_DAY) as i64);
-    let rest = ms % MS_PER_DAY;
-    let hour = rest / 3_600_000;
-    let minute = (rest % 3_600_000) / 60_000;
-    let second = (rest % 60_000) / 1000;
-    let milli = rest % 1000;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milli:03}Z")
+    iso_utc_ms(ms)
 }
 
 /// Inverse of iso_ms; None for anything else. Month 1..=12, day 1..=31, hour <24, minute and
@@ -148,33 +134,4 @@ fn digits(text: &str) -> Option<u32> {
         return None;
     }
     text.parse().ok()
-}
-
-/// The days-to-civil conversion (Howard Hinnant's algorithm): day 0 is 1970-01-01.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (y + i64::from(m <= 2), m, d)
-}
-
-/// The civil-to-days conversion, the inverse of civil_from_days.
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = if m > 2 {
-        i64::from(m) - 3
-    } else {
-        i64::from(m) + 9
-    };
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }

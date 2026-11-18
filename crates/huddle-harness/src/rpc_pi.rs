@@ -8,11 +8,12 @@ use crate::rpc_common::{
     count_of, describe_exit, reported_model, text_of,
 };
 use crate::table::{RunEvent, RunStats, WireOutput, first_string_value};
+use huddle_config::clock::now_ms;
 use huddle_procs::group::{group_alive, signal_group};
 use huddle_procs::stream::ProcExit;
 use serde_json::Value;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How long the handshake waits for the killed group to empty, signalling again while a member
 /// lasts: the kill's group scan can miss a child forked in the middle of it.
@@ -574,12 +575,4 @@ pub fn output(session_id: &str, tally: &Tally, span_ms: u64) -> WireOutput {
             api_error_status: leading_status(&tally.last_error),
         },
     }
-}
-
-/// Epoch milliseconds now; a clock before the epoch reads as 0.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_millis() as u64)
-        .unwrap_or(0)
 }

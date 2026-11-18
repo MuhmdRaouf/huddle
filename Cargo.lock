@@ -696,6 +696,7 @@ dependencies = [
 name = "huddle-sessions"
 version = "0.0.9"
 dependencies = [
+ "huddle-config",
  "huddle-testkit",
  "serde",
  "serde_json",

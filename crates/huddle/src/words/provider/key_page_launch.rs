@@ -7,10 +7,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use huddle_catalog::providers::Provider;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::files::{DIR_MODE, create_dir};
 use huddle_config::paths::Paths;
-use huddle_jobs::id::now_ms;
 use huddle_procs::detached::{DetachSpec, start_detached_with_input};
 use huddle_procs::live::is_alive;
 

@@ -2,10 +2,11 @@
 
 use crate::checks;
 use crate::git::{self, GitError};
-use crate::id::{iso_ms, now_ms};
+use crate::id::iso_ms;
 use crate::model::{Decision, Job, JobState, wrong_state_text};
 use crate::store::{JobStore, StoreError};
 use crate::verify;
+use huddle_config::clock::now_ms;
 use std::fmt;
 use std::path::Path;
 

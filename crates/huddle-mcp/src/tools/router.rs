@@ -10,10 +10,11 @@ use rmcp::schemars::{self, JsonSchema};
 use rmcp::{ErrorData, Json, tool, tool_router};
 use serde::{Deserialize, Serialize};
 
-use super::usage::{RangeInfo, UsageArgs, now_ms, range_of};
+use super::usage::{RangeInfo, UsageArgs, range_of};
 use crate::router_log::{Kind, Query, lines_of, window_ms};
 use crate::server::HuddleServer;
 use crate::sources::Sources;
+use huddle_config::clock::now_ms;
 
 const START_COMMAND: &str = "huddle router start";
 const EVENTS_SHOWN: usize = 5;

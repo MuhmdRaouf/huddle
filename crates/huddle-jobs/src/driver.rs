@@ -2,7 +2,7 @@
 
 use crate::checks;
 use crate::git::{self, GitError};
-use crate::id::{iso_ms, now_ms};
+use crate::id::iso_ms;
 use crate::liveness::{self, ProcessRecord};
 use crate::model::{
     self, Access, Attempt, AttemptKind, AttemptOutcome, Decision, Job, JobEvent, JobState,
@@ -11,6 +11,7 @@ use crate::overview;
 use crate::report;
 use crate::store::{JobStore, StoreError};
 use crate::verify;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_harness::env::harness_env;

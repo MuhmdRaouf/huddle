@@ -1,8 +1,9 @@
 //! omp's RPC reader: the frame decoder with v2 `rpc_chunk` reassembly, and the handshake that
 //! negotiates protocol 2, sets the event filter and reads the session state.
 
+use huddle_config::clock::now_ms;
 use serde_json::{Map, Value};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use huddle_procs::stream::ProcExit;
 
@@ -944,12 +945,4 @@ pub fn output(session_id: Option<&str>, tally: &Tally, last: &OmpTurn, span_ms: 
             api_error_status,
         },
     }
-}
-
-/// Epoch milliseconds now; a clock before the epoch reads as 0.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_millis() as u64)
-        .unwrap_or(0)
 }

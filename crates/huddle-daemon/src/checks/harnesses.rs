@@ -84,7 +84,7 @@ pub fn read(env: &Env, paths: &Paths) -> HarnessesReport {
         all_entries(&paths.config_dir.join("harnesses.toml")).unwrap_or_else(|_| builtin());
     HarnessesReport {
         state: Phase::Ready,
-        checked_ms: huddle_jobs::id::now_ms(),
+        checked_ms: huddle_config::clock::now_ms(),
         rows: check_all(&entries, env).iter().map(row).collect(),
     }
 }

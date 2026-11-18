@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use huddle_catalog::providers::providers;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_jobs::id::now_ms;
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
 use huddle_router::dashboard::{DashboardInputs, Machine};

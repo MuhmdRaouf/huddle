@@ -1,12 +1,13 @@
 //! huddle-jobs: cancel.
 
-use crate::id::{iso_ms, now_ms};
+use crate::id::iso_ms;
 use crate::liveness::{driver_record_path, read_record, reap_harness};
 use crate::model::{
     AttemptOutcome, Decision, Job, JobEvent, JobState, next_state, wrong_state_text,
 };
 use crate::store::{JobStore, StoreError};
 use huddle_config::atomic::write_atomic;
+use huddle_config::clock::now_ms;
 use huddle_procs::group::terminate_group;
 use huddle_procs::live::process_alive;
 use std::fmt;

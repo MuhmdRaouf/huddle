@@ -1,5 +1,7 @@
 //! RFC 3339 UTC timestamps (`2026-11-11T11:43:01.903Z`) as epoch milliseconds.
 
+use huddle_config::clock::days_from_civil;
+
 /// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z`; anything else is `None`.
 pub fn parse_iso_ms(text: &str) -> Option<u64> {
     let text = text.strip_suffix('Z')?;
@@ -28,19 +30,9 @@ pub fn parse_iso_ms(text: &str) -> Option<u64> {
             format!("{head:0<3}").parse().ok()?
         }
     };
-    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    let days = days_from_civil(year, u32::try_from(month).ok()?, u32::try_from(day).ok()?);
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
     u64::try_from(seconds * 1_000 + millis).ok()
-}
-
-/// Days since 1970-01-01 in the proleptic Gregorian calendar.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let shifted_month = (month + 9) % 12;
-    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use std::io::Write;
 
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::accept::{self, AcceptError};
@@ -9,7 +10,6 @@ use huddle_jobs::checks;
 use huddle_jobs::checks_render;
 use huddle_jobs::driver;
 use huddle_jobs::git::{self, GitError};
-use huddle_jobs::id::now_ms;
 use huddle_jobs::liveness;
 use huddle_jobs::model::Job;
 use huddle_jobs::render;

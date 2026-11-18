@@ -10,10 +10,11 @@ use huddle_config::paths::Paths;
 
 use crate::checks::{self, Checks};
 use crate::driver::{self, DriveError, SubmitInput};
-use crate::id::{new_job_id, now_ms};
+use crate::id::new_job_id;
 use crate::model::{Access, Job};
 use crate::preflight::{self, PreflightError};
 use crate::store::JobStore;
+use huddle_config::clock::now_ms;
 
 /// What a caller asks to start.
 pub struct LaunchRequest {

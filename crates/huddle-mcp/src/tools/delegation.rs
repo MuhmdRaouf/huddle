@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::accept::{self, AcceptError};
@@ -14,7 +15,6 @@ use huddle_jobs::checks::{self, Checks};
 use huddle_jobs::checks_render;
 use huddle_jobs::driver;
 use huddle_jobs::git;
-use huddle_jobs::id::now_ms;
 use huddle_jobs::launch::{LaunchRequest, Launched, launch};
 use huddle_jobs::liveness;
 use huddle_jobs::model::{Access, Job};

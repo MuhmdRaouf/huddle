@@ -690,7 +690,7 @@ fn a_running_job_with_a_live_driver_is_listed() {
         let paths =
             huddle_config::paths::Paths::from_env(&huddle_config::env::Env::with(&borrowed))
                 .expect("paths");
-        let now = huddle_jobs::id::now_ms();
+        let now = huddle_config::clock::now_ms();
         let job = Job {
             id: "j-e2e".to_string(),
             harness: "opencode".to_string(),
@@ -740,7 +740,7 @@ const LOGGED_REQUEST: &str = "req_011CVe2eJoin";
 fn write_session_log(daemon: &Daemon) {
     let dir = daemon.home.root().join(".claude/projects/-tmp-proj");
     std::fs::create_dir_all(&dir).expect("mkdir projects");
-    let at = huddle_jobs::id::iso_ms(huddle_jobs::id::now_ms() - 60_000);
+    let at = huddle_jobs::id::iso_ms(huddle_config::clock::now_ms() - 60_000);
     let line = format!(
         r#"{{"type":"assistant","timestamp":"{at}","cwd":"/tmp/proj","gitBranch":"main","sessionId":"{LOG_SESSION}","requestId":"{LOGGED_REQUEST}","message":{{"model":"claude-opus-5-5","stop_reason":"end_turn","usage":{{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":9}},"content":[{{"type":"text","text":"PRIVATE REPLY TEXT"}}]}}}}"#
     );

@@ -1,11 +1,12 @@
 //! huddle-jobs: return_job.
 
-use crate::id::{iso_ms, now_ms};
+use crate::id::iso_ms;
 use crate::model::{
     Access, Attempt, AttemptKind, Job, JobEvent, JobState, next_state, wrong_state_text,
 };
 use crate::report;
 use crate::store::{JobStore, StoreError};
+use huddle_config::clock::now_ms;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;

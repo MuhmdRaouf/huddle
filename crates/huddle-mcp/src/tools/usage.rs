@@ -1,6 +1,6 @@
 //! `huddle_usage`: tokens, requests, errors and API-price cost from the request history.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use huddle_config::clock::now_ms;
 
 use huddle_catalog::prices::{TokenCounts, cost_usd};
 use huddle_history::{GroupBy, Range, Total};
@@ -190,13 +190,6 @@ pub fn usage(args: &UsageArgs, now_ms: u64, sources: &dyn Sources) -> Result<Usa
         groups,
         total,
     })
-}
-
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[tool_router(router = usage_router, vis = "pub(crate)")]

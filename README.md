@@ -361,7 +361,7 @@ huddle-catalog         provider data and routing.
 huddle-pki             the local CA and the leaf certificates.
 huddle-keystore        keys in the OS store.
 huddle-procs           processes.
-huddle-config          state paths, the config file and the wall clock.
+huddle-config          state paths, the config file and the wall clock and its date math.
 ```
 
 Two crates sit beside the layers and never ship in the binary:
@@ -477,7 +477,7 @@ huddle/
 │   ├── huddle-pki/             # the local CA
 │   ├── huddle-keystore/        # keys in the OS store
 │   ├── huddle-procs/           # processes
-│   ├── huddle-config/          # state paths, config.toml and the clock
+│   ├── huddle-config/          # state paths, config.toml, the clock and its date math
 │   ├── huddle-release/         # release notes, changelog section, size check
 │   └── huddle-testkit/         # temp homes, ports, fakes (dev only)
 ├── plugin/                     # the huddle plugin: commands (including the

@@ -3,12 +3,12 @@
 
 use std::io::Write;
 
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_harness::table::Wire;
 use huddle_harness::user_entries::all_entries;
 use huddle_jobs::git;
-use huddle_jobs::id::now_ms;
 use huddle_jobs::liveness;
 use huddle_jobs::model::Job;
 use huddle_jobs::render;
