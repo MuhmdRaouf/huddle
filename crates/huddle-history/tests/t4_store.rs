@@ -3,7 +3,7 @@ mod common;
 use std::time::Instant;
 
 use common::*;
-use huddle_history::{COLUMNS, Credit, History, Row, Writer};
+use huddle_history::{COLUMNS, Credit, History, Row, VERSION, Writer};
 use huddle_testkit::temp_home::TempHome;
 
 #[test]
@@ -21,7 +21,7 @@ fn t4_open_creates_the_folder_the_file_and_the_schema() {
 }
 
 #[test]
-fn t4_open_sets_wal_and_schema_version_two() {
+fn t4_open_sets_wal_and_the_latest_schema_version() {
     let home = TempHome::new();
     drop(open(&home));
     let raw = rusqlite::Connection::open(db_path(&home)).expect("raw");
@@ -31,7 +31,7 @@ fn t4_open_sets_wal_and_schema_version_two() {
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!((mode.as_str(), version), ("wal", 2));
+    assert_eq!((mode.as_str(), version), ("wal", VERSION));
 }
 
 #[test]
@@ -39,7 +39,8 @@ fn t4_open_refuses_a_newer_schema() {
     let home = TempHome::new();
     drop(open(&home));
     let raw = rusqlite::Connection::open(db_path(&home)).expect("raw");
-    raw.pragma_update(None, "user_version", 3).expect("set");
+    raw.pragma_update(None, "user_version", VERSION + 1)
+        .expect("set");
     drop(raw);
     assert!(History::open(&db_path(&home)).is_err());
 }
@@ -75,6 +76,8 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "upstream_id",
         "stream",
         "router_us",
+        "req_bytes",
+        "resp_bytes",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

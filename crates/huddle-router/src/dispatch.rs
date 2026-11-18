@@ -27,7 +27,9 @@ use crate::server::{
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
 use crate::trace::Trace;
-use crate::upstream::{FailureCode, IDLE_TIMEOUT, RootsSource, UpstreamClient, log_failures};
+use crate::upstream::{
+    FailureCode, IDLE_TIMEOUT, RequestBody, RootsSource, UpstreamClient, log_failures,
+};
 use huddle_catalog::providers::{provider_by_id, provider_ids};
 use huddle_catalog::routing::Route;
 use huddle_config::clock::now_ms;
@@ -699,6 +701,24 @@ impl RequestEvents {
     pub fn note_stream(&self, stream: bool) {
         if let Some(context) = &self.context {
             lock(&context.answer_stats).stream = Some(stream);
+        }
+    }
+
+    /// Keeps the length of the request body about to go upstream.
+    pub fn note_request(&self, body: &RequestBody) {
+        if let Some(context) = &self.context {
+            let len = match body {
+                RequestBody::Whole(bytes) => bytes.len() as u64,
+                RequestBody::Streamed(stream) => stream.len(),
+            };
+            lock(&context.answer_stats).req_bytes = Some(len);
+        }
+    }
+
+    /// Keeps the bytes of the answer handed to the client, read once when the answer ends.
+    pub fn note_answer_bytes(&self, bytes: u64) {
+        if let Some(context) = &self.context {
+            lock(&context.answer_stats).resp_bytes = Some(bytes);
         }
     }
 

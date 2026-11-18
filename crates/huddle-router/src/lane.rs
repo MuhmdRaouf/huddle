@@ -20,8 +20,8 @@ use hyper::{Response, StatusCode, Uri};
 
 use crate::adapt::adapt;
 use crate::anthropic::{
-    AnswerOutcome, AnswerTap, OutcomeHook, OutcomeWatch, StreamShape, event_of, is_event_stream,
-    stream_answer,
+    AnswerOutcome, AnswerTap, OutcomeHook, OutcomeWatch, StreamShape, answer_bytes, event_of,
+    is_event_stream, stream_answer,
 };
 use crate::dispatch::{RequestEvents, model_or_dash};
 use crate::keycache::{KEY_BUDGET, KeyAnswer, KeyCache, KeySources, STORE_SHARE};
@@ -139,6 +139,9 @@ impl Lane {
                         let usage = lock(&usage_out).clone();
                         events.set_usage(usage);
                     }
+                    if let Some(bytes) = answer_bytes(outcome) {
+                        events.note_answer_bytes(bytes);
+                    }
                     let (status, error) = event_of(outcome);
                     events.emit(status, error);
                 }) as OutcomeHook
@@ -252,6 +255,7 @@ impl Lane {
             headers,
             body,
         };
+        events.note_request(&request.body);
         events.mark_sent();
         match self.client.send(request).await {
             Err(failure)

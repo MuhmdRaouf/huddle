@@ -705,6 +705,8 @@ fn history_row(row: &RecentRow) -> Row {
         upstream_id: row.upstream_id.clone(),
         stream: row.stats.stream,
         router_us: row.router_us,
+        req_bytes: row.stats.req_bytes,
+        resp_bytes: row.stats.resp_bytes,
     }
 }
 

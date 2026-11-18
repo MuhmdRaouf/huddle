@@ -637,6 +637,7 @@ fn row_json(row: &Row) -> Value {
         "cache_write": row.cache_write, "tokens_out": row.tokens_out,
         "stop": row.stop, "upstream_id": row.upstream_id,
         "stream": row.stream, "router_us": row.router_us,
+        "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,
         "cost_usd": row_cost(row),
     })
 }

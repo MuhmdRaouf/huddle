@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::HistoryError;
 
 /// The columns of the `requests` table, in order. Each is a field of `Row` plus the row id.
-pub const COLUMNS: [&str; 19] = [
+pub const COLUMNS: [&str; 21] = [
     "id",
     "at_ms",
     "session",
@@ -23,6 +23,8 @@ pub const COLUMNS: [&str; 19] = [
     "upstream_id",
     "stream",
     "router_us",
+    "req_bytes",
+    "resp_bytes",
 ];
 
 const CREATE_V1: &str = "
@@ -55,9 +57,14 @@ ALTER TABLE requests ADD COLUMN router_us INTEGER;
 CREATE INDEX requests_session_at_ms ON requests (session, at_ms);
 ";
 
+const UPGRADE_V3: &str = "
+ALTER TABLE requests ADD COLUMN req_bytes INTEGER;
+ALTER TABLE requests ADD COLUMN resp_bytes INTEGER;
+";
+
 /// The schema as an ordered list: step `n` takes a file from version `n` to `n + 1`. A merged
 /// step is never edited; a new column is a new step at the end.
-pub const STEPS: &[&str] = &[CREATE_V1, UPGRADE_V2];
+pub const STEPS: &[&str] = &[CREATE_V1, UPGRADE_V2, UPGRADE_V3];
 
 pub const VERSION: i64 = STEPS.len() as i64;
 
@@ -87,7 +94,8 @@ fn run_steps(conn: &Connection) -> Result<(), HistoryError> {
             supported: VERSION,
         });
     }
-    for step in &STEPS[found as usize..] {
+    let from = usize::try_from(found).map_err(|_| HistoryError::NotHuddle)?;
+    for step in &STEPS[from..] {
         conn.execute_batch(step)?;
     }
     conn.pragma_update(None, "user_version", VERSION)?;

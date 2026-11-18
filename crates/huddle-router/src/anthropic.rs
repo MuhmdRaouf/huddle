@@ -74,6 +74,17 @@ pub enum AnswerOutcome {
 /// Told how every answer ends, exactly once per answer.
 pub type OutcomeHook = Arc<dyn Fn(AnswerOutcome) + Send + Sync>;
 
+/// The bytes of the answer the client got, when an answer began: a finished or cut answer, or
+/// a client that left after some bytes. A failed answer, and a client that left before any
+/// byte, have none.
+pub fn answer_bytes(outcome: AnswerOutcome) -> Option<u64> {
+    match outcome {
+        AnswerOutcome::Finished { bytes, .. } | AnswerOutcome::Cut { bytes, .. } => Some(bytes),
+        AnswerOutcome::ClientClosed { bytes } if bytes > 0 => Some(bytes),
+        AnswerOutcome::ClientClosed { .. } | AnswerOutcome::Failed { .. } => None,
+    }
+}
+
 /// The route event's status and error line for one answer's outcome.
 pub fn event_of(outcome: AnswerOutcome) -> (u16, Option<String>) {
     match outcome {
@@ -240,6 +251,7 @@ impl AnthropicPath {
             Ok(request) => request,
             Err(answer) => return unsent(&events, answer),
         };
+        events.note_request(&request.body);
         events.mark_sent();
         let usage_out = Arc::new(Mutex::new(None));
         let mut done = OutcomeWatch::new(Some(self.answer_hook(events.clone(), &usage_out)));
@@ -279,6 +291,7 @@ impl AnthropicPath {
             Ok(request) => request,
             Err(answer) => return unsent(&events, answer),
         };
+        events.note_request(&request.body);
         events.mark_sent();
         let usage_out = Arc::new(Mutex::new(None));
         let mut done = OutcomeWatch::new(Some(self.answer_hook(events.clone(), &usage_out)));
@@ -341,6 +354,9 @@ impl AnthropicPath {
                             .unwrap_or_else(PoisonError::into_inner)
                             .clone(),
                     );
+                }
+                if let Some(bytes) = answer_bytes(outcome) {
+                    events.note_answer_bytes(bytes);
                 }
                 let (status, error) = event_of(outcome);
                 events.emit(status, error);

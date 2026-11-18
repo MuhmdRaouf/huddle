@@ -11,6 +11,8 @@ pub enum HistoryError {
         found: i64,
         supported: i64,
     },
+    /// The file's schema version is negative: huddle did not write it.
+    NotHuddle,
     /// A bucket width of zero milliseconds.
     ZeroWidth,
     /// A scan thread panicked.
@@ -26,6 +28,7 @@ impl fmt::Display for HistoryError {
                 f,
                 "history schema version {found} is newer than the supported version {supported}"
             ),
+            HistoryError::NotHuddle => write!(f, "history file: not a huddle history file"),
             HistoryError::ZeroWidth => write!(f, "bucket width must be at least 1 ms"),
             HistoryError::Worker => write!(f, "history scan stopped unexpectedly"),
         }

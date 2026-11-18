@@ -57,7 +57,7 @@ fn x93_a_version_one_file_upgrades_and_keeps_its_rows() {
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 2);
+    assert_eq!(version, VERSION);
     let columns = column_names(&raw);
     assert!(columns.contains(&"stream".to_string()));
     assert!(columns.contains(&"router_us".to_string()));

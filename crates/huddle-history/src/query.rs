@@ -710,7 +710,7 @@ impl History {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT at_ms, session, project, agent, model, lane, status, reason, ttft_ms, dur_ms,
                     tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
-                    stream, router_us
+                    stream, router_us, req_bytes, resp_bytes
              FROM requests WHERE {clause} ORDER BY at_ms DESC, id DESC LIMIT ?{limit}",
             limit = args.len()
         ))?;
@@ -735,6 +735,8 @@ impl History {
                     upstream_id: r.get(15)?,
                     stream: r.get(16)?,
                     router_us: opt_count(r, 17)?,
+                    req_bytes: opt_count(r, 18)?,
+                    resp_bytes: opt_count(r, 19)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

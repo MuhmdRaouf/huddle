@@ -22,6 +22,10 @@ pub struct Row {
     pub stream: Option<bool>,
     /// Microseconds the router held the request before the first attempt left.
     pub router_us: Option<u64>,
+    /// Bytes of the request body the router sent upstream; `None` when no body was sent.
+    pub req_bytes: Option<u64>,
+    /// Bytes of the answer the router handed to the client; `None` when no answer began.
+    pub resp_bytes: Option<u64>,
 }
 
 /// Usage and attribution read later from a session log, matched to a row by `upstream_id`.
