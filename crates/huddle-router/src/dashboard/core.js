@@ -86,6 +86,9 @@ const ic=(n,c)=>`<svg class="i${c?' '+c:''}" viewBox="0 0 24 24" aria-hidden="tr
 let SESS=[],AGENTS=[],REQS=[],MODELS=[],MN=[],COLOR={},LANES=[],JOBS=[],JOBS_DONE=[],WT=[],HARN=[],INST=[],NOTI=[],BK=[],PS=[],BW=3e4,PLAN=null,PL={state:'checking',rows:[],checks:[]},WIRE={state:'checking'},RT={},ST=null;
 const col=m=>COLOR[m]||HCOLOR[m]||'var(--faint)';
 const sstate=s=>({needs_you:'waiting',your_turn:'waiting',working:'working',background:'working'})[s.state]||'idle';
+/* one wording for a session state, on every page; waitWord is the read that needs the idle fallback */
+const WAIT_WORD={needs_you:'Needs you',your_turn:'Your turn',working:'Working',background:'Background',idle:'Idle'};
+const waitWord=st=>WAIT_WORD[st]||WAIT_WORD.idle;
 const mainA=s=>s.agents[0];
 const isErr=r=>r.status!=null&&r.status>=400&&r.status!==499;
 const EMPTY={n:0,tok:0,err:0,p50:0,cost:0};

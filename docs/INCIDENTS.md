@@ -709,3 +709,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** every upstream dial, pre-dial or request, gives its TLS handshake `dial::TLS_DEADLINE`
   (5 s). A pre-dial that hits it closes its socket, frees its flag, permit and task, and logs one
   line with `phase=tls target=api` and no host, address or query.
+
+## 2026-11-18, one session described two ways on two pages
+
+- **What happened:** a user reading the Agents page beside the Sessions page saw the same moment
+  described twice. The session row said "Your turn" while its agent row said "Waiting on you"; a
+  session showing "Needs you" listed its agent as "Running".
+- **Cause:** each page worded waiting its own way. `agents.js` `agentStatePill` hardcoded
+  "Waiting on you" for the agent's own `waiting` state, `sessions.js` `sessPill` worded the
+  session's state, and nothing tied the two to one table.
+- **Guard:** crates/huddle-router/tests/x84_waiting_has_one_wording.rs:x84_one_wording_table
+- **Rule:** one wording table (`WAIT_WORD` in `core.js`) words a session state on every page;
+  `agentStatePill` words a waiting agent from its session's state, so the agent row and the
+  session row always agree.

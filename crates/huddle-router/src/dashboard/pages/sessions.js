@@ -1,12 +1,12 @@
 const SESS_STATES=[['needs_you','Needs you'],['working','Working'],['background','Background'],['your_turn','Your turn'],['done','Done'],['idle','Idle']];
 const skey=s=>SESS_STATES.some(x=>x[0]===s.state)?s.state:'idle';
 function sessPill(s){const k=skey(s);
- if(k==='needs_you')return `<span class="pill warn"><span class="dot warn pulse"></span><span>Needs you ${tspan(s.waitingSince,'d',1)}</span></span>`;
- if(k==='working')return pill('acc','Working');
- if(k==='background')return pill('acc','Background'+(s.openTasks?' '+s.openTasks:''));
- if(k==='your_turn')return `<span class="pill warn">${ic('alert')}<span>Your turn ${tspan(s.waitingSince,'d',1)}</span></span>`;
+ if(k==='needs_you')return `<span class="pill warn"><span class="dot warn pulse"></span><span>${WAIT_WORD[k]} ${tspan(s.waitingSince,'d',1)}</span></span>`;
+ if(k==='working')return pill('acc',WAIT_WORD[k]);
+ if(k==='background')return pill('acc',WAIT_WORD[k]+(s.openTasks?' '+s.openTasks:''));
+ if(k==='your_turn')return `<span class="pill warn">${ic('alert')}<span>${WAIT_WORD[k]} ${tspan(s.waitingSince,'d',1)}</span></span>`;
  if(k==='done')return pill('ok','Done');
- return `<span class="pill off">${ic('minus')}<span>Idle ${tspan(lastT(s),'d',1)}</span></span>`}
+ return `<span class="pill off">${ic('minus')}<span>${waitWord(k)} ${tspan(lastT(s),'d',1)}</span></span>`}
 function sessCache(s){const l=cacheLeft(s);return `<div>${cacheCell(s)}</div>${l!=null&&l<=0&&s.ctxTok?`<div class="cs">Next message re-reads ${fmt(s.ctxTok)} tokens</div>`:''}`}
 /* the shared range columns, hidden on a phone */
 const HC=histCols(s=>hOf(HT.ses,s.id)),hideOnPhone=(c,cls)=>Object.create(c,{sm:{value:1},cls:{value:cls||''}});

@@ -4,7 +4,7 @@ const agentLast=a=>a.type==='main'||a.type==='background'?lastT(a.s):Math.max(a.
 /* a running row with no event for 30 minutes reads Idle */
 const agentState=a=>{if(a.state!=='running')return a.state;const l=agentLast(a);return l!=null&&NOW-l>IDLE_AFTER?'idle':'running'};
 const agentEnd=a=>a.end||(agentState(a)==='idle'?agentLast(a):NOW);
-function agentStatePill(a){const k=agentState(a);if(k==='running')return pill('acc','Running');if(k==='waiting')return `<span class="pill warn"><span class="dot warn"></span>Waiting on you</span>`;if(k==='done')return pill('ok','Done');return pill('off','Idle')}
+function agentStatePill(a){const k=agentState(a);if(k==='running')return pill('acc','Running');if(k==='waiting')return `<span class="pill warn"><span class="dot warn"></span><span>${WAIT_WORD[a.s.state]||WAIT_WORD.idle}</span></span>`;if(k==='done')return pill('ok','Done');return pill('off',waitWord(k))}
 const AG_COLS=[
  {k:'agent',label:'Agent',v:a=>a.desc,h:a=>`<div class="ct">${a.type==='main'?'<b>Main</b>':`<span class="mono">${agentKind(a)==='Background'?'Background':'Subagent · '+esc(a.type)}</span>`}</div><div class="cs sans">${esc(a.desc)}</div>`},
  {k:'session',label:'Session',v:a=>a.s.project,h:a=>`<div>${esc(a.s.project)}</div><div class="cs">${esc(a.s.sid)}</div>`,sm:1},
