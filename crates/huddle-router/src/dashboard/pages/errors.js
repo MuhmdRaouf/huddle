@@ -1,9 +1,15 @@
-/* The rows behind the page: the kept history in every range, so the groups, the chart and Recent share one source. */
+/* ---------- the error data behind Requests' cause view: one source for the groups, the chart and the sessions hit ---------- */
 const EG={q:null,at:0,rows:[],total:0,red:[],bk:null,err:false};
-function loadErrors(){const q=rangeQuery();if(EG.q===q&&rfFresh(EG.at))return;
+/* the queries carry the range plus the lane, model and status chips the bar holds; the cause view
+   stays an errors view, so with no status chip it still counts errors */
+function errChips(st){const p=[];['lane','model','status'].forEach(k=>{const s=st.f[k];if(!s)return;
+ s.in.forEach(v=>p.push(k+'='+lenc(v)));s.out.forEach(v=>p.push('-'+k+'='+lenc(v)))});
+ if(!st.f.status||!st.f.status.in.length)p.push('status=error');
+ return p.join('&')}
+function loadErrors(){const st=(LV.requests&&LV.requests.st)||{f:{}},chips=errChips(st),q=rangeQuery()+(chips?'&'+chips:'');
+ if(EG.q===q&&rfFresh(EG.at))return;
  if(EG.q!==q){EG.rows=[];EG.red=[];EG.bk=null;EG.total=0;EG.err=false}EG.q=q;EG.at=Date.now();
- Promise.all([hget(HQ+'search&'+q+'&status=error&limit=500'),hget(HQ+'totals&by=reason&'+q),hget(HQ+'buckets&'+q)]).then(([d,r,b])=>{if(EG.q!==q)return;EG.rows=arr(d.rows).map(hrow);EG.red=arr(r&&r.totals);EG.bk=b;EG.total=n0(d.total);EG.err=false;paint()},()=>{if(EG.q!==q)return;EG.err=true;paint()})}
-const errRows=()=>EG.rows;
+ Promise.all([hget(HQ+'search&'+q+'&limit=500'),hget(HQ+'totals&by=reason&'+q),hget(HQ+'buckets&'+q)]).then(([d,r,b])=>{if(EG.q!==q)return;EG.rows=arr(d.rows).map(hrow);EG.red=arr(r&&r.totals);EG.bk=b;EG.total=n0(d.total);EG.err=false;paint()},()=>{if(EG.q!==q)return;EG.err=true;paint()})}
 const errSess=r=>r.sess||(r.s&&r.s.id)||null;
 const causeName=(code,reason)=>reason==='quota'?'Quota used up':code===529?'Overloaded':code===429?'Throttled':code===502?'Upstream failed':code===499?'Cancelled':code===401||code===403?'Key refused':errDef(code,reason)[0];
 /* what to do about one cause; a used-up quota says when it resets */
@@ -24,7 +30,9 @@ function errGroups(rows){const o={};
 function errGroupsHist(){const sess={};errGroups(EG.rows).forEach(g=>{sess[g.lane+'|'+(g.reason||g.code)]=g.sessions});
  return EG.red.map(r=>({lane:r.lane,code:r.status,reason:r.reason||null,n:n0(r.n),first:n0(r.first_ms),last:n0(r.last_ms),sessions:sess[r.lane+'|'+(r.reason||r.status)]??null,models:arr(r.models)}))}
 const errGroupRows=()=>errGroupsHist();
-/* error rate per provider over time, from the history buckets the page loaded */
+/* a group opens Requests filtered to its lane and reason; the status=error chip always comes along */
+const errLink=g=>'#requests?lane='+lenc(g.lane)+(g.reason?'&reason='+lenc(g.reason):'')+'&status=error';
+/* error rate per provider over time, from the history buckets the view loaded */
 function errSeries(){
  const laneOf={};
  Object.values(HP.lane||{}).forEach(t=>arr(t.models).forEach(m=>{laneOf[m.model]=t.key}));
@@ -44,16 +52,16 @@ function errChart(){const S=errSeries();
  return `<div class="errch"><div class="eyt"><span>${(top*100).toFixed(0)}%</span><span>0%</span></div><svg viewBox="0 0 600 134" preserveAspectRatio="none" role="img" aria-label="Error rate per provider, ${esc(rangeText())}"><path d="M0 130 L600 130" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>${rates.map(line).join('')}</svg></div><div class="legendrow"><span class="faint">Range average, ${esc(rangeText())}:</span>${lg}</div>`}
 const errCols=[
  {k:'lane',label:'Provider',v:g=>g.lane,h:g=>`<b class="fw5">${esc(provName(g.lane))}</b><div class="cs">${g.models.map(esc).join(', ')}</div>`},
- {k:'cause',label:'Cause',v:g=>causeName(g.code,g.reason),h:g=>`<div class="ct">${esc(causeName(g.code,g.reason))}</div><div class="cs">${g.code===499?pill('off','499'):g.code===429?pill('warn','429'):pill('bad',String(g.code))}</div>`},
+ {k:'cause',label:'Cause',v:g=>causeName(g.code,g.reason),h:g=>`<a class="lnk" href="${errLink(g)}"><div class="ct">${esc(causeName(g.code,g.reason))}</div></a><div class="cs">${g.code===499?pill('off','499'):g.code===429?pill('warn','429'):pill('bad',String(g.code))}</div>`},
  {k:'n',label:'Count',num:1,v:g=>g.n,h:g=>`<b>${g.n.toLocaleString('en-US')}</b>`},
  {k:'first',label:'First seen',num:1,v:g=>-g.first,h:g=>`<span class="muted">${when(g.first)}</span>`,sm:1},
  {k:'last',label:'Last seen',num:1,v:g=>-g.last,h:g=>`<span class="muted">${when(g.last)}</span>`},
  {k:'sess',label:'Sessions hit (newest 500)',num:1,v:g=>g.sessions||0,h:g=>g.sessions==null?NA:g.sessions,sm:1},
  {k:'fix',label:'Fix',h:g=>{const f=fixText(g);return `${f.head?`<div class="warnc">${esc(f.head)}</div>`:''}<div class="cs cw fixt">${esc(f.tail)}</div>`}}
 ];
-const errNote=()=>EG.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:EG.q&&EG.at?(EG.total>EG.rows.length?`<div class="legendrow">The counts cover all ${EG.total.toLocaleString('en-US')} errors in ${rangeText()}; sessions hit and the Recent list come from the latest ${EG.rows.length.toLocaleString('en-US')}.</div>`:''):`<div class="legendrow">${checking()}</div>`;
-PAGES.errors={title:'Errors',after:()=>{loadProviders();loadErrors()},body:()=>head('Errors',`Failed requests in ${rangeText()}, grouped by provider and cause. A cancelled request means you stopped the stream; it is not an error.`)+
- `<section>${secH('By provider and cause')}<div class="card t">${reg('errg',()=>table('errg',errCols,errGroupRows(),{sort:{k:'n',d:-1},stack:1,empty:EG.at?`No errors in ${rangeText()}`:'Checking…'})+errNote())}</div></section>`+
+const errNote=()=>EG.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:EG.q&&EG.at?(EG.total>EG.rows.length?`<div class="legendrow">The counts cover all ${EG.total.toLocaleString('en-US')} errors in ${rangeText()}; the sessions hit come from the latest ${EG.rows.length.toLocaleString('en-US')}.</div>`:''):`<div class="legendrow">${checking()}</div>`;
+/* the cause view's sections under the Requests filter bar: the grouped causes, the rate chart and what each cause means */
+function errCauseBody(){
+ return `<section>${secH('By provider and cause')}<div class="card t">${reg('errg',()=>table('errg',errCols,errGroupRows(),{sort:{k:'n',d:-1},stack:1,empty:EG.at?`No errors in ${rangeText()}`:'Checking…'})+errNote())}</div></section>`+
  `<section>${secH('Error rate per provider')}<div class="card">${reg('errch',errChart)}</div></section>`+
- `<section>${secH('Recent')}<div class="card t">${reg('errr',()=>table('errr',REQ_COLS.filter(c=>['time','status','lane','model','who'].includes(c.k)),errRows().slice().sort((a,b)=>b.t-a.t),{row:r=>'request:'+r.id,limit:40,stack:1,empty:EG.at?`No errors in ${rangeText()}`:'Checking…'}))}</div></section>`+
- `<details class="fold"><summary>What each cause means</summary><div class="card list">${Object.entries(ERRDEF).map(([c,d])=>`<div class="li"><span class="mono w36">${c}</span><div class="grow"><div><b class="fw5">${d[0]}</b> <span class="mono faint">${d[1]}</span></div><div class="sm wrap">${d[2]}</div></div></div>`).join('')}</div></details>`};
+ `<details class="fold"><summary>What each cause means</summary><div class="card list">${Object.entries(ERRDEF).map(([c,d])=>`<div class="li"><span class="mono w36">${c}</span><div class="grow"><div><b class="fw5">${d[0]}</b> <span class="mono faint">${d[1]}</span></div><div class="sm wrap">${d[2]}</div></div></div>`).join('')}</div></details>`}

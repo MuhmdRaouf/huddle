@@ -7,12 +7,11 @@ use huddle_router::dashboard::PAGE;
 use huddle_testkit::temp_home::TempHome;
 const FIXTURE: &str = include_str!("fixtures/state-v2.json");
 
-const PAGE_IDS: [&str; 13] = [
+const PAGE_IDS: [&str; 12] = [
     "overview",
     "sessions",
     "agents",
     "requests",
-    "errors",
     "models",
     "providers",
     "usage",
@@ -83,7 +82,7 @@ fn writes_markup_in_one_helper_that_the_data_cannot_reach_unescaped() {
 }
 
 #[test]
-fn carries_all_thirteen_pages() {
+fn carries_all_twelve_pages() {
     for id in PAGE_IDS {
         assert!(PAGE.contains(&format!("['{id}','")), "nav entry {id}");
         assert!(PAGE.contains(&format!("PAGES.{id}={{")), "page {id}");
@@ -91,6 +90,10 @@ fn carries_all_thirteen_pages() {
     for group in ["Monitor", "Usage", "Workspace", "System"] {
         assert!(PAGE.contains(&format!("['{group}',[")), "group {group}");
     }
+    assert!(
+        PAGE.contains("['errors','Errors']"),
+        "the Errors nav item stays until X70 moves it"
+    );
 }
 
 #[test]
@@ -341,10 +344,10 @@ fn k13_one_providers_page_and_no_plugins_page() {
     assert!(!PAGE.contains("PAGES.plugins"), "page");
     assert!(PAGE.contains("['providers','Providers']"));
     assert!(
-        PAGE.contains("h==='plugins'?'providers'"),
+        PAGE.contains("if(h==='plugins')h='providers'"),
         "old links open Providers"
     );
-    assert_eq!(PAGE_IDS.len(), 13);
+    assert_eq!(PAGE_IDS.len(), 12);
 }
 
 #[test]
@@ -421,12 +424,7 @@ fn k14_memory_footer_only_on_live_pages() {
     assert!(PAGE.contains("const readsMemory=()=>"));
     assert!(PAGE.contains("(readsMemory()?`<div class=\"foot\">"));
     let rule = page_between("const readsMemory=()=>", ";\n");
-    for live in [
-        "overview:liveRange()",
-        "sessions:true",
-        "agents:true",
-        "errors:liveRange()",
-    ] {
+    for live in ["overview:liveRange()", "sessions:true", "agents:true"] {
         assert!(rule.contains(live), "{live}");
     }
     for disk in [
@@ -437,6 +435,7 @@ fn k14_memory_footer_only_on_live_pages() {
         "projects",
         "worktrees",
         "requests",
+        "errors",
     ] {
         assert!(!rule.contains(disk), "{disk} reads disk or settings");
     }
@@ -4443,9 +4442,9 @@ fn x62_the_drawer_value_has_plus_and_minus_buttons() {
     );
 }
 
-/// The requests page stubs: the names `pages/requests.js` reads outside itself. The real list
-/// codec (the `ls:start`..`ls:end` block of list.js) is loaded too, so the queries the tests
-/// assert are the ones the joined page builds.
+/// The requests page stubs: the names `pages/requests.js` and `pages/errors.js` read outside
+/// themselves. The real list codec (the `ls:start`..`ls:end` block of list.js) is loaded too, so
+/// the queries the tests assert are the ones the joined page builds.
 const REQUESTS_STUBS: &str = r#"const num=v=>typeof v==='number'&&isFinite(v)?v:null;
 const arr=v=>Array.isArray(v)?v:[];
 const n0=v=>num(v)||0;
@@ -4456,6 +4455,7 @@ const when=()=>'5 Nov 01:00';
 const clock=()=>'01:00:00';
 const msf=v=>num(v)==null?'—':Math.round(v)+' ms';
 const ic=()=> '';
+const seg=(id,opts,cur)=>'<div class="seg">'+opts.map(o=>'<button data-seg="'+id+':'+o[0]+'" aria-pressed="'+(o[0]===cur)+'">'+esc(o[1])+'</button>').join('')+'</div>';
 const pill=(k,t)=>'<span class="pill '+k+'">'+esc(t)+'</span>';
 const modelTag=m=>m?'<span class="mt">'+esc(m)+'</span>':NA;
 const provName=id=>id||'—';
@@ -4466,7 +4466,7 @@ const reqStatus=r=>r.status==null?'streaming':String(r.status);
 async function make(env){
  const made={reg:{},tables:[]};
  const stubs={
-  num,arr,n0,fmt,esc,NA,when,clock,msf,ic,pill,modelTag,provName,usd,costText,costCell,reqStatus,
+  num,arr,n0,fmt,esc,NA,when,clock,msf,ic,seg,pill,modelTag,provName,usd,costText,costCell,reqStatus,
   rfFresh:()=>true,
   HQ:'/huddle-router/history?view=',
   rangeQuery:()=>env.rangeQuery||'range=24h&tz_offset_min=120',
@@ -4478,6 +4478,12 @@ async function make(env){
   reg:(name,fn)=>{made.reg[name]=fn;return '<div id="r-'+name+'"></div>'},
   table:(id,cols,rows,opt)=>{made.tables.push({id:id,cols:cols,rows:rows,opt:opt});return '<table></table>'},
   lbar:()=>'',lwrite:()=>{},ldraw:()=>{},lwire:()=>{},
+  secH:t=>'<h2>'+esc(t)+'</h2>',
+  HP:env.HP||{lane:{}},
+  ERRDEF:{429:['Rate limited','rate_limit_error','The provider throttled the request.',true],499:['Cancelled','client closed the stream','You pressed Esc.',false]},
+  errDef:(c,r)=>ERRDEF[c]||['Status '+c,r||'','The provider answered with status '+c+'.',true],
+  provQuota:()=>null,quotaState:()=>({out:false,reset:null}),resetAt:()=>'5 Nov 01:00',
+  loadProviders:()=>{env.providersLoaded=(env.providersLoaded||0)+1},
   LV:{},page:'requests',SORT:{},REQS:env.REQS||[],DR:env.DR||null,
   window:{get scrollY(){return env.scrollY||0},scrollTo:()=>{env.scrolled=(env.scrolled||0)+1}},
   document:{addEventListener:()=>{},getElementById:()=>null},
@@ -4491,28 +4497,31 @@ async function make(env){
  const api=new Function(...names,"'use strict';"+CODEC+"\n"+
   "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
   "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
-  PAGE_JS+
-  ";return {REQ_COLS,hrow,HS,RSPEC,PAGES,reqStart,reqLoad,reqTick,reqAuto,reqReset,reqPage,reqRows,reqChange,lonsort}").
+  PAGE_JS+";\n"+ERRORS_JS_SRC+
+  ";return {REQ_COLS,hrow,HS,RSPEC,PAGES,reqStart,reqLoad,reqTick,reqAuto,reqReset,reqPage,reqRows,reqChange,lonsort,errCols,errGroupRows,errGroups,errGroupsHist,EG,loadErrors,errNote,errChart,errSeries,causeName,fixText}").
   apply(null,names.map(n=>stubs[n]));
  made.api=api;Object.assign(made,api);
  made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
  return made}
 "#;
 
-/// Runs the whole requests page (the real list codec plus `pages/requests.js`) in bun with a
-/// stub DOM; `body` sees `make(env)` and the codec's names. `env` carries `hash`, `scrollY`,
-/// `REQS`, `DR`, `answers` (fetch answers popped in order) and `main` (the fallback answer);
-/// the fetched URLs land on `env.fetched`.
+/// Runs the whole requests page (the real list codec plus `pages/requests.js` and
+/// `pages/errors.js`, in the joined order) in bun with a stub DOM; `body` sees `make(env)` and
+/// the codec's names. `env` carries `hash`, `scrollY`, `REQS`, `DR`, `answers` (fetch answers
+/// popped in order) and `main` (the fallback answer); the fetched URLs land on `env.fetched`.
 fn run_requests_script(body: &str) -> Value {
     use std::io::Write;
     use std::process::Stdio;
     let codec =
         serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
     let page = serde_json::to_string(REQUESTS_JS).expect("page");
+    let errors = serde_json::to_string(ERRORS_JS).expect("errors");
     let script = "const CODEC=".to_string()
         + &codec
         + ";\nconst PAGE_JS="
         + &page
+        + ";\nconst ERRORS_JS_SRC="
+        + &errors
         + ";\n"
         + REQUESTS_STUBS
         + "\n(async()=>{"
@@ -4807,6 +4816,267 @@ fn x63_the_live_history_switch_is_gone() {
     assert!(
         PAGE.contains("data-rnew") && PAGE.contains("data-rp"),
         "the new pill and pager are wired"
+    );
+}
+
+/// `routeHash()` from core.js: the hash's page id, with the old `errors` id rewritten to the
+/// cause view of Requests (the kept query's range moves with it) through `history.replaceState`.
+fn route_fn() -> String {
+    let start = PAGE.find("function routeHash(").expect("routeHash");
+    let end = start
+        + PAGE[start..]
+            .find("\n}")
+            .expect("routeHash closes on its own line")
+        + 2;
+    PAGE[start..end].to_string()
+}
+
+/// Runs `routeHash()` in bun with the real `lpairs` and `ldec`. The answer carries the page id
+/// and every url `history.replaceState` got, for five hashes: an old link with a range, a bare
+/// one, one with a custom range, a cause-view link and the `plugins` alias.
+fn run_route_script() -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let route = serde_json::to_string(&route_fn()).expect("routeHash");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst ROUTE="
+        + &route
+        + ";\nconst codecApi=new Function(CODEC+';return {lpairs,ldec}')();\n"
+        + "const make=hash=>{const rewrites=[];\n\
+          const f=new Function('location','history','lpairs','ldec',ROUTE+';return routeHash')({hash},{replaceState:(a,b,u)=>rewrites.push(u)},codecApi.lpairs,codecApi.ldec);\n\
+          return {page:f(),rewrites}};\n\
+         const a=make('#errors?range=7d'),b=make('#errors'),c=make('#errors?from=1&to=2'),d=make('#requests?status=error&view=cause&range=7d'),e=make('#plugins');\n\
+         console.log(JSON.stringify({a,b,c,d,e}));";
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+#[test]
+fn x68_the_old_errors_link_opens_requests_in_cause_view() {
+    let v = run_route_script();
+    let a = &v["a"];
+    assert_eq!(a["page"], "requests", "#errors opens Requests");
+    assert_eq!(
+        a["rewrites"],
+        serde_json::json!(["#requests?status=error&view=cause&range=7d"]),
+        "the hash is replaced in place, with the old range kept"
+    );
+    assert_eq!(&v["b"]["rewrites"][0], "#requests?status=error&view=cause");
+    assert_eq!(
+        &v["c"]["rewrites"][0], "#requests?status=error&view=cause&from=1&to=2",
+        "an old custom range moves with the link"
+    );
+    assert_eq!(v["d"]["page"], "requests");
+    assert_eq!(
+        v["d"]["rewrites"],
+        serde_json::json!([]),
+        "a cause-view link is left as it is"
+    );
+    assert_eq!(v["e"]["page"], "providers", "the plugins alias stays");
+    assert_eq!(v["e"]["rewrites"], serde_json::json!([]));
+}
+
+#[test]
+fn x68_the_cause_view_keeps_the_chart_and_the_cause_list() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const env={{hash:'#requests?view=cause&status=error&model=glm-5.3'}};\n\
+         env.answers=[\n\
+          {{rows:[{{at_ms:1000,session:'s1',project:'p',model:'glm-5.3',lane:'zai',status:429,reason:'rate_limit_error',ttft_ms:5,dur_ms:10,tokens_in:9,cache_read:0,cache_write:0,tokens_out:1,upstream_id:'u1'}}],total:1}},\n\
+          {{totals:[{{lane:'zai',status:429,reason:'rate_limit_error',n:3,first_ms:1000,last_ms:2000,models:['glm-5.3']}}]}},\n\
+          {{buckets:[{{start_ms:1,model:'glm-5.3',n:10,err:2}},{{start_ms:2000,model:'glm-5.3',n:10,err:1}}]}}];\n\
+         env.HP={{lane:{{zai:{{key:'zai',models:[{{model:'glm-5.3'}}]}}}}}};\n\
+         const m=await make(env);\n\
+         const html=m.PAGES.requests.body();\n\
+         m.PAGES.requests.after();await tick();\n\
+         const chart=m.reg.errch();m.reg.errg();\n\
+         const drawn=m.tables.filter(t=>t.rows.length).map(t=>({{id:t.id,rows:t.rows}}));\n\
+         console.log(JSON.stringify({{html,fetched:env.fetched,drawn,chart,\n\
+           view:m.LV.requests.st.view,status:m.LV.requests.st.f.status.in,providersLoaded:env.providersLoaded}}));"
+    ));
+    let html = v["html"].as_str().expect("html");
+    for part in [
+        "By provider and cause",
+        "Error rate per provider",
+        "What each cause means",
+        "id=\"r-errg\"",
+        "id=\"r-errch\"",
+        "<details",
+    ] {
+        assert!(html.contains(part), "the cause view keeps {part}: {html}");
+    }
+    assert!(
+        !html.contains("r-req") && !html.contains("rres"),
+        "the list table and its results line stay out of the cause view"
+    );
+    let drawn: Vec<&serde_json::Map<String, Value>> = v["drawn"]
+        .as_array()
+        .expect("drawn")
+        .iter()
+        .map(|t| t.as_object().expect("table"))
+        .collect();
+    assert_eq!(drawn.len(), 1, "one drawn table: the grouped causes");
+    assert_eq!(drawn[0]["id"], "errg");
+    let group = &drawn[0]["rows"][0];
+    assert_eq!(group["lane"], "zai");
+    assert_eq!(group["reason"], "rate_limit_error");
+    assert_eq!(
+        group["n"], 3,
+        "the group count comes from the server totals"
+    );
+    assert_eq!(
+        group["sessions"], 1,
+        "sessions hit comes from the newest 500"
+    );
+    let chart = v["chart"].as_str().expect("chart");
+    assert!(chart.contains("<svg"), "the rate chart draws: {chart}");
+    assert!(
+        chart.contains("errsw"),
+        "the range-average legend draws: {chart}"
+    );
+    let fetched: Vec<String> = v["fetched"]
+        .as_array()
+        .expect("fetched")
+        .iter()
+        .map(|u| u.as_str().expect("url").to_string())
+        .collect();
+    assert_eq!(fetched.len(), 3, "the groups, the chart and the rows load");
+    let (rows_url, groups_url, chart_url) = (&fetched[0], &fetched[1], &fetched[2]);
+    assert!(
+        rows_url.starts_with("/huddle-router/history?view=search&")
+            && rows_url.contains("status=error&limit=500"),
+        "the rows are the newest 500 errors: {rows_url}"
+    );
+    assert!(
+        groups_url.contains("totals&by=reason&") && groups_url.contains("status=error"),
+        "the groups count errors over the range: {groups_url}"
+    );
+    assert!(
+        chart_url.contains("buckets&"),
+        "the chart reads the same range's buckets: {chart_url}"
+    );
+    for url in &fetched {
+        assert!(
+            url.contains("model=glm-5.3"),
+            "the model chip narrows every error query: {url}"
+        );
+    }
+    assert_eq!(v["view"], "cause", "the view key lands in the list state");
+    assert_eq!(
+        v["status"],
+        serde_json::json!(["error"]),
+        "the alias's status chip lands in the list state"
+    );
+    assert_eq!(
+        v["providersLoaded"], 1,
+        "the cause view loads the providers the chart's lanes need"
+    );
+}
+
+#[test]
+fn x68_a_group_links_to_requests_filtered_by_lane_and_reason() {
+    let v = run_requests_script(
+        "const m=await make({});\n\
+         const col=m.errCols.find(c=>c.k==='cause');\n\
+         const linked=col.h({lane:'zai',code:429,reason:'rate_limit_error',n:1,first:0,last:0,sessions:1,models:['glm-5.3']});\n\
+         const spaced=col.h({lane:'zai',code:502,reason:'stale socket',n:1,first:0,last:0,sessions:1,models:['glm-5.3']});\n\
+         const bare=col.h({lane:'anthropic',code:502,reason:null,n:1,first:0,last:0,sessions:1,models:['claude-x']});\n\
+         console.log(JSON.stringify({linked,spaced,bare}));",
+    );
+    let linked = v["linked"].as_str().expect("linked");
+    assert!(
+        linked.contains("href=\"#requests?lane=zai&reason=rate_limit_error&status=error\""),
+        "the cause cell links to the filtered list: {linked}"
+    );
+    let spaced = v["spaced"].as_str().expect("spaced");
+    assert!(
+        spaced.contains("href=\"#requests?lane=zai&reason=stale%20socket&status=error\""),
+        "the reason value is URL-encoded: {spaced}"
+    );
+    let bare = v["bare"].as_str().expect("bare");
+    assert!(
+        bare.contains("href=\"#requests?lane=anthropic&status=error\"")
+            && !bare.contains("reason="),
+        "a group with no reason leaves the reason out: {bare}"
+    );
+}
+
+#[test]
+fn x68_view_is_a_key_of_the_list_codec() {
+    let v = run_ls_script(
+        "const s={facets:[['status','Status'],['model','Model'],['lane','Provider']],ranges:[],sort:'-at',views:[['','List'],['cause','By cause']]};\n\
+         const z=make();\n\
+         const st=z.lparse('view=cause&status=error',s);\n\
+         const round=z.lformat(st,s);\n\
+         const plain=z.lparse('',s);\n\
+         console.log(JSON.stringify({view:st.view,status:st.f.status.in,round,plainView:plain.view,plainFmt:z.lformat(plain,s),bare:z.lparse('view=',s).view}));",
+    );
+    assert_eq!(v["view"], "cause", "the view key parses");
+    assert_eq!(
+        v["status"],
+        serde_json::json!(["error"]),
+        "the facets around it still parse"
+    );
+    assert_eq!(
+        v["round"], "status=error&view=cause",
+        "the view formats back after the facets"
+    );
+    assert_eq!(v["plainView"], "", "no view reads as the list");
+    assert_eq!(v["plainFmt"], "", "the default view is not written back");
+    assert_eq!(v["bare"], "", "an empty view value reads as the list");
+}
+
+#[test]
+fn x68_there_is_no_errors_page_object() {
+    assert!(!PAGE.contains("PAGES.errors"), "the page object is gone");
+    assert!(
+        !ERRORS_JS.contains("PAGES."),
+        "errors.js defines no page and no page key"
+    );
+    assert!(
+        !PAGE.contains("errors:[loadProviders"),
+        "the errors page loader entry is gone"
+    );
+    assert!(
+        PAGE.contains("['errors','Errors']"),
+        "the nav item stays until X70 moves it"
+    );
+    assert!(
+        REQUESTS_JS.contains("views:[['','List'],['cause','By cause']]"),
+        "the Requests spec carries the view pair"
+    );
+    assert!(
+        ERRORS_JS.contains("function errCauseBody("),
+        "the cause sections builder stays in errors.js"
+    );
+    assert!(
+        ERRORS_JS.contains("function loadErrors("),
+        "loadErrors stays, called from Requests in the cause view"
+    );
+    assert!(
+        !ERRORS_JS.contains("errRows") && !ERRORS_JS.contains("Recent"),
+        "the Recent table and its rows helper are gone"
     );
 }
 

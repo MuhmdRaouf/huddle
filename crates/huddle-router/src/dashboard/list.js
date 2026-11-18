@@ -1,9 +1,10 @@
 /* ---------- the shared list filter bar and the view in the URL ---------- */
 /* ls:start */
 /* One list view lives in the page's hash: st={f:{key:{in:[],out:[]}},r:{key:[lo,hi]},q:'',sort:'',
-   range:'',from:0,to:0,cols:[]}; a spec is {facets:[[key,label]],ranges:[[key,label]],sort:'-at'}.
+   range:'',from:0,to:0,cols:[],view:''}; a spec is {facets:[[key,label]],ranges:[[key,label]],
+   sort:'-at',views:[[key,label]]}.
    key=a,b includes values, -key=a excludes, key=lo..hi filters a number range with either end
-   optional, and sort, q, range (or from and to) and cols carry the rest of the view. A comma
+   optional, and sort, q, view, range (or from and to) and cols carry the rest of the view. A comma
    inside a value is written %2C; keys the spec does not name are dropped. */
 const ldec=v=>{try{return decodeURIComponent(v)}catch(e){return v}};
 const lenc=v=>encodeURIComponent(v);
@@ -13,7 +14,7 @@ const lrng=v=>{const s=String(v),i=s.indexOf('..');if(i<0)return null;const lo=l
 const lpairs=q=>String(q||'').split('&').filter(Boolean).map(p=>{const i=p.indexOf('=');
  return [i<0?ldec(p):ldec(p.slice(0,i)),i<0?'':p.slice(i+1)]});
 function lparse(qs,spec){
- const st={f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]},fac={},rng={};
+ const st={f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''},fac={},rng={};
  (spec.facets||[]).forEach(x=>fac[x[0]]=1);
  (spec.ranges||[]).forEach(x=>rng[x[0]]=1);
  lpairs(qs).forEach(([k,raw])=>{
@@ -25,6 +26,7 @@ function lparse(qs,spec){
   else if(key==='from')st.from=lnum(raw)||0;
   else if(key==='to')st.to=lnum(raw)||0;
   else if(key==='cols')st.cols=raw?raw.split(',').map(ldec).filter(Boolean):[];
+  else if(key==='view')st.view=ldec(raw);
   else if(rng[key]&&!out){const r=lrng(raw);if(r)st.r[key]=r}
   else if(fac[key]){const vals=raw.split(',').map(ldec).filter(v=>v!=='');
    if(vals.length){const side=st.f[key]||(st.f[key]={in:[],out:[]}),list=out?side.out:side.in;
@@ -43,6 +45,7 @@ function lformat(st,spec){
  else if(st.from||st.to)p.push('from='+st.from+'&to='+st.to);
  if(st.q)p.push('q='+lenc(st.q));
  if(st.cols.length)p.push('cols='+st.cols.map(lenc).join(','));
+ if(st.view)p.push('view='+lenc(st.view));
  return p.join('&')}
 function ladd(st,key,val,mode){const side=st.f[key]||(st.f[key]={in:[],out:[]}),list=mode==='out'?side.out:side.in,other=mode==='out'?side.in:side.out;
  const at=other.indexOf(val);if(at>=0)other.splice(at,1);

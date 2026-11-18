@@ -252,13 +252,16 @@ It shows:
 - Sessions (the sessions the chosen range lists: a request in it, or a live one; the shared bar
   filters on state, project, model and activity), Agents (main agents, subagents and open
   background tasks; the shared bar filters on state, kind, project, model and worktree, and the
-  Requests and Tokens columns count the picked range from history), Requests and Errors.
+  Requests and Tokens columns count the picked range from history), Requests.
 - Requests: one table over live and history that the server filters, sorts and
   pages (provider, failure reason, agent, upstream id and API price); rows that
   arrive while you read count in an `N new` pill, and clicking it reloads page 1.
   A link from an earlier release (`#requests?mode=history&model=x`) opens with
-  its filters; the mode key itself is dropped.
-- Errors: grouped by provider and cause with the fix, and the error rate per provider over time.
+  its filters; the mode key itself is dropped. Its By cause view groups the
+  errors by provider and cause with the fix for each, draws the error rate per
+  provider over the range and explains what each cause means; a group opens the
+  list filtered to its lane and reason, and an old `#errors` link opens the view
+  in place.
 - Models and Usage, with the Claude plan windows when Anthropic's replies carry
   them.
 - Models: provider, error rate, first-token time, token split, cache hit, API

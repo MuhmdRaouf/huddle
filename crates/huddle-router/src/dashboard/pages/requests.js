@@ -36,7 +36,8 @@ const hrow=(x,i)=>{const cr=num(x.cache_read),cw=num(x.cache_write),ti=num(x.tok
   s:x.session?{id:x.session,sid:x.session,name:x.session,project:x.project||''}:null,a:x.agent?{type:x.agent,desc:''}:null}};
 /* ---------- Requests: one server-filtered table over live and history ---------- */
 const RSPEC={facets:[['status','Status'],['model','Model'],['lane','Provider'],['project','Project'],['session','Session'],['agent','Agent'],['reason','Reason']],
- ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at'};
+ ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at',
+ views:[['','List'],['cause','By cause']]};
 /* the list state; drawers.js reads its request rows from HS.rows */
 const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:''};
 /* column sort keys the server owns; every other column sorts only the visible page */
@@ -56,7 +57,7 @@ function reqLoad(){const e=LV.requests;if(!e)return;const q=reqQuery(e.st),n=++H
    top with no drawer, loads them at once; otherwise the pill waits for its click */
 function reqAuto(){const st=reqSt();
  return window.scrollY<=200&&!DR&&!HS.cursor&&!HS.stack.length&&!HS.off&&!lcount(st)&&!st.q&&reqKeyset(st)}
-function reqTick(){const e=LV.requests;if(!e||!HS.newest||HS.newest>=curRange().to)return;
+function reqTick(){const e=LV.requests;if(!e||reqSt().view==='cause'||!HS.newest||HS.newest>=curRange().to)return;
  const q=HQ+'search&'+rangeQuery()+'&'+lserver(e.st)+'&from='+(HS.newest+1)+'&to='+Date.now()+'&limit=1';
  hget(q).then(d=>{if(!d||typeof d!=='object')return;HS.new=n0(d.total);
   if(HS.new>0&&reqAuto()){reqReset();reqLoad()}else paint()},()=>{})}
@@ -68,7 +69,7 @@ function reqPage(dir){const st=reqSt(),d=HS.data;if(!d)return;
   if(dir==='next'){if(HS.off+HS.rows.length>=n0(d.total))return;HS.off+=HS.rows.length}
   else{if(!HS.off)return;HS.off=Math.max(0,HS.off-HS.rows.length)}}
  reqLoad()}
-function reqChange(){reqReset();reqLoad()}
+function reqChange(){reqReset();if(reqSt().view==='cause'){loadErrors();return}reqLoad()}
 /* a header with a server key sorts on the server; the others keep the visible-page sort */
 function lonsort(id,k){const e=LV.requests;if(!e||id!=='req')return false;const key=RSORT[k];if(!key)return false;
  e.st.sort=(SORT.req&&SORT.req.d<0?'-':'')+key;reqReset();lwrite(e);ldraw(e.id);reqLoad();return true}
@@ -78,8 +79,10 @@ function lonsort(id,k){const e=LV.requests;if(!e||id!=='req')return false;const 
 function reqStart(){const st=lstart('requests',RSPEC,reqChange);
  const s=st.f.status;if(s){s.in=s.in.filter(v=>v!=='any');if(!s.in.length&&!s.out.length)delete st.f.status}
  if(st.sort&&SRV_SORTS.indexOf(st.sort.replace(/^-/,''))<0)st.sort='';
- reqReset();const q=reqQuery(st);if(q!==HS.fetched)reqLoad();
+ reqReset();if(st.view!=='cause'){const q=reqQuery(st);if(q!==HS.fetched)reqLoad()}
  return st}
+/* the view seg: the key lives in the list state, the hash carries it, and the page re-renders */
+function reqView(k){const e=LV.requests;if(!e)return;e.st.view=k;lwrite(e);render()}
 const reqRows=st=>reqClean(st)?REQS.filter(r=>r.status==null).reverse().concat(HS.rows):HS.rows.slice();
 const reqClientSort=()=>{const s=SORT.req;return s&&!RSORT[s.k]?s:null};
 const reqSortText=st=>{const L={at:'Time',dur:'Duration',ttft:'1st token',tok_in:'In',tok_out:'Out'};
@@ -96,6 +99,8 @@ function reqPanel(){const st=reqSt(),d=HS.data;
  return (pill?`<div class="rnewrow">${pill}</div>`:'')+reqResults(st)+
   table('req',REQ_COLS,reqRows(st),{row:r=>'request:'+r.id,sort:reqClientSort()||{k:'time',d:-1},nosort:!reqClientSort(),stack:1,
    empty:d?'No requests match these filters':HS.err?'No data':'Loading…'})+note+clampNote(d)+pricesLine(d)}
-PAGES.requests={title:'Requests',body:()=>{const st=reqStart();
- return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`)+
-  lbar('requests',st,null)+`<div class="card t">${reg('req',reqPanel)}</div>`}};
+PAGES.requests={title:'Requests',after:()=>{if(reqSt().view==='cause'){loadProviders();loadErrors()}},
+ body:()=>{const st=reqStart();
+ return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`,seg('view',RSPEC.views,st.view||''))+
+  lbar('requests',st,null)+
+  (st.view==='cause'?errCauseBody():`<div class="card t">${reg('req',reqPanel)}</div>`)}};

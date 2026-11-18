@@ -276,7 +276,7 @@ const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:n
 try{const r=localStorage.getItem('huddle-range');if(r==='custom'){const c=JSON.parse(localStorage.getItem('huddle-range-custom')||'null');if(c&&c.from<c.to){HIST.range='custom';HIST.from=c.from;HIST.to=c.to}}else if(RANGES.some(x=>x[0]===r))HIST.range=r}catch(e){}
 const liveRange=()=>HIST.range==='15m';
 /* only pages reading live memory say a restart clears them */
-const readsMemory=()=>({overview:liveRange(),models:liveRange(),usage:liveRange(),sessions:true,agents:true,errors:liveRange()})[page]===true;
+const readsMemory=()=>({overview:liveRange(),models:liveRange(),usage:liveRange(),sessions:true,agents:true})[page]===true;
 const rangeShort=()=>HIST.range==='custom'?'custom':RANGES.find(x=>x[0]===HIST.range)[1];
 const rangeText=()=>HIST.range==='custom'?when(HIST.from)+' to '+when(HIST.to):RANGES.find(x=>x[0]===HIST.range)[2];
 /* the time button's text: the long label, capitalised, or custom from and to */
@@ -525,7 +525,14 @@ function shell(){patch($('#nav'),navHtml());patch($('#rcard'),rcard());$('#clock
 
 /* ---------- routing ---------- */
 let page='overview';
-function render(){menuDrop();REG={};let h=(location.hash||'#overview').slice(1).split('?')[0];h=h==='plugins'?'providers':h;page=PAGES[h]?h:'overview';const p=PAGES[page];
+/* the hash's page id: an old id opens its page, and the old Errors link reopens in place as the
+   cause view of Requests, keeping the range the link carried */
+function routeHash(){let h=(location.hash||'#overview').slice(1),q='';const at=h.indexOf('?');if(at>=0){q=h.slice(at+1);h=h.slice(0,at)}
+ if(h==='plugins')h='providers';
+ if(h==='errors'){h='requests';const old=lpairs(q).filter(p=>p[0]==='range'||p[0]==='from'||p[0]==='to').map(p=>p[0]+'='+p[1]).join('&');q='status=error&view=cause'+(old?'&'+old:'');history.replaceState(null,'','#requests?'+q)}
+ return h
+}
+function render(){menuDrop();REG={};const h=routeHash();page=PAGES[h]?h:'overview';const p=PAGES[page];
  const grp=NAV.find(([,its])=>its.some(([k])=>k===page))[0];
  patch($('#crumbs'),`<span class="c0">Huddle</span>${ic('chev')}<span>${grp}</span>${ic('chev')}<b>${p.title}</b>`);
  setHtml($('#content'),p.body()+(readsMemory()?`<div class="foot">${dot('ok',true)} Memory only. Restarting the router clears this page.</div>`:''));
@@ -548,7 +555,7 @@ document.addEventListener('click',e=>{
  const so=e.target.closest('[data-sort]');if(so){const[id,k]=so.dataset.sort.split(':');const cur=SORT[id];SORT[id]={k,d:cur&&cur.k===k?-cur.d:(so.closest('th').classList.contains('num')?-1:1)};
   if(typeof lonsort==='function'&&lonsort(id,k)){refresh();if(DR)renderDrawer(true);return}
   refresh();if(DR)renderDrawer(true);return}
- const sg=e.target.closest('[data-seg]');if(sg){const[id,k]=sg.dataset.seg.split(':');F[id]=k;$$('[data-seg]').filter(b=>b.dataset.seg.startsWith(id+':')).forEach(b=>b.setAttribute('aria-pressed',String(b===sg)));refresh();return}
+ const sg=e.target.closest('[data-seg]');if(sg){const[id,k]=sg.dataset.seg.split(':');if(id==='view'&&typeof reqView==='function'){reqView(k);return}F[id]=k;$$('[data-seg]').filter(b=>b.dataset.seg.startsWith(id+':')).forEach(b=>b.setAttribute('aria-pressed',String(b===sg)));refresh();return}
  const rt=e.target.closest('[data-retry]');if(rt){HT.err=false;paint();loadTotals();return}
  const rp=e.target.closest('[data-rp]');if(rp&&!rp.disabled){reqPage(rp.dataset.rp);return}
  const rn=e.target.closest('[data-rnew]');if(rn){reqReset();window.scrollTo(0,0);reqLoad();return}
@@ -681,7 +688,7 @@ const RF_SLACK=50;
 const RANGE_LONG_MS=7*864e5;
 const histFloor=()=>curRange().to-curRange().from>=RANGE_LONG_MS?RF_LONG:RF_FLOOR;
 const rfFresh=at=>{const age=Date.now()-at;return HMODE===2?false:HMODE===1?age<histFloor()-RF_SLACK:age<RF.histMs()};
-const pageLoaders=()=>({models:[loadModels],usage:[loadUsage],providers:[loadProviders],errors:[loadProviders,loadErrors],overview:[loadOvCost],requests:[loadReqCost,reqTick],agents:[loadAgentTotals]}[page]||[]);
+const pageLoaders=()=>({models:[loadModels],usage:[loadUsage],providers:[loadProviders],overview:[loadOvCost],requests:[loadReqCost,reqTick,reqCause],agents:[loadAgentTotals]}[page]||[]);
 function refreshHistory(manual){HMODE=manual?2:1;try{loadHistory();loadTotals();pageLoaders().forEach(f=>f())}finally{HMODE=0}}
 /* the stream is slim unless the open page shows the rows */
 function openStream(cb){STREAM_FULL=wantRecent();const es=new EventSource('/huddle-router/live'+(STREAM_FULL?'':'?recent=0'));
