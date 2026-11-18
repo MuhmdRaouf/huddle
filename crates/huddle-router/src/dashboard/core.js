@@ -451,7 +451,7 @@ const sessionIds=()=>{const ids=SESS.map(s=>s.id);if(DR&&DR.k==='session'&&!ids.
 function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key;
  Promise.all([hget(HQ+'totals&by=session&models=0&'+sessionIds()+rangeQuery()),hget(HQ+'totals&by=project&'+rangeQuery()),q?hget(HQ+'buckets&'+rangeQuery()+'&'+q.k+'='+encodeURIComponent(q.id)):null,q&&q.k==='session'?hget(HQ+'totals&by=session&session='+encodeURIComponent(q.id)+'&'+rangeQuery()):null]).then(([s,p,t,m])=>{
   HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;paint()},()=>{HT.err=true;paint()})}
-const costCell=t=>costText(t.cost_usd,t.priced);
+const costCell=t=>t.priced!==false?costText(t.cost_usd,true):(n0(t.cost_usd)>0?`${costText(t.cost_usd)}<div class="cs">+ ${fmt(n0(t.unpriced_n))} unpriced</div>`:noPrice);
 const histCols=get=>[
  {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
  {k:'htok',get label(){return `Tokens (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).tok_in)+n0((get(x)||HZERO).tok_out),h:x=>hCell(get(x),t=>t.n?`${fmt(t.tok_in)} <span class="faint">/</span> ${fmt(t.tok_out)}`:NA)},

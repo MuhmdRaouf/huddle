@@ -298,7 +298,7 @@ fn t9_shows_loading_and_failed_states_and_reuses_the_cost_label() {
             .count()
             >= 1
     );
-    assert!(PAGE.contains("const costCell=t=>costText(t.cost_usd,t.priced)"));
+    assert!(PAGE.contains("const costCell=t=>t.priced!==false?costText(t.cost_usd,true):"));
     assert_eq!(PAGE.matches("const FLAT=").count(), 1);
 }
 

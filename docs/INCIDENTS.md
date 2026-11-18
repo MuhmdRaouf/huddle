@@ -573,3 +573,19 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x76_errors_page_reads_one_source.rs:x76_the_chart_reads_the_same_history_as_the_table
 - **Rule:** the Errors page reads the history database in every range: groups, chart and Recent come from
   the same rows, and the server's error rule (499 is a cancel) decides what an error is.
+
+## 2026-11-18, the Overview cost card read $7.14 for a sum that left 21 requests out
+
+- **What happened:** the Overview Cost card read "$7.14 API price" while 21 requests of the same
+  15 minutes (`claude-fable-5-2` 20, `claude-haiku-4-5` 1) had no list price, and the card never
+  said so. On Projects, project `huddle` over 7 days ($438.42 priced, `priced:false`) showed only
+  "no price", hiding the priced part of its own sum.
+- **Cause:** the server always sends a `cost_usd` number (0.0 for an unpriced model), and the card
+  counted unpriced rows with `num(t.cost_usd)==null`, so the count was always 0. The shared cost
+  cell keyed on `priced` alone: a partly priced group showed either the bare sum or "no price",
+  never what the sum left out.
+- **Guard:** crates/huddle-router/tests/x74_partial_cost_says_so.rs:x74_overview_counts_unpriced_by_the_flag,
+  crates/huddle-router/tests/x74_partial_cost_says_so.rs:x74_a_partial_cost_cell_names_the_unpriced_count
+- **Rule:** a cost that leaves out unpriced requests says so with the count from the row's
+  `unpriced_n`; a group with nothing priced says "no price"; a missing price is never inferred
+  from a zero cost.

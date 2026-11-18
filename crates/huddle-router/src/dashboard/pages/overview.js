@@ -32,14 +32,14 @@ function overviewKpis(){const live=liveRange();if(!live&&!HIST.tot)return `<div 
   span=Math.max(1,((num(HIST.bk&&HIST.bk.to_ms)||NOW)-(num(HIST.bk&&HIST.bk.from_ms)||NOW-rangeMin()*MIN))/SEC);deltaR=deltaT=''}
  const total=sum(rows.map(r=>r.n)),errs=sum(rows.map(r=>r.err)),split=tokSplit(tin,cr,cw);
  const wp=f=>wavg(rows.filter(r=>f(r)!=null),f,r=>r.n),p50=live?wp(r=>r.p50):num(HIST.tot&&HIST.tot.ttft_p50),p95=live?wp(r=>r.p95):num(HIST.tot&&HIST.tot.ttft_p95);
- const ct=live?OV.cost:HIST.tot,cRows=arr(ct&&ct.totals),cost=sum(cRows.map(t=>n0(t.cost_usd))),unpriced=cRows.filter(t=>num(t.cost_usd)==null&&n0(t.n)>0).length;
+ const ct=live?OV.cost:HIST.tot,cRows=arr(ct&&ct.totals),cost=sum(cRows.map(t=>n0(t.cost_usd))),unpriced=sum(cRows.filter(t=>t.priced===false).map(t=>n0(t.n)));
  const subs=AGENTS.filter(a=>a.type!=='main'),run=subs.filter(a=>a.state==='running').length;
  const needs=SESS.filter(s=>s.state==='needs_you').length,work=SESS.filter(s=>sstate(s)!=='idle').length;
  const cards=[
   {k:'Sessions',v:work,small:`of ${SESS.length}`,d:needs?`<span class="warnc">${needs} need${needs>1?'':'s'} you</span>`:'none need you'},
   {k:'Requests',v:rate(reqs/span),small:'/s',delta:deltaR,sp:b.map(x=>x.n),d:`${fmt(total)} in ${live?'15 min':rangeText()}`},
   {k:'Tokens',v:rate(tok/span),small:'tokens/s',delta:deltaT,sp:b.map(x=>x.tok),color:'var(--teal)',d:tin?`${Math.round(split.hit*100)}% read from cache`:'—'},
-  {k:'Cost',v:ct?usd(cost):'—',d:ct?(unpriced?`API price · ${unpriced} model${unpriced>1?'s':''} unpriced`:`API price · ${live?'last 15 min':rangeText()}`):'Checking…'},
+  {k:'Cost',v:ct?usd(cost):'—',d:ct?(unpriced?`API price · ${fmt(unpriced)} requests not priced`:`API price · ${live?'last 15 min':rangeText()}`):'Checking…'},
   {k:'Time to first token',v:p50!=null?Math.round(p50):'—',small:'ms p50',sp:b.map(x=>x.p50),color:'var(--mauve)',d:p95!=null?`p95 ${Math.round(p95)} ms`:'—'},
   {k:'Errors',v:errs,sp:b.map(x=>x.err),color:'var(--bad)',d:errs?errorSplit(rows):live?`none · ${c499} cancelled (not errors)`:'none'},
   ...planCards()];
