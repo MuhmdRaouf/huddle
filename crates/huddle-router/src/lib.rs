@@ -21,6 +21,7 @@ pub mod probe;
 pub mod quota;
 pub mod recent_counts;
 pub mod refusal;
+pub mod route_table;
 pub mod router_events;
 pub mod server;
 pub mod sse;

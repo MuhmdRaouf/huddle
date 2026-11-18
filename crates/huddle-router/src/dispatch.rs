@@ -18,6 +18,7 @@ use crate::lane::{Lane, LaneError, Logger};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
+use crate::route_table::RouteTable;
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
     BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, cut_response,
@@ -28,7 +29,7 @@ use crate::telemetry::Telemetry;
 use crate::trace::Trace;
 use crate::upstream::{FailureCode, IDLE_TIMEOUT, RootsSource, UpstreamClient, log_failures};
 use huddle_catalog::providers::{provider_by_id, provider_ids};
-use huddle_catalog::routing::{ResolvedIds, Route, decide_resolved};
+use huddle_catalog::routing::Route;
 use huddle_config::clock::now_ms;
 use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::leaf::LeafCache;
@@ -197,6 +198,7 @@ pub type McpMount = Arc<dyn Fn(Handler) -> Handler + Send + Sync>;
 /// and the entry wiring that serves both.
 pub struct Router {
     lanes: Arc<RwLock<Arc<Vec<Arc<Lane>>>>>,
+    routes: Arc<RwLock<Arc<RouteTable>>>,
     client: Arc<UpstreamClient>,
     anthropic: Arc<AnthropicPath>,
     whole_route: WholeRoute,
@@ -272,23 +274,16 @@ impl Router {
             on_outcome: Some(Arc::clone(&on_outcome)),
         }));
 
-        let lanes = Arc::new(RwLock::new(Arc::new(build_lanes(
-            &config.env,
-            &config.paths,
-            &client,
-            &log,
-            enabled,
-        ))));
+        let built = build_lanes(&config.env, &config.paths, &client, &log, enabled);
+        let routes = Arc::new(RwLock::new(Arc::new(RouteTable::from_lanes(&built))));
+        let lanes = Arc::new(RwLock::new(Arc::new(built)));
 
         // The route decision reads the lane set fresh on every request, so a reload swaps what
         // the next request sees; the routes themselves never decide again.
         Arc::new_cyclic(|router: &Weak<Router>| {
             let route_of: Arc<dyn Fn(&str) -> Route + Send + Sync> = {
-                let lanes = Arc::clone(&lanes);
-                Arc::new(move |model: &str| {
-                    let (enabled, resolved) = lane_names(&lanes);
-                    decide_resolved(model, &enabled, &resolved)
-                })
+                let routes = Arc::clone(&routes);
+                Arc::new(move |model: &str| current_routes(&routes).decide(model))
             };
             let streamed_route: StreamedRoute = {
                 let router = Weak::clone(router);
@@ -323,10 +318,8 @@ impl Router {
                         let path = parts.uri.path().to_owned();
                         // A request routed on its head arrives decided; one that skipped the
                         // head decides here, once.
-                        let route = decided.unwrap_or_else(|| {
-                            let (enabled, resolved) = lane_names(&router.lanes);
-                            decide_resolved(&model, &enabled, &resolved)
-                        });
+                        let route = decided
+                            .unwrap_or_else(|| current_routes(&router.routes).decide(&model));
                         let events = RequestEvents::from_parts(&parts);
                         match route {
                             Route::Lane(provider) => match lane_by_id(&router.lanes, provider.id) {
@@ -359,6 +352,7 @@ impl Router {
             });
             Router {
                 lanes,
+                routes,
                 client,
                 anthropic,
                 whole_route,
@@ -555,7 +549,9 @@ impl Router {
                 lanes.push(Arc::clone(lane));
             }
         }
+        let table = Arc::new(RouteTable::from_lanes(&lanes));
         *self.lanes.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(lanes);
+        *self.routes.write().unwrap_or_else(PoisonError::into_inner) = table;
     }
 }
 
@@ -826,14 +822,10 @@ fn build_lanes(
     lanes
 }
 
-/// The lane table a routing decision reads: the lanes' provider ids and their resolved model
-/// ids, read fresh so a reload swaps what the next request sees.
-fn lane_names(lanes: &RwLock<Arc<Vec<Arc<Lane>>>>) -> (Vec<&'static str>, Vec<ResolvedIds>) {
-    let lanes = lanes.read().unwrap_or_else(PoisonError::into_inner);
-    (
-        lanes.iter().map(|lane| lane.provider().id).collect(),
-        lanes.iter().map(|lane| lane.resolved_ids()).collect(),
-    )
+/// The route table a routing decision reads, read fresh so a reload swaps what the next
+/// request sees.
+fn current_routes(routes: &RwLock<Arc<RouteTable>>) -> Arc<RouteTable> {
+    Arc::clone(&routes.read().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Logs every request to `/huddle-router/*` as `<method> <path> -> <status>`, except the

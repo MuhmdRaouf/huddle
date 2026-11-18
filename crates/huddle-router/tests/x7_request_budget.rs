@@ -94,7 +94,8 @@ const HELD: usize = 10;
 const SETTLE: Duration = Duration::from_millis(100);
 
 // Caps the allocations of one whole request over the counted runtime (warm-up excluded):
-// measured 118, plus 10%, rounded up.
+// measured 126. The guard's requests are Claude models on a router with no lane, so the
+// route decision costs nothing here; `x51_route_table` guards the decision itself.
 const BUDGET_ALLOCATIONS_PER_REQUEST: usize = 130;
 // Caps the allocations of one extra answer frame: measured 0. Frames are parsed in place
 // off reused buffers today, so any allocation per frame trips this guard.
