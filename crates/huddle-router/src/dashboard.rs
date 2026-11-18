@@ -123,8 +123,9 @@ pub struct DashboardInputs {
     pub sessions: Arc<dyn Fn() -> Arc<Machine> + Send + Sync>,
     /// The plugin page: `{state, rows, checks}`. Asked only while a page is open.
     pub plugins: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
-    /// The harness page: `{state, rows}`. Asked only while a page is open.
-    pub harnesses: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
+    /// The harness page: `{state, rows}`. Asked only while a page is open. The flag is true when
+    /// the page asks for a recent reading (the input decides how recent).
+    pub harnesses: Arc<dyn Fn(bool) -> serde_json::Value + Send + Sync>,
     /// The history database for `/huddle-router/history`. Called only when such a request comes.
     pub history: HistoryOpen,
     /// How many days of history the router keeps (`[history] keep_days`).
@@ -156,7 +157,7 @@ impl Default for DashboardInputs {
                 move || Arc::clone(&none)
             }),
             plugins: Arc::new(checking),
-            harnesses: Arc::new(checking),
+            harnesses: Arc::new(|_| checking()),
             history: Arc::new(|| None),
             keep_days: Arc::new(|| DEFAULT_KEEP_DAYS),
             ping_every: PING_EVERY,
@@ -382,8 +383,13 @@ impl Dashboard {
 
     /// The snapshot as one JSON answer.
     pub fn state_answer(&self) -> Response<RespBody> {
+        self.state_answer_hinted(false)
+    }
+
+    /// `state_answer`; `fresh_harnesses` asks for a recent harness check.
+    pub fn state_answer_hinted(&self, fresh_harnesses: bool) -> Response<RespBody> {
         self.live.polled(now_ms());
-        let mut response = json_answer(StatusCode::OK, self.snapshot_json());
+        let mut response = json_answer(StatusCode::OK, self.snapshot_json(fresh_harnesses));
         response
             .headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -393,8 +399,13 @@ impl Dashboard {
     /// The snapshot without its recent rows, for a page that does not show them. Every other field,
     /// the counts derived from the rows included, is the full answer's.
     pub fn state_slim_answer(&self) -> Response<RespBody> {
+        self.state_slim_answer_hinted(false)
+    }
+
+    /// `state_slim_answer` with the harness hint of `state_answer_hinted`.
+    pub fn state_slim_answer_hinted(&self, fresh_harnesses: bool) -> Response<RespBody> {
         self.live.polled(now_ms());
-        let mut snapshot = self.snapshot();
+        let mut snapshot = self.snapshot_hinted(fresh_harnesses);
         snapshot.recent.withhold();
         let mut response = json_answer(
             StatusCode::OK,
@@ -712,13 +723,13 @@ impl Dashboard {
     /// that carries them. A session with a request in flight is marked working by the page from
     /// the snapshot's in-flight rows, so the reading changes only when the sessions do.
     fn stream_snapshot(&self) -> (Snapshot, MachineFrame) {
-        let mut snapshot = self.build_snapshot(now_ms(), false, false);
+        let mut snapshot = self.build_snapshot(now_ms(), false, false, false);
         let machine = snapshot.machine.withhold();
         (snapshot, self.machine_frame(&machine))
     }
 
-    fn snapshot(&self) -> Snapshot {
-        self.snapshot_with(false)
+    fn snapshot_hinted(&self, fresh_harnesses: bool) -> Snapshot {
+        self.build_snapshot(now_ms(), false, true, fresh_harnesses)
     }
 
     fn snapshot_with(&self, with_quota: bool) -> Snapshot {
@@ -729,12 +740,18 @@ impl Dashboard {
     /// watches. The log, git and process reads belong to a watched live state: an open feed, or a
     /// `/state` poll within the hold time.
     fn snapshot_at(&self, now: u64, with_quota: bool) -> Snapshot {
-        self.build_snapshot(now, with_quota, true)
+        self.build_snapshot(now, with_quota, true, false)
     }
 
     /// `mark_working` marks each session with a request in flight as working in the snapshot's
     /// own copy of the sessions.
-    fn build_snapshot(&self, now: u64, with_quota: bool, mark_working: bool) -> Snapshot {
+    fn build_snapshot(
+        &self,
+        now: u64,
+        with_quota: bool,
+        mark_working: bool,
+        fresh_harnesses: bool,
+    ) -> Snapshot {
         let enabled = (self.enabled)();
         let mut lanes = vec![LaneMeta {
             id: "anthropic".to_owned(),
@@ -790,7 +807,7 @@ impl Dashboard {
             inputs.process = (self.inputs.process)();
             inputs.machine = self.machine();
             inputs.plugins = (self.inputs.plugins)();
-            inputs.harnesses = (self.inputs.harnesses)();
+            inputs.harnesses = (self.inputs.harnesses)(fresh_harnesses);
         }
         #[cfg(test)]
         self.builds
@@ -804,9 +821,9 @@ impl Dashboard {
         snapshot
     }
 
-    fn snapshot_json(&self) -> String {
+    fn snapshot_json(&self, fresh_harnesses: bool) -> String {
         // The snapshot is plain data; an empty body keeps the answer well-formed.
-        serde_json::to_string(&self.snapshot()).unwrap_or_default()
+        serde_json::to_string(&self.snapshot_hinted(fresh_harnesses)).unwrap_or_default()
     }
 }
 

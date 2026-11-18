@@ -848,3 +848,45 @@ fn k2_state_recent_zero_over_http() {
     assert!(slim["recent_counts"].is_object());
     assert!(state(daemon.port)["recent"].is_array());
 }
+
+#[test]
+fn x2_state_reports_ready_broken_and_not_installed() {
+    let tools = TempHome::new();
+    let stand_in = |name: &str, exit: i32| {
+        let path = tools.root().join(name);
+        huddle_testkit::script::write_executable(
+            &path,
+            &format!("#!/bin/sh\necho '{name} 1.0'\nexit {exit}\n"),
+        )
+        .expect("write stand-in");
+        path.display().to_string()
+    };
+    let works = stand_in("codex", 0);
+    let fails = stand_in("opencode", 3);
+    let anthropic = usage_upstream();
+    let zai = usage_upstream();
+    let daemon = Daemon::start(
+        &["zai"],
+        &[
+            ("HUDDLE_ROUTER_ANTHROPIC_URL", anthropic.url()),
+            ("ZAI_BASE_URL", zai.url()),
+            ("ZAI_API_KEY", "abcdefghijklmnop".to_string()),
+            ("HUDDLE_CODEX_BIN", works),
+            ("HUDDLE_OPENCODE_BIN", fails),
+        ],
+    );
+    let rows = wait_for("the harness check", || {
+        let state = state(daemon.port);
+        let rows = state["harnesses"]["rows"].as_array()?.clone();
+        (!rows.is_empty()).then_some(rows)
+    });
+    let status_of = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("no row for {id}"))["status"]
+            .clone()
+    };
+    assert_eq!(status_of("codex"), "ready");
+    assert_eq!(status_of("opencode"), "broken");
+    assert_eq!(status_of("pi"), "not_installed");
+}

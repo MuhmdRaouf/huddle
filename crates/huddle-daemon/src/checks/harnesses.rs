@@ -2,18 +2,18 @@
 
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_harness::check::{Report, check_all};
+use huddle_harness::check::{Report, State, check_all};
 use huddle_harness::entries::builtin;
 use huddle_harness::user_entries::all_entries;
 
 use super::Phase;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Ready,
-    Fail,
-    Missing,
+    Broken,
+    NotInstalled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -38,8 +38,8 @@ pub struct HarnessesReport {
     pub rows: Vec<HarnessRow>,
 }
 
-/// One row from a harness's readiness report. The binary check decides `missing`; a binary
-/// whose version probe fails is `fail`.
+/// One row from a harness's readiness report. The report's state decides the status; `why` is
+/// the report's reason for a broken harness.
 pub fn row(report: &Report) -> HarnessRow {
     let detail_of = |name: &str| {
         report
@@ -50,23 +50,14 @@ pub fn row(report: &Report) -> HarnessRow {
     };
     let bin = detail_of("binary");
     let version = detail_of("version");
-    let status = if bin.is_none() {
-        Status::Missing
-    } else if report.ready {
-        Status::Ready
-    } else {
-        Status::Fail
+    let status = match report.state {
+        State::Ready => Status::Ready,
+        State::Broken => Status::Broken,
+        State::NotInstalled => Status::NotInstalled,
     };
-    let why = if status == Status::Fail {
-        report
-            .checks
-            .iter()
-            .find(|line| !line.ok)
-            .and_then(|line| line.detail.lines().next())
-            .unwrap_or_default()
-            .to_owned()
-    } else {
-        String::new()
+    let why = match status {
+        Status::Broken => report.reason.lines().next().unwrap_or_default().to_owned(),
+        Status::Ready | Status::NotInstalled => String::new(),
     };
     HarnessRow {
         id: report.id.clone(),
@@ -119,12 +110,17 @@ mod tests {
             (true, true) => State::Ready,
             (true, false) => State::Broken,
         };
+        let reason = [&binary, &version]
+            .into_iter()
+            .find(|line| !line.ok)
+            .map(|line| line.detail.clone())
+            .unwrap_or_default();
         Report {
             id: "codex".into(),
             label: "Codex CLI".into(),
             ready,
             state,
-            reason: String::new(),
+            reason,
             checks: vec![binary, version],
             flags_verified: true,
             report_kind: "extracted".into(),
@@ -158,24 +154,14 @@ mod tests {
     }
 
     #[test]
-    fn no_binary_is_missing_and_a_failing_probe_is_fail() {
+    fn x2_states_follow_the_report() {
         let missing = row(&report(
-            line("binary", false, "codex is not on PATH"),
+            line("binary", false, "codex is not installed"),
             line("version", false, "not run: no binary"),
         ));
-        assert_eq!(missing.status, Status::Missing);
+        assert_eq!(missing.status, Status::NotInstalled);
+        assert_eq!(missing.why, "");
         assert_eq!((missing.bin.as_str(), missing.version.as_str()), ("", ""));
-        let failing = row(&report(
-            line("binary", true, "/usr/bin/codex"),
-            line("version", false, "command failed"),
-        ));
-        assert_eq!(failing.status, Status::Fail);
-        assert_eq!(failing.bin, "/usr/bin/codex");
-        assert_eq!(failing.version, "");
-    }
-
-    #[test]
-    fn d13_harness_failures_say_why() {
         let failing = row(&report(
             line("binary", true, "/usr/bin/codex"),
             line(
@@ -184,12 +170,19 @@ mod tests {
                 "command failed: codex --version\nsecond line",
             ),
         ));
+        assert_eq!(failing.status, Status::Broken);
         assert_eq!(failing.why, "command failed: codex --version");
+        assert_eq!(failing.bin, "/usr/bin/codex");
+        assert_eq!(failing.version, "");
         let ready = row(&report(
             line("binary", true, "/usr/bin/codex"),
             line("version", true, "codex 1"),
         ));
+        assert_eq!(ready.status, Status::Ready);
         assert_eq!(ready.why, "");
+        let json =
+            serde_json::to_string(&[missing.status, failing.status, ready.status]).expect("json");
+        assert_eq!(json, r#"["not_installed","broken","ready"]"#);
     }
 
     #[test]
@@ -210,6 +203,6 @@ mod tests {
         assert!(report.rows.len() >= 5, "{} rows", report.rows.len());
         // Some entries also try fixed install paths on the real disk, so pin one that does not.
         let codex = report.rows.iter().find(|r| r.id == "codex").expect("codex");
-        assert_eq!(codex.status, Status::Missing);
+        assert_eq!(codex.status, Status::NotInstalled);
     }
 }

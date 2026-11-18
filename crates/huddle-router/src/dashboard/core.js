@@ -83,7 +83,7 @@ const ICONS={
 const ic=(n,c)=>`<svg class="i${c?' '+c:''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]||''}</svg>`;
 
 /* ---------- the world, read from the snapshot ---------- */
-let SESS=[],AGENTS=[],REQS=[],MODELS=[],MN=[],COLOR={},LANES=[],JOBS=[],JOBS_DONE=[],WT=[],HARN=[],BK=[],PS=[],BW=3e4,PLAN=null,PL={state:'checking',rows:[],checks:[]},WIRE={state:'checking'},RT={},ST=null;
+let SESS=[],AGENTS=[],REQS=[],MODELS=[],MN=[],COLOR={},LANES=[],JOBS=[],JOBS_DONE=[],WT=[],HARN=[],INST=[],NOTI=[],BK=[],PS=[],BW=3e4,PLAN=null,PL={state:'checking',rows:[],checks:[]},WIRE={state:'checking'},RT={},ST=null;
 const col=m=>COLOR[m]||HCOLOR[m]||'var(--faint)';
 const sstate=s=>({needs_you:'waiting',your_turn:'waiting',working:'working',background:'working'})[s.state]||'idle';
 const mainA=s=>s.agents[0];
@@ -175,8 +175,8 @@ function build(s){
  const pg=SNAP.plugins&&typeof SNAP.plugins==='object'?SNAP.plugins:{};
  PL={state:pg.state==='ready'?'ready':'checking',rows:arr(pg.rows),checks:arr(pg.checks)};
  const hs=SNAP.harnesses&&typeof SNAP.harnesses==='object'?SNAP.harnesses:{};
- HARN=arr(hs.rows).map(h=>({id:h.id||'',name:h.name||h.id||'',st:h.status||'missing',bin:h.bin||'',ver:h.version||'',flags:h.flags||'',report:h.report||'',why:h.why||'',access:arr(h.access),jobs:JOBS.filter(j=>j.h===h.id).length,ready:hs.state==='ready'}));
- HARN.state=hs.state==='ready'?'ready':'checking';HARN.checked=num(hs.checked_ms);
+ HARN=arr(hs.rows).map(h=>({id:h.id||'',name:h.name||h.id||'',st:h.status||'not_installed',bin:h.bin||'',ver:h.version||'',flags:h.flags||'',report:h.report||'',why:h.why||'',access:arr(h.access),jobs:JOBS.filter(j=>j.h===h.id).length,ready:hs.state==='ready'}));
+ HARN.state=hs.state==='ready'?'ready':'checking';HARN.checked=num(hs.checked_ms);INST=HARN.filter(h=>h.st!=='not_installed');NOTI=HARN.filter(h=>h.st==='not_installed');
  WIRE=SNAP.wiring&&typeof SNAP.wiring==='object'?SNAP.wiring:{};
  const r=SNAP.router&&typeof SNAP.router==='object'?SNAP.router:{};
  RT={cpu:num(r.cpu_pct),rss:num(r.rss_bytes),viewers:num(r.viewers),conns:num(r.connections),events:arr(r.events),path:r.path&&typeof r.path==='object'?r.path:{},sup:r.supervision&&typeof r.supervision==='object'?r.supervision:null,phases:r.path&&r.path.by_phase&&typeof r.path.by_phase==='object'?r.path.by_phase:{}};
@@ -236,7 +236,7 @@ const SORT={};
 function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=rows.slice();
  if(st){const c=cols.find(c=>c.k===st.k);if(c&&c.v)rs.sort((a,b)=>{const x=c.v(a),y=c.v(b);return (x>y?1:x<y?-1:0)*st.d})}
  if(opt.limit)rs=rs.slice(0,opt.limit);
- const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
+ const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
  const tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
   return `<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>`<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}" data-label="${esc(c.label)}">${c.h(r)}</td>`).join('')}</tr>`}).join('')
   :`<tr><td colspan="${cols.length}" class="empty">${opt.empty||'Nothing here yet'}</td></tr>`;
@@ -492,7 +492,7 @@ function badge(k){switch(k){
  case 'projects':return bdg(projects().length,'projects');
  case 'worktrees':return bdg(WT.length,'worktrees and checkouts');
  case 'jobs':return bdg(JOBS.length,'delegated jobs');
- case 'harnesses':{const n=HARN.filter(h=>h.st==='ready').length;return HARN.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${HARN.length}`,'harnesses ready of all harnesses'):''}
+ case 'harnesses':{const n=INST.filter(h=>h.st==='ready').length;return INST.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${INST.length}`,'harnesses ready of installed harnesses'):''}
  default:return ''}}
 function navHtml(){return NAV.map(([g,items])=>`<div><div class="gl">${g}</div>${items.map(([k,l])=>`<a href="#${k}"${k===page?' aria-current="page"':''}>${ic(k)}${l}${badge(k)}</a>`).join('')}</div>`).join('')}
 const dashHost=()=>arr(SNAP.hosts)[0]||location.host||'huddle router';
@@ -603,7 +603,7 @@ function needRecent(){if(RF.refit(wantRecent()!==STREAM_FULL))return;if(wantRece
 /* pages that list or count the recent rows, and an open sheet, poll the full snapshot */
 const RECENT_PAGES=['requests','errors','agents','router'];
 const wantRecent=()=>RECENT_PAGES.includes(page)||!!DR;
-function stateUrl(){return '/huddle-router/state'+(wantRecent()?'':'?recent=0')}
+function stateUrl(){const q=[wantRecent()?'':'recent=0',page==='harnesses'?'harnesses=fresh':''].filter(Boolean);return '/huddle-router/state'+(q.length?'?'+q.join('&'):'')}
 let HAVE_RECENT=false,STREAM_FULL=false;
 function getState(){if(document.visibilityState==='hidden')return;return fetch(stateUrl(),{cache:'no-store'}).then(r=>r.json()).then(onSnapshot,()=>{LOST=true;update(SNAP)})}
 /* ---------- refresh: one clock for the live snapshot and the history panels ---------- */

@@ -38,7 +38,7 @@ pub struct Report {
     pub reason: String,
     pub checks: Vec<CheckLine>,
     pub flags_verified: bool,
-    /// "checked", "extracted" or "free text".
+    /// "structured", "extracted" or "plain text".
     pub report_kind: String,
     pub resume: bool,
     /// "readonly", "exec", "write", in table order.
@@ -323,9 +323,9 @@ fn next_steps(
 
 fn report_kind_word(kind: &ReportKind) -> &'static str {
     match kind {
-        ReportKind::Checked => "checked",
+        ReportKind::Checked => "structured",
         ReportKind::Extracted => "extracted",
-        ReportKind::FreeText => "free text",
+        ReportKind::FreeText => "plain text",
     }
 }
 

@@ -1638,7 +1638,7 @@
     "bin": "/Users/raouf/.paradev/bin/codex",
     "version": "codex-cli 0.167.0",
     "flags": "unverified",
-    "report": "free text",
+    "report": "plain text",
     "access": [
      "readonly",
      "write"
@@ -1647,12 +1647,12 @@
    {
     "id": "amp",
     "name": "Amp Code",
-    "status": "fail",
+    "status": "broken",
     "bin": "/Users/raouf/.paradev/bin/amp",
     "version": "",
     "why": "command failed: amp --version",
     "flags": "unverified",
-    "report": "free text",
+    "report": "plain text",
     "access": [
      "write"
     ]
@@ -1660,11 +1660,11 @@
    {
     "id": "pi",
     "name": "Pi",
-    "status": "missing",
+    "status": "not_installed",
     "bin": "",
     "version": "",
     "flags": "checked",
-    "report": "checked",
+    "report": "structured",
     "access": [
      "readonly",
      "exec",

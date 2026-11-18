@@ -362,10 +362,10 @@ fn k11_sidebar_badges_read_as_ratios_with_the_good_part_green() {
         .lines()
         .find(|l| l.contains("case 'harnesses':"))
         .expect("harnesses badge");
-    assert!(harnesses.contains("HARN.length"), "{harnesses}");
+    assert!(harnesses.contains("INST.length"), "{harnesses}");
     assert!(harnesses.contains("class=\"good\""), "{harnesses}");
     assert!(PAGE.contains(".badge .good{color:var(--ok)}"));
-    assert!(harnesses.contains("/${HARN.length}"), "{harnesses}");
+    assert!(harnesses.contains("/${INST.length}"), "{harnesses}");
 }
 
 #[test]
@@ -596,7 +596,7 @@ fn k15_one_name_for_time_to_first_token() {
     assert!(!PAGE.contains(">First token"), "one name for one idea");
     assert!(PAGE.contains("title=\"Time to first token\">1st token"));
     let harnesses = page_between("PAGES.harnesses=", "const wirePill");
-    for word in ["Flags</b>", "Access</b>", "Report</b>"] {
+    for word in ["Access</b>", "Report</b>"] {
         assert!(harnesses.contains(word), "legend for {word}");
     }
     assert!(!PAGE.contains("decrypts"), "plain words on the Router page");
@@ -1690,8 +1690,8 @@ fn d13_harness_failures_say_why() {
     let rows = state["harnesses"]["rows"].as_array().expect("rows");
     let failing = rows
         .iter()
-        .find(|row| row["status"] == "fail")
-        .expect("a failing row");
+        .find(|row| row["status"] == "broken")
+        .expect("a broken row");
     assert!(
         failing["why"].as_str().is_some_and(|why| !why.is_empty()),
         "a failing harness carries the first line of its error"
@@ -3724,4 +3724,77 @@ fn l79_enter_applies_a_valid_pair_and_escape_restores_the_last_valid_text() {
     assert_eq!(v["range"], "custom", "Enter with both fields valid applies");
     assert_eq!(v["from"], v["expect"]);
     assert_eq!(v["picking"], false);
+}
+
+fn harnesses_page() -> &'static str {
+    page_between("PAGES.harnesses=", "const wirePill")
+}
+
+#[test]
+fn x2_page_has_two_groups() {
+    let page = harnesses_page();
+    assert!(page.contains("Installed ("), "{page}");
+    assert!(PAGE.contains("Not installed (${NOTI.length})"));
+    assert!(
+        PAGE.contains("<details class=\"fold nf\" data-keep=\"harn-nf\""),
+        "the not installed group folds"
+    );
+    assert!(page.contains("No harness is installed."));
+    assert!(page.contains("flags not yet run"));
+}
+
+#[test]
+fn x2_page_words_are_plain() {
+    // Each phrase is built from parts so this file never holds the old wording itself.
+    for words in [
+        ["Fails", "to", "start"],
+        ["Not", "on", "PATH"],
+        ["Unverified", "", ""],
+        ["free", "text", ""],
+        ["needs", "attention", ""],
+        ["Needs", "attention", ""],
+    ] {
+        let word = words.join(" ");
+        let word = word.trim();
+        assert!(!PAGE.contains(word), "the page says {word}");
+    }
+    let page = harnesses_page();
+    assert!(page.contains(
+        "A harness takes jobs when it is installed. A broken one may fail inside the job."
+    ));
+    assert!(page.contains("Running jobs"));
+    for word in ["structured", "extracted", "plain text"] {
+        assert!(page.contains(word), "the Report legend names {word}");
+    }
+}
+
+#[test]
+fn x2_filter_and_badge_count_installed() {
+    let page = harnesses_page();
+    for key in [
+        "['all','All installed'",
+        "['ready','Ready'",
+        "['broken','Broken'",
+    ] {
+        assert!(page.contains(key), "filter {key}");
+    }
+    assert!(page.contains("INST=") || PAGE.contains("INST="));
+    assert!(PAGE.contains("HARN.filter(h=>h.st!=='not_installed')"));
+    assert!(PAGE.contains("st:h.status||'not_installed'"));
+}
+
+#[test]
+fn x2_checked_ago_is_shown() {
+    let page = harnesses_page();
+    assert!(page.contains("Last checked"));
+    assert!(page.contains("HARN.checked"));
+    assert!(page.contains("ago"), "the age reads as a duration");
+}
+
+#[test]
+fn x2_harnesses_page_polls_with_the_hint() {
+    let url = page_between("function stateUrl()", "\n");
+    assert!(url.contains("harnesses=fresh"), "{url}");
+    assert!(url.contains("page==='harnesses'"), "{url}");
+    assert!(PAGE.contains("recent=0"), "slim polling stays");
 }

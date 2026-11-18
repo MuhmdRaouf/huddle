@@ -38,6 +38,8 @@ const PROCESS_WINDOW: Duration = Duration::from_secs(5);
 const PLUGINS_WINDOW: Duration = Duration::from_secs(30);
 /// How long the harness checks are kept: each one runs the harness's version probe.
 const HARNESSES_WINDOW: Duration = Duration::from_secs(600);
+/// The longest a harness check may be while the Harnesses page is open and asks for a fresh one.
+const HARNESSES_FRESH: Duration = Duration::from_secs(60);
 
 /// The state a finished wiring read shows.
 fn wiring_state_of(wiring: Wiring) -> WiringState {
@@ -129,7 +131,13 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         supervision: Arc::new(move || read_supervision(&record_paths)),
         sessions: Arc::new(move || sessions.latest()),
         plugins: Arc::new(move || json_of(&*plugin_checks.latest())),
-        harnesses: Arc::new(move || json_of(&*harness_checks.latest())),
+        harnesses: Arc::new(move |fresh| {
+            json_of(&*if fresh {
+                harness_checks.latest_within(HARNESSES_FRESH)
+            } else {
+                harness_checks.latest()
+            })
+        }),
         // The daemon points this at the database file once it knows the state folder.
         history: Arc::new(|| None),
         // The daemon points this at the config file once it knows the config folder.

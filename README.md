@@ -150,7 +150,7 @@ name. A provider you never set up shows no agents, and `remove` deletes them.
 Hand a task to another coding CLI: `claude`, `codex`, `opencode`, `omp`, `pi`,
 `zcode` and the rest of the harness table. `/huddle:setup` with no argument
 lists every harness and whether it is ready; the dashboard's Harnesses page
-shows the same table.
+shows the installed ones and folds the rest.
 
 1. `/huddle:run <harness> <task>` starts the harness in your current folder, or
    the folder `--dir <path>` names. Huddle makes no worktree: pass a worktree's
@@ -256,8 +256,9 @@ It shows:
 - Harnesses and Router, with the last router events and a failing Anthropic path
   named on the Overview.
 - Projects, Worktrees and Jobs per repository.
-- Harnesses: ready first, with the error line of one that fails to start and the
-  last check time. Router: requests per second, router overhead p50 and p95,
+- Harnesses: the installed ones, ready first, with the reason a broken one gives
+  and how long ago the check ran (a fresh check each minute while the page is
+  open); the tools that are not installed sit in a folded group. Router: requests per second, router overhead p50 and p95,
   upstream failures by phase, the parent and worker with restarts, the last events
   and a failing Anthropic path named on the Overview. Pages stop polling while
   their tab is hidden.

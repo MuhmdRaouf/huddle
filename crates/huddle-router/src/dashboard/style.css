@@ -212,6 +212,7 @@ td.empty{text-align:center;color:var(--faint);padding:28px 14px}
 .sharebar .meter{width:80px}
 .tsp{width:96px;height:22px;display:block;margin-left:auto}
 .access{display:inline-flex;gap:4px}
+.binp{display:inline-block;max-width:26ch;overflow-wrap:anywhere}
 .access span{font-family:var(--mono);font-size:11px;padding:0 6px;border-radius:5px;background:var(--subtle);color:var(--muted);line-height:18px}
 
 /* ---------- overview parts ---------- */
@@ -373,6 +374,7 @@ td.empty{text-align:center;color:var(--faint);padding:28px 14px}
   table.fold tbody tr:first-child{border-top:0}
   table.fold td,table.fold tbody tr:first-child td{border-top:0;padding:3px 12px;white-space:normal;overflow-wrap:anywhere;text-align:left}
   table.fold td.hide-sm{display:block}
+  table.fold .binp{display:inline;max-width:none}
   table.fold td:first-child{padding-top:0}
   table.fold td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:12px;font-family:var(--sans)}
   table.fold td:first-child::before{content:none}
@@ -460,7 +462,7 @@ div.stw{max-width:200px;white-space:normal}.stw .cmd{display:flex;width:max-cont
 .eyt{display:flex;flex-direction:column;justify-content:space-between;font-size:11px;color:var(--muted);font-family:var(--mono);text-align:right}
 .errsw1{background:var(--c1)}.errsw2{background:var(--c2)}.errsw3{background:var(--c3)}.errsw4{background:var(--c4)}.errsw5{background:var(--c5)}.errsw6{background:var(--c6)}
 .cs.cw.fixt{max-width:340px;font-family:var(--sans)}
-details.fold{margin:22px 0 0}details.fold summary{cursor:pointer;color:var(--muted);font-size:13px;padding:4px 0;width:max-content}details.fold summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}details.fold[open] summary{margin-bottom:10px}
+details.fold{margin:22px 0 0}details.fold summary{cursor:pointer;color:var(--muted);font-size:13px;padding:4px 0;width:max-content}details.fold.nf summary{width:auto;max-width:100%}details.fold summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}details.fold[open] summary{margin-bottom:10px}
 .legendrow>span{display:inline-flex;align-items:center;gap:6px}
 
 td.hostcmd .cmd{white-space:normal;overflow-wrap:anywhere;text-align:left}

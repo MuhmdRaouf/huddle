@@ -54,8 +54,13 @@ impl<T: Default + Send + Sync + 'static> Cache<T> {
     }
 
     pub fn latest(self: &Arc<Cache<T>>) -> Arc<T> {
+        self.latest_within(self.window)
+    }
+
+    /// Like `latest`, with the reading counted stale after `max_age` instead of the window.
+    pub fn latest_within(self: &Arc<Cache<T>>, max_age: Duration) -> Arc<T> {
         let mut state = self.lock();
-        let stale = state.read_at.is_none_or(|at| at.elapsed() >= self.window);
+        let stale = state.read_at.is_none_or(|at| at.elapsed() >= max_age);
         if stale && !state.busy {
             state.busy = true;
             let cache = Arc::clone(self);
@@ -119,6 +124,42 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(*cache.latest(), 7);
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// A cache whose first reading (7) landed `age` ago.
+    async fn aged_cache(window: Duration, age: Duration) -> (Arc<Cache<u32>>, Arc<AtomicUsize>) {
+        let (cache, reads) = counting_cache(window);
+        cache.latest();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        cache.lock().read_at = Instant::now().checked_sub(age);
+        reads.store(0, Ordering::SeqCst);
+        (cache, reads)
+    }
+
+    #[tokio::test]
+    async fn x2_a_read_without_the_hint_keeps_the_long_window() {
+        let (cache, reads) = aged_cache(Duration::from_secs(600), Duration::from_secs(61)).await;
+        assert_eq!(*cache.latest(), 7);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        cache.lock().read_at = Instant::now().checked_sub(Duration::from_secs(601));
+        assert_eq!(*cache.latest(), 7);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn x2_a_read_with_the_hint_renews_after_60_s() {
+        let (cache, reads) = aged_cache(Duration::from_secs(600), Duration::from_secs(59)).await;
+        cache.latest_within(Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        cache.lock().read_at = Instant::now().checked_sub(Duration::from_secs(61));
+        let started = Instant::now();
+        assert_eq!(*cache.latest_within(Duration::from_secs(60)), 7);
+        assert!(started.elapsed() < Duration::from_millis(100));
+        tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 }

@@ -47,7 +47,7 @@ fn a_found_harness_with_a_version_is_ready() {
         }
     );
     assert!(report.flags_verified);
-    assert_eq!(report.report_kind, "checked");
+    assert_eq!(report.report_kind, "structured");
     assert_eq!(report.access, vec!["readonly", "exec", "write"]);
     assert!(report.resume);
     assert!(report.next_steps.is_empty());
@@ -133,7 +133,7 @@ fn unverified_flags_are_said_out_loud() {
     assert!(report.next_steps.iter().any(|s| s.contains("unverified")));
     let text = render_markdown(&report);
     assert!(text.contains("Flags: unverified until a smoke run"));
-    assert!(text.contains("Report: free text"));
+    assert!(text.contains("Report: plain text"));
 }
 
 #[test]
@@ -302,4 +302,16 @@ fn x1_report_states_and_reasons() {
     let report = check_entry(&entry, &with_override(&entry, &silent), None);
     assert_eq!(report.state, State::Broken);
     assert_eq!(report.reason, "printed no version");
+}
+
+#[test]
+fn x2_report_words_are_plain() {
+    let home = TempHome::new();
+    let kind_of = |id: &str| {
+        let entry = find(id).expect("entry");
+        let path = tool(home.root(), id, "v 1.0", 0);
+        check_entry(&entry, &with_override(&entry, &path), None).report_kind
+    };
+    assert_eq!(kind_of("omp"), "structured");
+    assert_eq!(kind_of("grok"), "plain text");
 }

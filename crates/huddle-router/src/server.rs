@@ -381,6 +381,30 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
     })
 }
 
+/// What the `/state` query string asks for: `recent=0` (no recent rows), `quota=refresh` and
+/// `harnesses=fresh`, as `&`-separated pairs in any order. Other pairs are ignored.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StateQuery {
+    slim: bool,
+    quota_refresh: bool,
+    fresh_harnesses: bool,
+}
+
+impl StateQuery {
+    fn parse(query: Option<&str>) -> StateQuery {
+        let mut parsed = StateQuery::default();
+        for pair in query.unwrap_or("").split('&') {
+            match pair {
+                "recent=0" => parsed.slim = true,
+                "quota=refresh" => parsed.quota_refresh = true,
+                "harnesses=fresh" => parsed.fresh_harnesses = true,
+                _ => {}
+            }
+        }
+        parsed
+    }
+}
+
 /// The dashboard's answer for this request, or none when it is not a dashboard path. A bare
 /// `GET /` is the page; a wrong method on the state and live paths is a 404, as on health.
 async fn dashboard_answer(
@@ -396,13 +420,16 @@ async fn dashboard_answer(
                 .and_then(|v| v.to_str().ok());
             Some(dashboard.page_answer(accept))
         }
-        STATE_PATH if get && req.uri().query() == Some("quota=refresh") => {
-            Some(dashboard.state_answer_with_quota().await)
+        STATE_PATH if get => {
+            let query = StateQuery::parse(req.uri().query());
+            Some(if query.quota_refresh {
+                dashboard.state_answer_with_quota().await
+            } else if query.slim {
+                dashboard.state_slim_answer_hinted(query.fresh_harnesses)
+            } else {
+                dashboard.state_answer_hinted(query.fresh_harnesses)
+            })
         }
-        STATE_PATH if get && req.uri().query() == Some("recent=0") => {
-            Some(dashboard.state_slim_answer())
-        }
-        STATE_PATH if get => Some(dashboard.state_answer()),
         LIVE_PATH if get => Some(dashboard.live_answer(req.uri().query() == Some("recent=0"))),
         HISTORY_PATH if get => Some(
             dashboard
@@ -490,6 +517,41 @@ async fn wait_stop(stop: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x2_state_query_parses_the_hint() {
+        let parsed = |q| StateQuery::parse(Some(q));
+        assert_eq!(
+            parsed("recent=0&harnesses=fresh"),
+            StateQuery {
+                slim: true,
+                fresh_harnesses: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("harnesses=fresh"),
+            StateQuery {
+                fresh_harnesses: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("recent=0"),
+            StateQuery {
+                slim: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(
+            parsed("quota=refresh"),
+            StateQuery {
+                quota_refresh: true,
+                ..StateQuery::default()
+            }
+        );
+        assert_eq!(StateQuery::parse(None), StateQuery::default());
+    }
 
     fn hosts() -> Vec<String> {
         vec!["hub.raouf.me".to_string()]

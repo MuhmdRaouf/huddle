@@ -194,7 +194,7 @@ fn to_entry(raw: RawEntry, transport: Transport) -> Entry {
         wire: Wire::Text,
         caps: Caps {
             report: ReportKind::FreeText,
-            notes: vec!["Report: free text. Resume: no. Access: write only.".to_string()],
+            notes: vec!["Report: plain text. Resume: no. Access: write only.".to_string()],
         },
     }
 }
