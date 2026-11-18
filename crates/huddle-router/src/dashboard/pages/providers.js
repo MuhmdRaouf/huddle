@@ -17,7 +17,7 @@ function histLatency(t){const m={};arr(t.models).forEach(x=>{m[x.model]=1});let 
  return {p50:c?w/c:null,p95}}
 /* every range counts the window's model rows; the snapshot's lane stats count since start */
 function laneNumbers(id){
- const t=HP.lane&&HP.lane[id],cost=t?{cost:num(t.cost_usd)}:{cost:null};
+ const t=HP.lane&&HP.lane[id],cost=t?{cost:num(t.cost_usd),priced:t.priced,unpricedN:n0(t.unpriced_n)}:{cost:null};
  if(liveRange()){const ms=MODELS.filter(m=>m.lane===id);
   return {n:sum(ms.map(m=>n0(m.n))),err:sum(ms.map(m=>n0(m.err))),p50:null,p95:null,tin:sum(ms.map(m=>n0(m.tin))),tout:sum(ms.map(m=>n0(m.out))),...cost}}
  if(!t)return {n:0,err:0,p50:null,p95:null,tin:0,tout:0,cost:null};
@@ -46,7 +46,7 @@ function quotaCell(x){const q=x.q;
  if(x.status[0]==='off'||!q)return NA;
  return `<div${num(q.fetched_ms)!=null?` title="Checked at ${clock(q.fetched_ms).slice(0,5)}"`:''}>${quotaBody(x,q)}</div>`}
 const nextHint=x=>x.status[1]==='Out of quota'?'<div class="cs cw sans">Wait for the reset or add credit</div>':x.status[1]==='Failing'?'<a class="lnk" href="#errors">See the errors</a>':'';
-const priceCell=x=>x.cost==null?(x.n&&!HP.lane?checking():NA):x.n&&x.tin&&!x.cost?'<span class="faint">unpriced model</span>':`<span class="mono">${usd(x.cost)}</span>`;
+const priceCell=x=>x.cost==null?(x.n&&!HP.lane?checking():NA):costCell({cost_usd:x.cost,priced:x.priced,n:x.n,unpriced_n:x.unpricedN});
 const servedCell=x=>{const m=x.models.length||x.nModels;return `${m} model${m===1?'':'s'}${x.built?'':` · ${x.nAgents} agent${x.nAgents===1?'':'s'}`}`};
 const provStat=()=>liveRange()?'':HP.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:HP.lane?'':`<div class="legendrow">${checking()}</div>`;
 const errSplit=r=>{const e=r.filter(x=>x.err).sort((a,b)=>b.err-a.err);return e.length?e.slice(0,3).map(x=>`${esc(x.name)} ${x.err.toLocaleString('en-US')}`).join(' · '):'no errors'};

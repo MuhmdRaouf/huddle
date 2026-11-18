@@ -617,3 +617,19 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a count under a window label is summed from the samples that hold the whole window; the ring
   feeds only the recent rows and the lane causes. A series keeps 2000 samples and 64 models are tracked, so a request past either limit is
   not counted.
+
+## 2026-11-18, one unpriced total read three ways on three pages
+
+- **What happened:** the same `priced:false` total read differently per page. Providers showed $116.89
+  for Anthropic over 7 days with no mark that 57 of its requests had no list price. Projects hid the
+  priced part of `huddle`'s own 7-day sum ($438.42) behind "no price". Usage stacked the day rows into
+  a total that added unpriced models at $0 and never said how much that left out, and its chart said
+  "No priced requests" only when every row summed to zero.
+- **Cause:** each page had its own cost wording. Providers' `priceCell` printed "unpriced model" only
+  when a lane had requests, input tokens and a zero cost, and `laneNumbers` dropped `priced` and
+  `unpriced_n` from the lane row before the cell was drawn. Usage's total summed `cost_usd` alone.
+- **Guard:** crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_provider_price_cell_uses_cost_cell,
+  crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_lane_numbers_keep_the_priced_flag,
+  crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_usage_total_names_the_unpriced_requests
+- **Rule:** one cost wording everywhere (`costCell`): a partial cost names how many requests it left
+  out, from the row's `unpriced_n`; a group with nothing priced says "no price".

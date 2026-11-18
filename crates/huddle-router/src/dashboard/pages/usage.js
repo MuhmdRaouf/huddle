@@ -24,7 +24,7 @@ function costChart(){
   return `<div class="daycol" role="img" aria-label="${esc(dayLabel(d.key))}: ${esc(usd(d.sum))}${parts?`. ${esc(parts)}`:''}" title="${esc(dayLabel(d.key))}: ${esc(usd(d.sum))}"><div class="daystack" data-css="height:${(d.sum/max*100).toFixed(1)}%">${c.lanes.filter(l=>d.by[l]).map(l=>`<i data-css="flex:${d.by[l]};background:${laneColor(c.lanes,l)}"></i>`).join('')}</div></div>`}).join('');
  const lg=c.lanes.map(l=>`<span><span class="sw" data-css="background:${laneColor(c.lanes,l)}"></span> ${esc(laneName(l))} <b>${usd(c.tot[l])}</b></span>`).join('');
  return `<div class="card pad"><div class="daychart">${bars}</div><div class="dayax"><span>${dayLabel(c.days[0].key)}</span><span>${dayLabel(c.days[c.days.length-1].key)}</span><span class="faint">tallest day ${usd(max)}</span></div><div class="legendrow bare">${lg}</div></div>`}
-const costTotal=()=>HU.day?usd(sum(HU.day.map(d=>n0(d.cost_usd)))):'—';
+const costTotal=()=>HU.day?(u=>usd(sum(HU.day.map(d=>n0(d.cost_usd))))+(u>0?` · ${fmt(u)} requests not priced`:''))(sum(HU.day.map(d=>n0(d.unpriced_n)))):'—';
 const cacheSaved=()=>HU.model?usd(sum(HU.model.map(m=>n0(m.cache_saved_usd)))):'—';
 
 /* Projects x models: total tokens, grouped by repository, for the picked range */
