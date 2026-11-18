@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::live::{LaneRow, RecentRow};
+use crate::live_view::{LaneRow, RecentRow};
 
 /// The window the live pages read, in milliseconds.
 const WINDOW_MS: u64 = 15 * 60 * 1000;

@@ -3,7 +3,7 @@
 //! gains its lane's numbers. Requests are credited earlier, by `LiveState::credit`. Pure: the
 //! reading or the snapshot goes in, the same one comes out joined.
 
-use crate::live::{Machine, Snapshot};
+use crate::live_view::{Machine, Snapshot};
 
 /// Joins what a sessions reading says on its own, once per reading: each worktree names the
 /// session in it, and the request ids, which the page never receives, are dropped.
@@ -94,7 +94,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::live::{InFlightRow, LaneLast, LaneRow, LiveState, Machine, SnapshotInputs};
+    use crate::live::LiveState;
+    use crate::live_view::{InFlightRow, LaneLast, LaneRow, Machine, SnapshotInputs};
     use huddle_sessions::{Session, SessionState, Worktree, WorktreeKind};
     use serde_json::json;
 
@@ -150,7 +151,7 @@ mod tests {
             machine: Arc::new(machine),
             ..SnapshotInputs::default()
         };
-        live.snapshot(0, &inputs)
+        crate::live_view::snapshot(&live, 0, &inputs)
     }
 
     fn snapshot() -> Snapshot {

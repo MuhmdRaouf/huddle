@@ -11,7 +11,7 @@ use huddle_daemon::start::{
     HEALTH_WAIT, HealthAnswer, RouterRecord, health, log_path, read_record,
 };
 use huddle_procs::live::is_alive;
-use huddle_router::live::Wiring;
+use huddle_router::live_view::Wiring;
 use serde::Serialize;
 
 pub fn run(args: &[String], env: &Env) -> i32 {

@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     fn last_byte_ms(live: &LiveState) -> u64 {
-        live.snapshot(now_ms(), &crate::live::SnapshotInputs::default())
+        crate::live_view::snapshot(live, now_ms(), &crate::live_view::SnapshotInputs::default())
             .in_flight[0]
             .last_byte_ms
     }

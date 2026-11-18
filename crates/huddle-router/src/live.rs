@@ -1,21 +1,19 @@
 //! huddle-router: live state. The dashboard's counters, request ring and in-flight set, held in memory.
 //! The core takes every timestamp as a parameter and does no I/O.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use huddle_catalog::providers::provider_by_id;
 use huddle_history::{Credit, Row};
-use huddle_sessions::{RequestTag, Session, SessionState, Worktree};
+use huddle_sessions::{RequestTag, Session};
 use tokio::sync::watch;
 
 use crate::answer_facts::PlanUsage;
-use crate::quota::QuotaView;
-use crate::recent_counts::{self, CauseCount, RecentCounts};
+use crate::live_view::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
 use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
 use crate::sse::Usage;
-use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample, percentile};
+use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample};
 
 /// Finished requests the ring keeps, newest first.
 const RING_CAPACITY: usize = 200;
@@ -73,349 +71,21 @@ pub struct LaneMeta {
     pub key: Option<bool>,
 }
 
-/// Whether Claude Code points at this router.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Wiring {
-    pub proxy: bool,
-    pub ca: bool,
-}
-
-/// One delegated job, as the dashboard lists it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct JobRow {
-    pub id: String,
-    pub harness: String,
-    pub repo: String,
-    pub title: String,
-    pub state: String,
+/// Everything a snapshot reads from the live state, copied by `LiveState::copy`.
+pub struct LiveCopy {
     pub started_ms: u64,
-    pub ended_ms: Option<u64>,
-    pub files: Option<u32>,
-    pub add: Option<u64>,
-    pub del: Option<u64>,
-    pub why: Option<String>,
-}
-
-/// The wiring card's state: `Checking` until the first read lands, then `Ok` when Claude Code
-/// points at the router with a CA that exists, else `Bad`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WiringState {
-    #[default]
-    Checking,
-    Ok,
-    Bad,
-}
-
-/// The wiring card as the page reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub struct WiringCard {
-    pub state: WiringState,
-    pub proxy: bool,
-    pub ca: bool,
-}
-
-/// The router process's own load, as `ps` reports it; `None` before the first sample.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ProcessUsage {
-    pub cpu_pct: Option<f64>,
-    pub rss_bytes: Option<u64>,
-}
-
-/// The parent and worker the router runs as, as the Router page shows them.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Supervision {
-    pub parent_pid: u32,
-    pub worker_pid: u32,
-    pub restarts: u32,
-    /// How the last restarted worker ended, such as `signal 9`; empty before the first restart.
-    pub last_restart: String,
-}
-
-/// What the session logs and git say about the machine.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
-pub struct Machine {
-    pub sessions: Vec<Session>,
-    pub worktrees: Vec<Worktree>,
-}
-
-/// What the live state cannot know: the process, its wiring, the lane list, the jobs and what
-/// the daemon read from the machine. The plugin and harness pages arrive as built JSON: the
-/// daemon owns their shape and the router only carries them.
-#[derive(Debug, Clone, Default)]
-pub struct SnapshotInputs {
-    pub version: String,
-    pub pid: u32,
-    pub wiring: Wiring,
-    pub wiring_state: WiringState,
-    pub lanes: Vec<LaneMeta>,
-    pub jobs: Vec<JobRow>,
-    /// Open connections to the router.
-    pub connections: usize,
-    pub process: ProcessUsage,
-    /// `None` for a router with no supervising parent.
-    pub supervision: Option<Supervision>,
-    /// The sessions and worktrees reading, shared with every snapshot built from it.
-    pub machine: Arc<Machine>,
-    pub plugins: serde_json::Value,
-    pub harnesses: serde_json::Value,
-    pub hosts: Vec<String>,
-    /// Each set-up provider's quota, as the quota fetcher last answered.
-    pub quota: BTreeMap<String, QuotaView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct LastError {
-    pub at_ms: u64,
-    pub lane: String,
-    pub model: String,
-    pub status: u16,
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct LaneRow {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub models: String,
-    pub setup: Option<String>,
-    pub key: Option<bool>,
-    pub requests: u64,
-    pub errors: u64,
-    pub ttft_p50_ms: Option<u64>,
-    pub ttft_p95_ms: Option<u64>,
-    /// The same value as `ttft_p50_ms`.
-    pub ttft_p50: Option<u64>,
-    pub last: Option<LaneLast>,
-    pub tokens_in: u64,
-    pub tokens_out: u64,
-    /// The lane's latest answer in the last 15 minutes was a 429 for quota.
-    pub quota_out: bool,
-    /// Why the lane's requests failed in the last 15 minutes, most common first.
-    pub causes: Vec<CauseCount>,
-}
-
-/// The status of a lane's latest answer and when it ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub struct LaneLast {
-    pub status: u16,
-    pub at_ms: u64,
-}
-
-/// The router card's counters.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct RouterStats {
-    /// Dashboard live feeds open now.
-    pub viewers: usize,
-    pub connections: usize,
-    pub cpu_pct: Option<f64>,
-    pub rss_bytes: Option<u64>,
-    /// The parent and worker pids, restarts and last restart reason.
-    pub supervision: Option<Supervision>,
-    /// The last event lines, oldest first.
-    pub events: Vec<EventRow>,
-    /// The Anthropic path: ok, or failing since when and where.
-    pub path: PathView,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RecentRow {
-    pub id: u64,
-    pub at_ms: u64,
-    pub session: Option<String>,
-    pub model: String,
-    pub lane: String,
-    pub status: u16,
-    pub reason: Option<String>,
-    pub ttft_ms: Option<u64>,
-    pub tokens_in: Option<u64>,
-    pub tokens_out: Option<u64>,
-    /// The agent the request is credited to; filled from the session logs.
-    pub agent: Option<String>,
-    pub dur_ms: u64,
-    pub router_ms: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
-    pub stop: Option<String>,
-    /// The upstream's `request-id`, the key that joins a request to a session log line.
-    pub upstream_id: Option<String>,
-    /// How many sessions readings have left this row without its agent or tokens; past
-    /// `PENDING_READS` it no longer counts as awaiting credit. Not part of the JSON.
-    #[serde(skip)]
-    pending_reads: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct InFlightRow {
-    pub id: u64,
-    pub started_ms: u64,
-    pub last_byte_ms: u64,
-    pub session: Option<String>,
-    pub model: String,
-    pub lane: String,
-    pub agent: Option<String>,
-}
-
-/// The recent rows of a snapshot. A withheld list leaves the `recent` field out of the JSON,
-/// as the slim form does; the counts derived from the rows stay.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
-#[serde(transparent)]
-pub struct Recent {
-    rows: Vec<RecentRow>,
-    #[serde(skip)]
-    withheld: bool,
-}
-
-impl Recent {
-    pub fn withhold(&mut self) {
-        self.rows = Vec::new();
-        self.withheld = true;
-    }
-
-    fn is_withheld(&self) -> bool {
-        self.withheld
-    }
-}
-
-impl From<Vec<RecentRow>> for Recent {
-    fn from(rows: Vec<RecentRow>) -> Self {
-        Recent {
-            rows,
-            withheld: false,
-        }
-    }
-}
-
-impl std::ops::Deref for Recent {
-    type Target = Vec<RecentRow>;
-
-    fn deref(&self) -> &Vec<RecentRow> {
-        &self.rows
-    }
-}
-
-/// The dashboard's JSON: `GET /huddle-router/state` and each `snapshot` event.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Snapshot {
-    /// Which live-state read built this snapshot; not part of the JSON.
-    #[serde(skip)]
-    pub read_seq: u64,
-    pub version: String,
-    pub pid: u32,
-    pub started_ms: u64,
-    pub now_ms: u64,
-    pub wiring: WiringCard,
-    pub router: RouterStats,
-    /// Plan usage from the latest Anthropic answer that carried it.
+    pub per_second: Vec<u32>,
+    pub in_flight: Vec<InFlightRow>,
+    pub recent: Vec<RecentRow>,
+    pub lanes: Vec<LaneRow>,
     pub plan: Option<PlanUsage>,
     pub buckets: Buckets,
-    /// Per-model rows over the last 15 minutes.
     pub models: Vec<ModelRow>,
-    /// Requests started in each of the last 60 whole seconds, oldest first.
-    pub per_second: Vec<u32>,
     pub errors_5m: u32,
     pub last_error: Option<LastError>,
-    pub lanes: Vec<LaneRow>,
-    #[serde(skip_serializing_if = "Recent::is_withheld")]
-    pub recent: Recent,
-    /// What pages derive from `recent`, present with or without the rows.
-    pub recent_counts: RecentCounts,
-    pub in_flight: Vec<InFlightRow>,
-    pub jobs: Vec<JobRow>,
-    /// `sessions` and `worktrees`, held by reference to the reading they came from.
-    #[serde(flatten)]
-    pub machine: MachineView,
-    pub plugins: serde_json::Value,
-    pub harnesses: serde_json::Value,
-    pub hosts: Vec<String>,
-    /// What each provider says is left of its plan or balance, by provider id.
-    pub providers: BTreeMap<String, ProviderView>,
-}
-
-/// The machine's part of a snapshot: the shared reading plus the ids of the sessions that
-/// have a request in flight. The reading is never copied; a busy session is copied only
-/// while the snapshot is written to JSON.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MachineView {
-    pub reading: Arc<Machine>,
-    pub working: Vec<String>,
-    /// A live feed sends the reading in a `machine` event; a withheld view writes no fields.
-    withheld: bool,
-}
-
-impl MachineView {
-    /// Leaves `sessions` and `worktrees` out of the JSON and returns the reading they came from.
-    pub fn withhold(&mut self) -> Arc<Machine> {
-        self.withheld = true;
-        Arc::clone(&self.reading)
-    }
-}
-
-/// One session a snapshot writes: the reading's session as it is, or a copy of it marked
-/// working while one of its requests is in flight.
-enum SessionView<'a> {
-    Reading(&'a Session),
-    WorkingCopy(Box<Session>),
-}
-
-impl serde::Serialize for SessionView<'_> {
-    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Reading(session) => serde::Serialize::serialize(session, out),
-            Self::WorkingCopy(session) => serde::Serialize::serialize(session, out),
-        }
-    }
-}
-
-impl serde::Serialize for MachineView {
-    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        if self.withheld {
-            return out.serialize_map(Some(0))?.end();
-        }
-        let sessions: Vec<SessionView> = self
-            .reading
-            .sessions
-            .iter()
-            .map(|session| {
-                if self.working.iter().any(|id| id == &session.id) {
-                    let mut copy = session.clone();
-                    copy.state = SessionState::Working;
-                    copy.state_since_ms = None;
-                    SessionView::WorkingCopy(Box::new(copy))
-                } else {
-                    SessionView::Reading(session)
-                }
-            })
-            .collect();
-        let mut map = out.serialize_map(Some(2))?;
-        map.serialize_entry("sessions", &sessions)?;
-        map.serialize_entry("worktrees", &self.reading.worktrees)?;
-        map.end()
-    }
-}
-
-/// The live state's part of one snapshot.
-struct LiveCopy {
-    per_second: Vec<u32>,
-    in_flight: Vec<InFlightRow>,
-    recent: Vec<RecentRow>,
-    lanes: Vec<LaneRow>,
-    plan: Option<PlanUsage>,
-    buckets: Buckets,
-    models: Vec<ModelRow>,
-    errors_5m: u32,
-    last_error: Option<LastError>,
-    read_seq: u64,
-}
-
-/// One provider as the Providers page reads it beyond its lane row.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ProviderView {
-    pub quota: QuotaView,
-    /// The provider's billing page, for a provider with no quota API to read.
-    pub console_url: Option<&'static str>,
+    pub read_seq: u64,
+    pub events: Vec<EventRow>,
+    pub path: PathView,
 }
 
 /// The time of a request's latest answer byte. The request's tap holds one handle and the
@@ -449,13 +119,13 @@ struct Active {
 }
 
 #[derive(Default)]
-struct LaneStats {
-    requests: u64,
-    errors: u64,
-    tokens_in: u64,
-    tokens_out: u64,
-    ttfts: VecDeque<u64>,
-    last: Option<LaneLast>,
+pub(crate) struct LaneStats {
+    pub(crate) requests: u64,
+    pub(crate) errors: u64,
+    pub(crate) tokens_in: u64,
+    pub(crate) tokens_out: u64,
+    pub(crate) ttfts: VecDeque<u64>,
+    pub(crate) last: Option<LaneLast>,
 }
 
 /// Requests waiting for a log's usage that the live state remembers; the oldest are forgotten
@@ -799,70 +469,9 @@ impl LiveState {
         credits
     }
 
-    /// The live part is copied under the mutex; the rows derived from it and the inputs are
-    /// put together after it is released.
-    pub fn snapshot(&self, now_ms: u64, inputs: &SnapshotInputs) -> Snapshot {
-        let LiveCopy {
-            per_second,
-            mut in_flight,
-            recent,
-            mut lanes,
-            plan,
-            buckets,
-            models,
-            errors_5m,
-            last_error,
-            read_seq,
-        } = self.copy_live(now_ms, &inputs.lanes);
-        in_flight.sort_by_key(|row| row.id);
-        recent_counts::mark_lanes(&mut lanes, &recent, now_ms);
-        let recent_counts = recent_counts::count(&recent, now_ms);
-        let (events, path) = self.events.view();
-        Snapshot {
-            read_seq,
-            version: inputs.version.clone(),
-            pid: inputs.pid,
-            started_ms: self.started_ms,
-            now_ms,
-            wiring: WiringCard {
-                state: inputs.wiring_state,
-                proxy: inputs.wiring.proxy,
-                ca: inputs.wiring.ca,
-            },
-            router: RouterStats {
-                viewers: self.viewers.load(Ordering::Relaxed),
-                connections: inputs.connections,
-                cpu_pct: inputs.process.cpu_pct,
-                rss_bytes: inputs.process.rss_bytes,
-                supervision: inputs.supervision.clone(),
-                events,
-                path,
-            },
-            plan,
-            buckets,
-            models,
-            per_second,
-            errors_5m,
-            last_error,
-            lanes,
-            recent: Recent::from(recent),
-            recent_counts,
-            in_flight,
-            jobs: inputs.jobs.clone(),
-            machine: MachineView {
-                reading: Arc::clone(&inputs.machine),
-                working: Vec::new(),
-                withheld: false,
-            },
-            plugins: inputs.plugins.clone(),
-            harnesses: inputs.harnesses.clone(),
-            hosts: inputs.hosts.clone(),
-            providers: provider_views(&inputs.quota, plan),
-        }
-    }
-
-    /// Everything a snapshot reads from the live state, copied under one hold of the mutex.
-    fn copy_live(&self, now_ms: u64, lane_metas: &[LaneMeta]) -> LiveCopy {
+    /// Everything a snapshot reads from the live state: the counters are copied under one hold
+    /// of the mutex, the event lines after it is released.
+    pub fn copy(&self, now_ms: u64, lane_metas: &[LaneMeta]) -> LiveCopy {
         let cutoff = now_ms.saturating_sub(ERROR_WINDOW_MS);
         let now_second = now_ms / 1000;
         let mut inner = lock(&self.inner);
@@ -902,57 +511,33 @@ impl LiveState {
         inner.models.retain(|_, series| !series.is_empty());
         // Numbered under the mutex: a larger number read the live state later.
         let read_seq = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
+        let plan = inner.plan;
+        let buckets = stats::buckets(&inner.models, now_ms);
+        let models = stats::model_rows(&inner.models, now_ms);
+        let errors_5m = inner.error_times.len() as u32;
+        let last_error = inner.last_error.clone();
+        drop(inner);
+        let (events, path) = self.events.view();
         LiveCopy {
+            started_ms: self.started_ms,
             read_seq,
             per_second,
             in_flight,
             recent,
             lanes,
-            plan: inner.plan,
-            buckets: stats::buckets(&inner.models, now_ms),
-            models: stats::model_rows(&inner.models, now_ms),
-            errors_5m: inner.error_times.len() as u32,
-            last_error: inner.last_error.clone(),
+            plan,
+            buckets,
+            models,
+            errors_5m,
+            last_error,
+            events,
+            path,
         }
     }
 
     fn bump(&self) {
         self.changes.send_modify(|count| *count += 1);
     }
-}
-
-/// Each provider's quota, with Anthropic's read from the latest answer headers.
-fn provider_views(
-    quota: &BTreeMap<String, QuotaView>,
-    plan: Option<PlanUsage>,
-) -> BTreeMap<String, ProviderView> {
-    let mut views: BTreeMap<String, ProviderView> = quota
-        .iter()
-        .map(|(id, quota)| {
-            (
-                id.clone(),
-                ProviderView {
-                    quota: quota.clone(),
-                    console_url: provider_by_id(id).map(|p| p.billing_url),
-                },
-            )
-        })
-        .collect();
-    let anthropic = match plan {
-        Some(plan) => QuotaView::anthropic(
-            (plan.five_hour_pct, plan.five_hour_reset_ms),
-            (plan.week_pct, plan.week_reset_ms),
-        ),
-        None => QuotaView::anthropic((None, None), (None, None)),
-    };
-    views.insert(
-        "anthropic".to_owned(),
-        ProviderView {
-            quota: anthropic,
-            console_url: None,
-        },
-    );
-    views
 }
 
 /// Files the finished request in the ring, the series and the lane counters, and returns its
@@ -1152,31 +737,6 @@ fn non_negative(tokens: i64) -> u64 {
     tokens.max(0) as u64
 }
 
-fn lane_row(meta: &LaneMeta, stats: Option<&LaneStats>) -> LaneRow {
-    let empty = LaneStats::default();
-    let stats = stats.unwrap_or(&empty);
-    let mut sorted: Vec<u64> = stats.ttfts.iter().copied().collect();
-    sorted.sort_unstable();
-    LaneRow {
-        id: meta.id.clone(),
-        name: meta.name.clone(),
-        enabled: meta.enabled,
-        models: meta.models.clone(),
-        setup: meta.setup.clone(),
-        key: meta.key,
-        requests: stats.requests,
-        errors: stats.errors,
-        ttft_p50_ms: percentile(&sorted, 50),
-        ttft_p95_ms: percentile(&sorted, 95),
-        ttft_p50: percentile(&sorted, 50),
-        last: stats.last,
-        tokens_in: stats.tokens_in,
-        tokens_out: stats.tokens_out,
-        quota_out: false,
-        causes: Vec::new(),
-    }
-}
-
 /// One open dashboard feed; dropping it takes the feed from the viewer count.
 pub struct Viewer {
     live: Arc<LiveState>,
@@ -1194,13 +754,14 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::live_view::{ProcessUsage, SnapshotInputs, Wiring, WiringState, snapshot};
     use std::sync::Arc;
 
-    const T0: u64 = 1_794_300_000_000;
+    pub(crate) const T0: u64 = 1_794_300_000_000;
 
-    fn begin(live: &LiveState, lane: &str, model: &str, now_ms: u64) -> u64 {
+    pub(crate) fn begin(live: &LiveState, lane: &str, model: &str, now_ms: u64) -> u64 {
         live.start(RequestStart {
             session: Some("cse_01JqXrugEVi7".into()),
             model: model.into(),
@@ -1209,7 +770,7 @@ mod tests {
         })
     }
 
-    fn end(status: u16, error: Option<&str>, now_ms: u64) -> Finish {
+    pub(crate) fn end(status: u16, error: Option<&str>, now_ms: u64) -> Finish {
         Finish {
             status,
             error: error.map(str::to_string),
@@ -1218,7 +779,7 @@ mod tests {
         }
     }
 
-    fn meta(id: &str) -> LaneMeta {
+    pub(crate) fn meta(id: &str) -> LaneMeta {
         LaneMeta {
             id: id.into(),
             name: id.into(),
@@ -1229,7 +790,7 @@ mod tests {
         }
     }
 
-    fn inputs(lanes: &[&str]) -> SnapshotInputs {
+    pub(crate) fn inputs(lanes: &[&str]) -> SnapshotInputs {
         SnapshotInputs {
             version: "0.0.2".into(),
             pid: 7,
@@ -1261,14 +822,14 @@ mod tests {
     fn a_request_runs_from_start_to_finish() {
         let live = LiveState::new(T0);
         let id = begin(&live, "zai", "glm-5.3", T0 + 1000);
-        let during = live.snapshot(T0 + 2000, &inputs(&["zai"]));
+        let during = snapshot(&live, T0 + 2000, &inputs(&["zai"]));
         assert_eq!(during.in_flight.len(), 1);
         assert_eq!(during.in_flight[0].last_byte_ms, T0 + 1000);
         assert!(during.recent.is_empty());
 
         let clock = live.first_byte(id, T0 + 1300).expect("request is live");
         clock.byte(T0 + 1800);
-        let streaming = live.snapshot(T0 + 2000, &inputs(&["zai"]));
+        let streaming = snapshot(&live, T0 + 2000, &inputs(&["zai"]));
         assert_eq!(streaming.in_flight[0].last_byte_ms, T0 + 1800);
 
         live.finish(
@@ -1278,7 +839,7 @@ mod tests {
                 ..end(200, None, T0 + 2500)
             },
         );
-        let after = live.snapshot(T0 + 3000, &inputs(&["zai"]));
+        let after = snapshot(&live, T0 + 3000, &inputs(&["zai"]));
         assert!(after.in_flight.is_empty());
         let row = &after.recent[0];
         assert_eq!(row.id, id);
@@ -1310,7 +871,7 @@ mod tests {
                 ..end(200, None, T0 + 10)
             },
         );
-        let snapshot = live.snapshot(T0 + 20, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + 20, &inputs(&["anthropic"]));
         assert_eq!(snapshot.recent[0].tokens_in, Some(1110));
         assert_eq!(snapshot.lanes[0].tokens_in, 1110);
     }
@@ -1325,7 +886,7 @@ mod tests {
         let left = begin(&live, "zai", "glm-5.3-flash", T0);
         live.finish(left, end(499, None, T0 + 10));
 
-        let recent = live.snapshot(T0 + 20, &inputs(&["zai"])).recent;
+        let recent = snapshot(&live, T0 + 20, &inputs(&["zai"])).recent;
 
         for row in recent.iter().filter(|r| r.status != 499) {
             assert_eq!(
@@ -1352,7 +913,7 @@ mod tests {
         let live = LiveState::new(T0);
         let id = begin(&live, "zai", "glm-5.3", T0);
         live.finish(id, end(200, None, T0 + 10));
-        let row = &live.snapshot(T0 + 20, &inputs(&["zai"])).recent[0];
+        let row = &snapshot(&live, T0 + 20, &inputs(&["zai"])).recent[0];
         assert_eq!(
             (row.tokens_in, row.tokens_out, row.ttft_ms),
             (None, None, None)
@@ -1366,7 +927,7 @@ mod tests {
             let id = begin(&live, "zai", "glm-5.3", T0 + n);
             live.finish(id, end(200, None, T0 + n));
         }
-        let snapshot = live.snapshot(T0 + 300, &inputs(&["zai"]));
+        let snapshot = snapshot(&live, T0 + 300, &inputs(&["zai"]));
         assert_eq!(snapshot.recent.len(), 200);
         assert_eq!(snapshot.recent[0].id, 205);
         assert_eq!(snapshot.recent[199].id, 6);
@@ -1383,7 +944,7 @@ mod tests {
             lane: "zai".into(),
             now_ms: T0,
         });
-        let open = live.snapshot(T0, &inputs(&["zai"]));
+        let open = snapshot(&live, T0, &inputs(&["zai"]));
         assert_eq!(
             open.in_flight[0].session.as_deref(),
             Some("cse_01JqXrugEVi7")
@@ -1391,7 +952,7 @@ mod tests {
         assert_eq!(open.in_flight[1].session, None);
         live.finish(with, end(200, None, T0 + 1));
         live.finish(without, end(200, None, T0 + 1));
-        let done = live.snapshot(T0 + 2, &inputs(&["zai"]));
+        let done = snapshot(&live, T0 + 2, &inputs(&["zai"]));
         assert_eq!(done.recent[1].session.as_deref(), Some("cse_01JqXrugEVi7"));
         assert_eq!(done.recent[0].session, None);
     }
@@ -1404,23 +965,23 @@ mod tests {
             begin(&live, "zai", "m", base + offset);
         }
         // At base+60s the whole seconds are base..base+59s, oldest first.
-        let series = live.snapshot(base + 60_000, &inputs(&[])).per_second;
+        let series = snapshot(&live, base + 60_000, &inputs(&[])).per_second;
         assert_eq!(series.len(), 60);
         assert_eq!(series[0], 2);
         assert_eq!(series[5], 1);
         assert_eq!(series[59], 1);
         assert_eq!(series.iter().sum::<u32>(), 4);
         // One second later the oldest bucket has rolled out.
-        let rolled = live.snapshot(base + 61_000, &inputs(&[])).per_second;
+        let rolled = snapshot(&live, base + 61_000, &inputs(&[])).per_second;
         assert_eq!(rolled[0], 0);
         assert_eq!(rolled[4], 1);
         assert_eq!(rolled.iter().sum::<u32>(), 2);
         // The current, unfinished second is left out.
-        let partial = live.snapshot(base + 500, &inputs(&[])).per_second;
+        let partial = snapshot(&live, base + 500, &inputs(&[])).per_second;
         assert_eq!(partial.iter().sum::<u32>(), 0);
         // A slot reused by a later second does not carry the old count.
         begin(&live, "zai", "m", base + 60_000);
-        let reused = live.snapshot(base + 61_000, &inputs(&[])).per_second;
+        let reused = snapshot(&live, base + 61_000, &inputs(&[])).per_second;
         assert_eq!(reused[59], 1);
         assert_eq!(reused.iter().sum::<u32>(), 3);
     }
@@ -1433,7 +994,7 @@ mod tests {
             live.first_byte(id, T0 + n * 10);
             live.finish(id, end(200, None, T0 + 2000));
         }
-        let snapshot = live.snapshot(T0 + 3000, &inputs(&["zai", "kimi"]));
+        let snapshot = snapshot(&live, T0 + 3000, &inputs(&["zai", "kimi"]));
         assert_eq!(snapshot.lanes[0].ttft_p50_ms, Some(500));
         assert_eq!(snapshot.lanes[0].ttft_p95_ms, Some(950));
         assert_eq!(snapshot.lanes[1].ttft_p50_ms, None);
@@ -1449,7 +1010,7 @@ mod tests {
             live.first_byte(id, T0 + if n < 100 { 9000 } else { 10 });
             live.finish(id, end(200, None, T0 + 9500));
         }
-        let lane = &live.snapshot(T0 + 10_000, &inputs(&["zai"])).lanes[0];
+        let lane = &snapshot(&live, T0 + 10_000, &inputs(&["zai"])).lanes[0];
         assert_eq!(lane.ttft_p95_ms, Some(10));
         assert_eq!(lane.requests, 600);
     }
@@ -1464,12 +1025,12 @@ mod tests {
         let ok = begin(&live, "kimi", "kimi-k3", T0 + 200_000);
         live.finish(ok, end(200, None, T0 + 200_000));
 
-        let early = live.snapshot(T0 + 250_000, &inputs(&["zai", "kimi"]));
+        let early = snapshot(&live, T0 + 250_000, &inputs(&["zai", "kimi"]));
         assert_eq!(early.errors_5m, 2);
         assert_eq!(early.lanes[0].errors, 1);
         assert_eq!(early.lanes[1].errors, 1);
 
-        let late = live.snapshot(T0 + 400_000, &inputs(&["zai", "kimi"]));
+        let late = snapshot(&live, T0 + 400_000, &inputs(&["zai", "kimi"]));
         assert_eq!(late.errors_5m, 1);
         let last = late.last_error.expect("an error happened");
         assert_eq!(
@@ -1478,7 +1039,7 @@ mod tests {
         );
         assert_eq!(last.reason.as_deref(), Some("upstream"));
 
-        let none = live.snapshot(T0 + 900_000, &inputs(&["zai"]));
+        let none = snapshot(&live, T0 + 900_000, &inputs(&["zai"]));
         assert_eq!(none.errors_5m, 0);
         assert!(none.last_error.is_some());
     }
@@ -1507,7 +1068,7 @@ mod tests {
         let live = LiveState::new(T0);
         let id = begin(&live, "zai", "glm-5.3", T0);
         live.finish(id, end(429, None, T0 + 1));
-        let row = &live.snapshot(T0 + 2, &inputs(&["zai"])).recent[0];
+        let row = &snapshot(&live, T0 + 2, &inputs(&["zai"])).recent[0];
         assert_eq!(row.reason.as_deref(), Some("quota"));
     }
 
@@ -1538,7 +1099,7 @@ mod tests {
         for n in 1..=5 {
             clock.byte(T0 + 10 + n * 100);
         }
-        let row = &live.snapshot(T0 + 900, &inputs(&["zai"])).in_flight[0];
+        let row = &snapshot(&live, T0 + 900, &inputs(&["zai"])).in_flight[0];
         assert_eq!(row.last_byte_ms, T0 + 510);
         assert!(live.first_byte(id + 1, T0).is_none());
     }
@@ -1564,212 +1125,13 @@ mod tests {
         let live = LiveState::new(T0);
         let id = begin(&live, "zai", "glm-5.3", T0);
         live.finish(id, end(499, None, T0 + 100));
-        let snapshot = live.snapshot(T0 + 200, &inputs(&["zai"]));
+        let snapshot = snapshot(&live, T0 + 200, &inputs(&["zai"]));
         assert_eq!(snapshot.lanes[0].requests, 1);
         assert_eq!(snapshot.lanes[0].errors, 0);
         assert_eq!(snapshot.errors_5m, 0);
         assert_eq!(snapshot.last_error, None);
         assert_eq!(snapshot.recent[0].status, 499);
         assert_eq!(snapshot.recent[0].reason.as_deref(), Some("client left"));
-    }
-
-    #[test]
-    fn d5_anthropic_windows_say_not_reported_when_absent() {
-        let live = LiveState::new(T0);
-        let none = live.snapshot(T0, &inputs(&[])).providers;
-        let windows = &none["anthropic"].quota.windows;
-        assert_eq!(windows.len(), 2);
-        assert!(
-            windows
-                .iter()
-                .all(|w| w.note.as_deref() == Some("not reported"))
-        );
-        assert!(
-            windows
-                .iter()
-                .all(|w| w.used_pct.is_none() && w.resets_ms.is_none())
-        );
-    }
-
-    #[test]
-    fn d8_a_provider_without_a_quota_api_carries_its_console_link() {
-        let live = LiveState::new(T0);
-        let mut with = inputs(&[]);
-        with.quota.insert(
-            "qwen".to_owned(),
-            QuotaView::anthropic((None, None), (None, None)),
-        );
-        let views = live.snapshot(T0, &with).providers;
-        assert_eq!(
-            views["qwen"].console_url,
-            huddle_catalog::providers::provider_by_id("qwen").map(|p| p.billing_url)
-        );
-        assert_eq!(views["anthropic"].console_url, None);
-    }
-
-    #[test]
-    fn d5_anthropic_windows_carry_the_header_numbers() {
-        let view = QuotaView::anthropic((Some(63), Some(1_794_303_600_000)), (None, None));
-        assert_eq!(view.windows[0].name, "5 hours");
-        assert_eq!(view.windows[0].used_pct, Some(63));
-        assert_eq!(view.windows[0].note, None);
-        assert_eq!(view.windows[1].note.as_deref(), Some("not reported"));
-    }
-
-    #[test]
-    fn the_snapshot_serializes_to_the_contract() {
-        let live = LiveState::new(T0);
-        let id = begin(&live, "zai", "glm-5.3", T0 + 1000);
-        live.finish(id, end(429, None, T0 + 1500));
-        begin(&live, "anthropic", "claude-opus-5-5", T0 + 2000);
-        let mut given = inputs(&["anthropic", "kimi"]);
-        given.lanes[1].enabled = false;
-        given.lanes[1].setup = Some("/huddle:kimi:setup".into());
-        given.lanes[1].key = Some(false);
-        given.jobs.push(JobRow {
-            id: "j-7f3a".into(),
-            harness: "opencode".into(),
-            repo: "huddle".into(),
-            title: "add lane tests".into(),
-            state: "running".into(),
-            started_ms: T0,
-            ended_ms: None,
-            files: None,
-            add: None,
-            del: None,
-            why: None,
-        });
-        let json = serde_json::to_value(live.snapshot(T0 + 3000, &given)).expect("serializes");
-
-        let keys = |value: &serde_json::Value| -> Vec<String> {
-            let mut keys: Vec<String> =
-                value.as_object().expect("object").keys().cloned().collect();
-            keys.sort();
-            keys
-        };
-        let sorted = |names: &[&str]| -> Vec<String> {
-            let mut names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
-            names.sort();
-            names
-        };
-        assert_eq!(
-            keys(&json),
-            sorted(&[
-                "version",
-                "pid",
-                "started_ms",
-                "now_ms",
-                "wiring",
-                "per_second",
-                "errors_5m",
-                "last_error",
-                "lanes",
-                "recent",
-                "recent_counts",
-                "in_flight",
-                "jobs",
-                "router",
-                "plan",
-                "buckets",
-                "models",
-                "sessions",
-                "worktrees",
-                "plugins",
-                "harnesses",
-                "hosts",
-                "providers"
-            ])
-        );
-        assert_eq!(json["version"], "0.0.2");
-        assert_eq!(json["pid"], 7);
-        assert_eq!(json["started_ms"], T0);
-        assert_eq!(json["now_ms"], T0 + 3000);
-        assert_eq!(
-            json["wiring"],
-            serde_json::json!({"state": "bad", "proxy": true, "ca": false})
-        );
-        assert_eq!(
-            keys(&json["last_error"]),
-            sorted(&["at_ms", "lane", "model", "status", "reason"])
-        );
-        assert_eq!(json["last_error"]["reason"], "quota");
-        assert_eq!(
-            keys(&json["lanes"][0]),
-            sorted(&[
-                "id",
-                "name",
-                "enabled",
-                "models",
-                "setup",
-                "key",
-                "requests",
-                "errors",
-                "ttft_p50_ms",
-                "ttft_p95_ms",
-                "ttft_p50",
-                "last",
-                "tokens_in",
-                "tokens_out",
-                "quota_out",
-                "causes"
-            ])
-        );
-        assert!(json["lanes"][0]["key"].is_null());
-        assert_eq!(json["lanes"][1]["key"], false);
-        assert_eq!(json["lanes"][1]["setup"], "/huddle:kimi:setup");
-        assert!(json["lanes"][1]["ttft_p50_ms"].is_null());
-        assert_eq!(
-            keys(&json["recent"][0]),
-            sorted(&[
-                "id",
-                "at_ms",
-                "session",
-                "model",
-                "lane",
-                "status",
-                "reason",
-                "ttft_ms",
-                "tokens_in",
-                "tokens_out",
-                "agent",
-                "dur_ms",
-                "router_ms",
-                "cache_read",
-                "cache_write",
-                "stop",
-                "upstream_id"
-            ])
-        );
-        assert_eq!(json["recent"][0]["tokens_in"], 0);
-        assert_eq!(
-            keys(&json["in_flight"][0]),
-            sorted(&[
-                "id",
-                "started_ms",
-                "last_byte_ms",
-                "session",
-                "model",
-                "lane",
-                "agent"
-            ])
-        );
-        assert_eq!(
-            keys(&json["jobs"][0]),
-            sorted(&[
-                "id",
-                "harness",
-                "repo",
-                "title",
-                "state",
-                "started_ms",
-                "ended_ms",
-                "files",
-                "add",
-                "del",
-                "why"
-            ])
-        );
-        assert_eq!(json["per_second"].as_array().expect("array").len(), 60);
     }
 
     fn answered(live: &LiveState, lane: &str, model: &str, at: u64, ttft: u64, finish: Finish) {
@@ -1798,7 +1160,7 @@ mod tests {
                 ..end(200, None, T0 + 1500)
             },
         );
-        let row = &live.snapshot(T0 + 2000, &inputs(&["anthropic"])).recent[0];
+        let row = &snapshot(&live, T0 + 2000, &inputs(&["anthropic"])).recent[0];
         assert_eq!(row.dur_ms, 1500);
         assert_eq!(row.router_ms, Some(2));
         assert_eq!((row.cache_read, row.cache_write), (Some(1000), Some(100)));
@@ -1862,7 +1224,7 @@ mod tests {
         let base = T0 - T0 % 30_000;
         unread(&live, "req_A", base + 1_000);
         live.credit(&[logged("s1", "agent-x", "req_A")]);
-        let snapshot = live.snapshot(base + 10_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, base + 10_000, &inputs(&["anthropic"]));
         let row = &snapshot.recent[0];
         assert_eq!(row.agent.as_deref(), Some("s1:agent-x"));
         assert_eq!(
@@ -1893,7 +1255,7 @@ mod tests {
         let logs = [logged("s1", "agent-x", "req_A")];
         live.credit(&logs);
         live.credit(&logs);
-        let snapshot = live.snapshot(T0 + 5_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + 5_000, &inputs(&["anthropic"]));
         assert_eq!(snapshot.lanes[0].tokens_in, 240);
         assert_eq!(snapshot.models[0].tokens_in, 240);
     }
@@ -1944,7 +1306,7 @@ mod tests {
         unread(&live, "req_A", T0);
         age_past_the_window(&live, T0 + WINDOW_PAST);
         live.credit(&[logged("s1", "agent-x", "req_A")]);
-        let snapshot = live.snapshot(T0 + WINDOW_PAST + 1_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + WINDOW_PAST + 1_000, &inputs(&["anthropic"]));
         assert_eq!(
             (snapshot.lanes[0].tokens_in, snapshot.lanes[0].tokens_out),
             (240, 70)
@@ -1964,7 +1326,7 @@ mod tests {
         unread(&live, "req_C", T0 + WINDOW_PAST + 500);
         live.credit(&in_window);
         live.credit(&in_window);
-        let snapshot = live.snapshot(T0 + WINDOW_PAST + 1_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + WINDOW_PAST + 1_000, &inputs(&["anthropic"]));
         assert_eq!(
             (snapshot.lanes[0].tokens_in, snapshot.lanes[0].tokens_out),
             (480, 140)
@@ -1987,7 +1349,7 @@ mod tests {
             live.credit(&[logged("s1", "agent-x", &format!("req_{n}"))]);
             expected = (expected.0 + 240, expected.1 + 70);
         }
-        let snapshot = live.snapshot(T0 + 31 * 90_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + 31 * 90_000, &inputs(&["anthropic"]));
         assert_eq!(
             (snapshot.lanes[0].tokens_in, snapshot.lanes[0].tokens_out),
             expected
@@ -2010,7 +1372,7 @@ mod tests {
             },
         );
         live.credit(&[logged("s1", "agent-x", "req_A")]);
-        let snapshot = live.snapshot(T0 + 5_000, &inputs(&["anthropic"]));
+        let snapshot = snapshot(&live, T0 + 5_000, &inputs(&["anthropic"]));
         let row = &snapshot.recent[0];
         assert_eq!((row.tokens_in, row.tokens_out), (Some(999), Some(1)));
         assert_eq!(row.agent.as_deref(), Some("s1:agent-x"));
@@ -2024,8 +1386,8 @@ mod tests {
         let id = begin(&live, "anthropic", "claude-opus-5-5", T0);
         live.finish(id, end(200, None, T0 + 10));
         live.credit(&[logged("s1", "agent-x", "req_A")]);
-        let snapshot = live.snapshot(T0 + 5_000, &inputs(&["anthropic"]));
-        for row in &snapshot.recent.rows {
+        let snapshot = snapshot(&live, T0 + 5_000, &inputs(&["anthropic"]));
+        for row in snapshot.recent.iter() {
             assert_eq!((row.agent.as_deref(), row.tokens_in), (None, None));
         }
         assert_eq!(snapshot.lanes[0].tokens_in, 0);
@@ -2036,7 +1398,7 @@ mod tests {
         let live = LiveState::new(T0);
         let id = begin(&live, "zai", "glm-5.3", T0);
         live.finish(id, end(200, None, T0 + 10));
-        let row = &live.snapshot(T0 + 20, &inputs(&["zai"])).recent[0];
+        let row = &snapshot(&live, T0 + 20, &inputs(&["zai"])).recent[0];
         assert_eq!(
             (row.cache_read, row.cache_write, row.router_ms),
             (None, None, None)
@@ -2072,7 +1434,7 @@ mod tests {
             500,
             end(499, None, base + 3_500),
         );
-        let snapshot = live.snapshot(base + 10_000, &inputs(&["zai"]));
+        let snapshot = snapshot(&live, base + 10_000, &inputs(&["zai"]));
         let last = &snapshot.buckets.models["glm-5.3"][29];
         assert_eq!((last.n, last.err), (3, 1));
         assert_eq!((last.tok_in, last.tok_out), (100, 40));
@@ -2095,7 +1457,7 @@ mod tests {
             400,
             end(429, None, T0 + 1500),
         );
-        let snapshot = live.snapshot(T0 + 2000, &inputs(&["zai", "kimi"]));
+        let snapshot = snapshot(&live, T0 + 2000, &inputs(&["zai", "kimi"]));
         let zai = &snapshot.lanes[0];
         assert_eq!(zai.ttft_p50, zai.ttft_p50_ms);
         assert_eq!(zai.ttft_p50, Some(200));
@@ -2112,7 +1474,7 @@ mod tests {
     #[test]
     fn the_plan_is_the_latest_one_an_answer_carried() {
         let live = LiveState::new(T0);
-        assert_eq!(live.snapshot(T0, &inputs(&[])).plan, None);
+        assert_eq!(snapshot(&live, T0, &inputs(&[])).plan, None);
         let plan = |pct| PlanUsage {
             five_hour_pct: Some(pct),
             five_hour_reset_ms: Some(T0 + 1000),
@@ -2129,7 +1491,7 @@ mod tests {
         );
         let id = begin(&live, "anthropic", "claude-opus-5-5", T0 + 2);
         live.finish(id, end(200, None, T0 + 3));
-        assert_eq!(live.snapshot(T0 + 4, &inputs(&[])).plan, Some(plan(50)));
+        assert_eq!(snapshot(&live, T0 + 4, &inputs(&[])).plan, Some(plan(50)));
         let id = begin(&live, "anthropic", "claude-opus-5-5", T0 + 5);
         live.finish(
             id,
@@ -2138,22 +1500,22 @@ mod tests {
                 ..end(200, None, T0 + 6)
             },
         );
-        assert_eq!(live.snapshot(T0 + 7, &inputs(&[])).plan, Some(plan(62)));
+        assert_eq!(snapshot(&live, T0 + 7, &inputs(&[])).plan, Some(plan(62)));
     }
 
     #[test]
     fn the_router_card_counts_open_feeds_and_connections() {
         let live = Arc::new(LiveState::new(T0));
-        assert_eq!(live.snapshot(T0, &inputs(&[])).router.viewers, 0);
+        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
         let first = live.viewer();
         let second = live.viewer();
-        let router = live.snapshot(T0, &inputs(&[])).router;
+        let router = snapshot(&live, T0, &inputs(&[])).router;
         assert_eq!((router.viewers, router.connections), (2, 3));
         assert_eq!(router.cpu_pct, Some(0.4));
         assert_eq!(router.rss_bytes, Some(19_300_000));
         drop(first);
         drop(second);
-        assert_eq!(live.snapshot(T0, &inputs(&[])).router.viewers, 0);
+        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
     }
 
     #[derive(Default)]

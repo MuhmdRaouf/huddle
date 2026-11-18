@@ -15,6 +15,7 @@ pub mod keycache;
 pub mod keycheck;
 pub mod lane;
 pub mod live;
+pub mod live_view;
 pub mod probe;
 pub mod quota;
 pub mod recent_counts;

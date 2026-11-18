@@ -15,8 +15,8 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
-use huddle_router::dashboard::{DashboardInputs, Machine};
-use huddle_router::live::{JobRow, Supervision, Wiring, WiringState};
+use huddle_router::dashboard::DashboardInputs;
+use huddle_router::live_view::{JobRow, Machine, Supervision, Wiring, WiringState};
 use huddle_sessions::{Limits, SessionScanner, worktrees};
 use tokio::runtime::Handle;
 

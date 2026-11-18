@@ -22,10 +22,9 @@ use crate::connect::Phase;
 use crate::history_cache::{CacheKey, HistoryCache, newest_signature};
 use crate::history_view::{self, Query, Refusal};
 use crate::join;
-pub use crate::live::Machine;
-use crate::live::{
-    JobRow, LaneMeta, LiveState, ProcessUsage, Snapshot, SnapshotInputs, Supervision, Wiring,
-    WiringState,
+use crate::live::{LaneMeta, LiveState};
+use crate::live_view::{
+    self, JobRow, Machine, ProcessUsage, Snapshot, SnapshotInputs, Supervision, Wiring, WiringState,
 };
 use crate::quota::QuotaFetcher;
 use crate::server::{RespBody, full_body, json_answer};
@@ -828,7 +827,7 @@ impl Dashboard {
         #[cfg(test)]
         self.builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut snapshot = self.live.snapshot(now, &inputs);
+        let mut snapshot = live_view::snapshot(&self.live, now, &inputs);
         if mark_working {
             join::apply(&mut snapshot);
         } else {
@@ -1019,7 +1018,8 @@ mod l24_tests {
 
     use super::{Dashboard, DashboardInputs, Machine};
     use crate::join;
-    use crate::live::{Finish, InFlightRow, LiveState, RequestStart};
+    use crate::live::{Finish, LiveState, RequestStart};
+    use crate::live_view::InFlightRow;
     use crate::server::RespBody;
     use huddle_config::clock::now_ms;
 
@@ -1156,12 +1156,12 @@ mod l24_tests {
             sessions: vec![session("s1", "req_A")],
             worktrees: Vec::new(),
         });
-        let inputs = crate::live::SnapshotInputs {
+        let inputs = crate::live_view::SnapshotInputs {
             machine: Arc::clone(&machine),
-            ..crate::live::SnapshotInputs::default()
+            ..crate::live_view::SnapshotInputs::default()
         };
-        let mut first = live.snapshot(now_ms(), &inputs);
-        let second = live.snapshot(now_ms(), &inputs);
+        let mut first = crate::live_view::snapshot(&live, now_ms(), &inputs);
+        let second = crate::live_view::snapshot(&live, now_ms(), &inputs);
         assert_eq!(Arc::strong_count(&machine), 4);
         assert!(Arc::ptr_eq(&first.machine.reading, &second.machine.reading));
         // A session with a request in flight does not copy the reading either.
@@ -1298,7 +1298,11 @@ mod l28_tests {
         finish_request(&live);
         // No feed, no poll, no other request: only the router's own follow-up can credit it.
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let snapshot = live.snapshot(now_ms(), &crate::live::SnapshotInputs::default());
+        let snapshot = crate::live_view::snapshot(
+            &live,
+            now_ms(),
+            &crate::live_view::SnapshotInputs::default(),
+        );
         let row = snapshot.recent.first().expect("the finished request");
         assert_eq!(row.agent.as_deref(), Some("s1:agent-x"));
         assert_eq!(row.tokens_out, Some(70));
@@ -1422,7 +1426,11 @@ mod l28_tests {
         ));
         tokio::time::sleep(Duration::from_millis(800)).await;
         assert!(asks.load(Ordering::Relaxed) >= 1, "no pass before 800 ms");
-        let snapshot = live.snapshot(now_ms(), &crate::live::SnapshotInputs::default());
+        let snapshot = crate::live_view::snapshot(
+            &live,
+            now_ms(),
+            &crate::live_view::SnapshotInputs::default(),
+        );
         let oldest = snapshot.recent.last().expect("the first finished request");
         assert_eq!(oldest.agent.as_deref(), Some("s1:agent-x"));
         load.abort();

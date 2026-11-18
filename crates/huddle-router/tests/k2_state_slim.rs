@@ -182,7 +182,7 @@ async fn k2_slim_form_with_200_rows_is_under_25_kb() {
 
 /// A dashboard whose inputs hold one session, one worktree and a plugin reading, and no feed.
 fn dashboard_with_machine() -> Dashboard {
-    use huddle_router::dashboard::Machine;
+    use huddle_router::live_view::Machine;
     use huddle_sessions::{Session, SessionState, Worktree, WorktreeKind};
     let session = Session {
         id: "s1".into(),
