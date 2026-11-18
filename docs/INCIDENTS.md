@@ -441,7 +441,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   is a cancel, not a failure; the session loop sat outside the window check that guards the other counts.
 - **Guard:** crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_failed_15m_leaves_out_a_cancelled_request,
   crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_by_session_counts_only_the_window,
-  crates/huddle-router/tests/dashboard_page.rs:x9_live_errors_leave_out_cancelled_rows,
+  crates/huddle-router/tests/dashboard_page.rs:x9_error_rows_leave_out_cancelled,
   crates/huddle-router/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
 - **Rule:** the error rule (400 or more, not 499) lives in one place per side — the server's `is_error`
   and the page's `isErr` — and every count a page derives from the ring uses the same 15 minute window.
@@ -559,3 +559,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/tests/x89_router_check_is_not_overridden.rs:x89_a_failing_providers_check_stays_failing
 - **Rule:** a page renders a check as the daemon reported it; live lanes may add detail to a pass, never
   upgrade a fail or warn.
+
+## 2026-11-18, the Errors page said "No errors" over a chart showing an error rate
+
+- **What happened:** in the 15 minute range the table said "No errors in last 15 minutes" while the chart
+  under it drew an error rate ("Z.ai GLM 1 of 50"). The rows came from the router's ring, which holds 200
+  requests, about 3 to 7 minutes of a busy router, so errors older than the ring never reached the table,
+  while the chart read buckets built from samples that keep the whole 15 minutes, and the history load
+  returned at once for that range.
+- **Cause:** the page read two sources, the ring for the table and the history buckets for the chart, and
+  skipped its history load entirely in the 15 minute range.
+- **Guard:** crates/huddle-router/tests/x76_errors_page_reads_one_source.rs:x76_errors_are_not_read_from_the_ring,
+  crates/huddle-router/tests/x76_errors_page_reads_one_source.rs:x76_the_chart_reads_the_same_history_as_the_table
+- **Rule:** the Errors page reads the history database in every range: groups, chart and Recent come from
+  the same rows, and the server's error rule (499 is a cancel) decides what an error is.

@@ -1397,14 +1397,14 @@ fn d10_errors_group_by_provider_and_reason() {
 }
 
 #[test]
-fn x9_live_errors_leave_out_cancelled_rows() {
+fn x9_error_rows_leave_out_cancelled() {
     assert!(
-        ERRORS_JS.contains("filter(isErr)"),
-        "the live error list uses the is_error rule"
+        ERRORS_JS.contains("status=error"),
+        "the errors page takes its rows from the server's error rule"
     );
     assert!(
         !ERRORS_JS.contains("r.status!==200"),
-        "the live error list does not count a cancelled request"
+        "the page never recounts a cancelled request as an error"
     );
     assert!(
         !PAGE.contains("failed and cancelled requests"),
