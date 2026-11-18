@@ -4,6 +4,7 @@
 //! the entry handler, the CONNECT handler, the Anthropic path and the lanes together.
 
 use crate::answer_facts::{self, AnswerFacts};
+use crate::answer_stats::AnswerStats;
 use crate::anthropic::{
     AnswerOutcome, AnswerTap, AnthropicPath, OutcomeHook, PassCtx, StreamedRoute, UpstreamFailure,
     WholeRoute, anthropic_line, failure_line, is_model_request, pass_through_handler,
@@ -571,6 +572,8 @@ pub struct RequestContext {
     pub answer_facts: Mutex<AnswerFacts>,
     /// The first upstream attempt's connection kind, dial time and router time.
     pub telemetry: OnceLock<Telemetry>,
+    /// What the answer adds to the history row.
+    pub answer_stats: Mutex<AnswerStats>,
     /// Set for a request the dashboard lists.
     live: Option<LiveEntry>,
 }
@@ -616,10 +619,10 @@ impl RequestContext {
                 usage: lock(&self.usage).clone(),
                 upstream_id: facts.upstream_id,
                 plan: facts.plan,
-                router_ms: self.sent_us.get().map(|us| us / 1000),
                 conn: telemetry.map(|t| t.conn),
                 dial_ms: telemetry.and_then(|t| t.dial_ms),
                 router_us: telemetry.and_then(|t| t.router_us),
+                stats: lock(&self.answer_stats).clone(),
                 now_ms: now_ms(),
             },
         );
@@ -692,6 +695,13 @@ impl RequestEvents {
     pub fn note_answer(&self, headers: &HeaderMap) {
         if let Some(context) = &self.context {
             *lock(&context.answer_facts) = answer_facts::read(headers);
+        }
+    }
+
+    /// Keeps whether the answer streams, read off its head.
+    pub fn note_stream(&self, stream: bool) {
+        if let Some(context) = &self.context {
+            lock(&context.answer_stats).stream = Some(stream);
         }
     }
 

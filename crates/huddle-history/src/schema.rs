@@ -2,10 +2,8 @@ use rusqlite::Connection;
 
 use crate::error::HistoryError;
 
-pub const VERSION: i64 = 1;
-
 /// The columns of the `requests` table, in order. Each is a field of `Row` plus the row id.
-pub const COLUMNS: [&str; 17] = [
+pub const COLUMNS: [&str; 19] = [
     "id",
     "at_ms",
     "session",
@@ -23,6 +21,8 @@ pub const COLUMNS: [&str; 17] = [
     "tokens_out",
     "stop",
     "upstream_id",
+    "stream",
+    "router_us",
 ];
 
 const CREATE_V1: &str = "
@@ -49,18 +49,51 @@ CREATE INDEX requests_at_ms ON requests (at_ms);
 CREATE INDEX requests_upstream_id ON requests (upstream_id);
 ";
 
-/// Creates the schema on a fresh file and refuses a file from a newer version.
+const UPGRADE_V2: &str = "
+ALTER TABLE requests ADD COLUMN stream INTEGER;
+ALTER TABLE requests ADD COLUMN router_us INTEGER;
+CREATE INDEX requests_session_at_ms ON requests (session, at_ms);
+";
+
+/// The schema as an ordered list: step `n` takes a file from version `n` to `n + 1`. A merged
+/// step is never edited; a new column is a new step at the end.
+pub const STEPS: &[&str] = &[CREATE_V1, UPGRADE_V2];
+
+pub const VERSION: i64 = STEPS.len() as i64;
+
+/// Brings the file to the latest version in one transaction and refuses a file from a newer
+/// version. The version is read again under the write lock, so two processes opening the same
+/// file at once run each step once, and a step that fails leaves the file as it was.
 pub fn migrate(conn: &Connection) -> Result<(), HistoryError> {
-    let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version(conn)? == VERSION {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match run_steps(conn) {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn run_steps(conn: &Connection) -> Result<(), HistoryError> {
+    let found = version(conn)?;
     if found > VERSION {
         return Err(HistoryError::SchemaTooNew {
             found,
             supported: VERSION,
         });
     }
-    if found < 1 {
-        conn.execute_batch(CREATE_V1)?;
-        conn.pragma_update(None, "user_version", VERSION)?;
+    for step in &STEPS[found as usize..] {
+        conn.execute_batch(step)?;
     }
+    conn.pragma_update(None, "user_version", VERSION)?;
     Ok(())
+}
+
+fn version(conn: &Connection) -> Result<i64, HistoryError> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }

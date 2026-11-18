@@ -95,8 +95,9 @@ impl History {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO requests (at_ms, session, project, agent, model, lane, status, reason,
-                    ttft_ms, dur_ms, tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    ttft_ms, dur_ms, tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
+                    stream, router_us)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             )?;
             for row in rows {
                 stmt.execute(params![
@@ -116,6 +117,8 @@ impl History {
                     row.tokens_out.map(to_db),
                     row.stop,
                     row.upstream_id,
+                    row.stream,
+                    row.router_us.map(to_db),
                 ])?;
             }
         }

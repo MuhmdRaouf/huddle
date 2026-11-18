@@ -18,6 +18,10 @@ pub struct Row {
     pub tokens_out: Option<u64>,
     pub stop: Option<String>,
     pub upstream_id: Option<String>,
+    /// Whether the answer streamed; `None` when no answer head arrived.
+    pub stream: Option<bool>,
+    /// Microseconds the router held the request before the first attempt left.
+    pub router_us: Option<u64>,
 }
 
 /// Usage and attribution read later from a session log, matched to a row by `upstream_id`.

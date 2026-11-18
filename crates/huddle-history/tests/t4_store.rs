@@ -21,7 +21,7 @@ fn t4_open_creates_the_folder_the_file_and_the_schema() {
 }
 
 #[test]
-fn t4_open_sets_wal_and_schema_version_one() {
+fn t4_open_sets_wal_and_schema_version_two() {
     let home = TempHome::new();
     drop(open(&home));
     let raw = rusqlite::Connection::open(db_path(&home)).expect("raw");
@@ -31,7 +31,7 @@ fn t4_open_sets_wal_and_schema_version_one() {
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!((mode.as_str(), version), ("wal", 1));
+    assert_eq!((mode.as_str(), version), ("wal", 2));
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn t4_open_refuses_a_newer_schema() {
     let home = TempHome::new();
     drop(open(&home));
     let raw = rusqlite::Connection::open(db_path(&home)).expect("raw");
-    raw.pragma_update(None, "user_version", 2).expect("set");
+    raw.pragma_update(None, "user_version", 3).expect("set");
     drop(raw);
     assert!(History::open(&db_path(&home)).is_err());
 }
@@ -73,6 +73,8 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "tokens_out",
         "stop",
         "upstream_id",
+        "stream",
+        "router_us",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

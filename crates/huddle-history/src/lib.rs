@@ -16,5 +16,5 @@ pub use query::{
     Bucket, Filter, GroupBy, ModelUsage, Narrow, Page, SearchResult, StatusClass, Total, Values,
 };
 pub use row::{Credit, Range, Row};
-pub use schema::{COLUMNS, VERSION};
+pub use schema::{COLUMNS, STEPS, VERSION};
 pub use writer::Writer;

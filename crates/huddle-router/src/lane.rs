@@ -278,6 +278,7 @@ impl Lane {
                 events.note_attempt(&answer.trace);
                 let status = answer.status.as_u16();
                 let plain = !compressed(&answer.headers);
+                events.note_stream(is_event_stream(&answer.headers));
                 if may_refuse(status) && plain {
                     match self
                         .judge_error(answer, &key, method, path, model, &events)

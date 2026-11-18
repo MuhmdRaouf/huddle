@@ -10,6 +10,7 @@ use huddle_sessions::{RequestTag, Session};
 use tokio::sync::watch;
 
 use crate::answer_facts::PlanUsage;
+use crate::answer_stats::AnswerStats;
 use crate::live_view::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
 use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
 use crate::sse::Usage;
@@ -53,12 +54,12 @@ pub struct Finish {
     pub upstream_id: Option<String>,
     /// Plan usage the answer's headers carried.
     pub plan: Option<PlanUsage>,
-    /// Milliseconds the router held the request before the first attempt left.
-    pub router_ms: Option<u64>,
     /// The first attempt's connection kind, dial time and router time; see `Telemetry`.
     pub conn: Option<Conn>,
     pub dial_ms: Option<u64>,
     pub router_us: Option<u64>,
+    /// What the answer added to the history row.
+    pub stats: AnswerStats,
     pub now_ms: u64,
 }
 
@@ -645,10 +646,11 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         tokens_out,
         agent: None,
         dur_ms,
-        router_ms: finish.router_ms,
+        router_ms: finish.router_us.map(|us| us / 1000),
         conn: finish.conn,
         dial_ms: finish.dial_ms,
         router_us: finish.router_us,
+        stats: finish.stats,
         cache_read,
         cache_write,
         stop,
@@ -696,6 +698,8 @@ fn history_row(row: &RecentRow) -> Row {
         tokens_out: row.tokens_out,
         stop: row.stop.clone(),
         upstream_id: row.upstream_id.clone(),
+        stream: row.stats.stream,
+        router_us: row.router_us,
     }
 }
 
@@ -1164,7 +1168,7 @@ pub(crate) mod tests {
                     stop_reason: Some("end_turn".into()),
                 }),
                 upstream_id: Some("req_011CV".into()),
-                router_ms: Some(2),
+                router_us: Some(2_400),
                 ..end(200, None, T0 + 1500)
             },
         );

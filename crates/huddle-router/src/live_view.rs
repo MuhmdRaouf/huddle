@@ -8,6 +8,7 @@ use huddle_catalog::providers::provider_by_id;
 use huddle_sessions::{Session, SessionState, Worktree};
 
 use crate::answer_facts::PlanUsage;
+use crate::answer_stats::AnswerStats;
 use crate::live::{LaneMeta, LaneStats, LiveCopy, LiveState};
 use crate::quota::QuotaView;
 use crate::recent_counts::{self, CauseCount, RecentCounts};
@@ -183,6 +184,8 @@ pub struct RecentRow {
     pub dial_ms: Option<u64>,
     /// Microseconds the router held the request before the first attempt left.
     pub router_us: Option<u64>,
+    #[serde(skip)]
+    pub stats: AnswerStats,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
     pub stop: Option<String>,

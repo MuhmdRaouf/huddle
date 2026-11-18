@@ -684,7 +684,8 @@ impl History {
         args.push(Value::Integer(to_db(take)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT at_ms, session, project, agent, model, lane, status, reason, ttft_ms, dur_ms,
-                    tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id
+                    tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
+                    stream, router_us
              FROM requests WHERE {clause} ORDER BY at_ms DESC, id DESC LIMIT ?{limit}",
             limit = args.len()
         ))?;
@@ -707,6 +708,8 @@ impl History {
                     tokens_out: opt_count(r, 13)?,
                     stop: r.get(14)?,
                     upstream_id: r.get(15)?,
+                    stream: r.get(16)?,
+                    router_us: opt_count(r, 17)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
