@@ -236,7 +236,9 @@ number range, and `sort`, `q`, `range` (or `from` and `to`) and `cols` carry the
 A comma inside a value is written `%2C`; keys the page's spec does not name are dropped. A pasted
 link reopens the exact view. Clicking a value in a table cell filters by it, shift-click or
 alt-click excludes it, and the + and - beside a value in a request drawer do the same from the
-drawer; on a narrow screen a tap keeps opening the drawer.
+drawer; on a narrow screen a tap keeps opening the drawer. Requests runs on this bar: one table
+over live and history whose rows the server filters, sorts and pages, headed by a results line
+(`1–100 of 4,812 · sorted by Time desc · last 24 hours`) with Prev and Next.
 
 It shows:
 - Overview: four rows that answer the four questions before any chart, each opening its page (needs you: the count and the top item; healthy: router, providers and the 15 minute error rate from the history totals; running: sessions, subagents and requests in flight; cost: the API price today and in the range, with the plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.
@@ -246,7 +248,11 @@ It shows:
   (main agents, subagents and open background tasks), Requests and Errors, with
   search over the history.
 - Sessions and Agents, with search over the history.
-- Requests: provider, failure reason, agent, upstream id and API price; the live list holds still while you scroll.
+- Requests: one table over live and history that the server filters, sorts and
+  pages (provider, failure reason, agent, upstream id and API price); rows that
+  arrive while you read count in an `N new` pill, and clicking it reloads page 1.
+  A link from an earlier release (`#requests?mode=history&model=x`) opens with
+  its filters; the mode key itself is dropped.
 - Errors: grouped by provider and cause with the fix, and the error rate per provider over time.
 - Models and Usage, with the Claude plan windows when Anthropic's replies carry
   them.

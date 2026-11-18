@@ -14,57 +14,83 @@ function loadReqCost(){if(RC.busy||rfFresh(RC.at))return;RC.busy=true;RC.at=Date
 const reqCost=r=>r.cost!=null?r.cost:r.up&&RC.map[r.up]!=null?RC.map[r.up]:null;
 const REQ_COLS=[
  {k:'time',label:'Time',v:r=>r.t,h:r=>`<span class="mono muted">${r.h?when(r.t):clock(r.t)}</span>`},
- {k:'status',label:'Status',v:r=>r.status==null?0:r.status,h:r=>reqStatus(r)+reasonChip(r)},
- {k:'lane',label:'Provider',v:r=>r.lane,h:r=>`<span class="muted">${esc(provName(r.lane))}</span>`},
- {k:'model',label:'Model',v:r=>r.m,h:r=>modelTag(r.m)},
- {k:'who',label:'Session · agent · upstream id',v:r=>r.s?r.s.project:'',h:whoCell},
+ {k:'status',label:'Status',v:r=>r.status==null?0:r.status,h:r=>reqStatus(r)+reasonChip(r),fv:r=>r.status==null?null:['status',r.status===200?'ok':r.status===499?'left':'error']},
+ {k:'lane',label:'Provider',v:r=>r.lane,h:r=>`<span class="muted">${esc(provName(r.lane))}</span>`,fv:r=>r.lane?['lane',r.lane]:null},
+ {k:'model',label:'Model',v:r=>r.m,h:r=>modelTag(r.m),fv:r=>r.m?['model',r.m]:null},
+ {k:'who',label:'Session · agent · upstream id',v:r=>r.s?r.s.project:'',h:whoCell,fv:r=>r.s?['session',r.s.id]:null},
  {k:'router',label:'Router',num:1,v:r=>r.rt||0,h:r=>`<span class="mono">${r.rt==null?'—':r.rt<1?'<1 ms':r.rt+' ms'}</span>`,sm:1},
- {k:'ttft',label:'<span title="Time to first token">1st token</span>',num:1,v:r=>r.ttft||0,h:r=>`<span class="mono">${msf(r.ttft)}</span>`},
+ {k:'ttft',label:'1st token',t:'Time to first token',num:1,v:r=>r.ttft||0,h:r=>`<span class="mono">${msf(r.ttft)}</span>`},
  {k:'in',label:'In',num:1,v:r=>n0(r.in),h:r=>`<span class="mono">${fmt(r.in)}</span>`},
  {k:'out',label:'Out',num:1,v:r=>n0(r.out),h:r=>`<span class="mono">${r.status==null?'…':fmt(r.out)}</span>`},
  {k:'cost',label:'API price',num:1,v:r=>n0(reqCost(r)),h:r=>{const c=reqCost(r);return c==null?NA:costCell({cost_usd:c})}}
 ];
-const lanesWithTraffic=()=>[...new Set(REQS.map(r=>r.lane).filter(Boolean).concat(F.lane==='all'?[]:[F.lane]))].sort();
-/* The live list pauses while the page is scrolled down, so a row never moves under the reader. */
-const TAIL={paused:false,cut:0,top:200};
-function tailRows(rows){return TAIL.paused?rows.filter(r=>r.t<=TAIL.cut):rows}
-const tailNew=()=>TAIL.paused?REQS.filter(r=>r.t>TAIL.cut&&reqFilter(r)).length:0;
-const tailBar=()=>HS.mode==='live'&&TAIL.paused?`<div class="tailbar" role="status">Paused while you read. <button type="button" data-tail="jump">${tailNew()} new</button></div>`:'';
-window.addEventListener('scroll',()=>{if(page!=='requests'||HS.mode!=='live')return;const away=window.scrollY>TAIL.top;
- if(away&&!TAIL.paused){TAIL.paused=true;TAIL.cut=Math.max(0,...REQS.map(r=>r.t));paint()}else if(!away&&TAIL.paused){TAIL.paused=false;paint()}});
-document.addEventListener('click',e=>{if(!e.target.closest('[data-tail="jump"]'))return;TAIL.paused=false;window.scrollTo(0,0);paint()});
-function reqFilter(r){const f=F.req;const okS=f==='all'||(f==='ok'&&r.status===200)||(f==='err'&&isErr(r))||(f==='cancel'&&r.status===499)||(f==='flight'&&r.status==null);
- return okS&&(F.lane==='all'||r.lane===F.lane)&&qmatch('req',r.m+' '+(r.s?r.s.project+' '+r.s.id:'')+' '+(r.a?r.a.desc+' '+r.a.type:'')+' '+r.id+' '+(r.up||''))}
-/* ---------- search over the kept history (Requests and Errors) ---------- */
-const HPAGE=100,HFIL=['model','lane','session','agent','project','status'],HSTAT=[['any','Any status'],['ok','OK'],['error','Error'],['left','Client left']];
-const HS={mode:'live',f:{},off:0,data:null,rows:[],err:false,seq:0,t:0};
-const hdef=p=>({status:p==='errors'?'error':'any'});
+/* the kept history row shape, shared with Errors */
 const hrow=(x,i)=>{const cr=n0(x.cache_read),cw=n0(x.cache_write),ti=num(x.tokens_in);
  return {h:1,id:'h'+(x.upstream_id||x.at_ms+'-'+i),t:num(x.at_ms),status:num(x.status),reason:x.reason||null,m:x.model||'',lane:x.lane||'',ttft:num(x.ttft_ms),dur:num(x.dur_ms),rt:null,
   in:ti==null?null:Math.max(0,ti-cr-cw),cr,cw,out:num(x.tokens_out),stop:x.stop||null,up:x.upstream_id||null,agentId:x.agent||null,cost:num(x.cost_usd),
   s:x.session?{id:x.session,sid:x.session,name:x.session,project:x.project||''}:null,a:x.agent?{type:x.agent,desc:''}:null}};
-/* the filters and the page live in the hash: #requests?mode=history&model=glm-5.3&offset=100 */
-function hload(p){const q=new URLSearchParams((location.hash.split('?')[1])||'');HS.mode=(q.get('mode')||(liveRange()?'live':'history'))==='history'?'history':'live';
- if(HS.mode!=='history')return;
- const d=hdef(p);
- HS.f={};HFIL.forEach(k=>{HS.f[k]=q.has(k)?q.get(k):d[k]||''});
- HS.off=Math.max(0,parseInt(q.get('offset'),10)||0);HS.data=null;HS.rows=[];HS.err=false;hsearch()}
-function hhash(){const q=new URLSearchParams({mode:'history'}),d=hdef(page);
- HFIL.forEach(k=>{if(HS.f[k]&&HS.f[k]!==d[k])q.set(k,HS.f[k])});if(HS.off)q.set('offset',HS.off);
- history.replaceState(null,'','#'+page+'?'+q)}
-function hsearch(){clearTimeout(HS.t);hhash();const n=++HS.seq;
- hget(HQ+'search&'+rangeQuery()+HFIL.filter(k=>HS.f[k]&&HS.f[k]!=='any').map(k=>'&'+k+'='+encodeURIComponent(HS.f[k])).join('')+'&limit='+HPAGE+'&offset='+HS.off).then(d=>{if(n!==HS.seq)return;
-  HS.data=d;HS.rows=arr(d.rows).map(hrow);HS.err=false;paint()},()=>{if(n!==HS.seq)return;HS.err=true;paint()})}
-const hmodes=()=>seg('hmode',[['live','Live'],['history','History']],HS.mode);
-MENUS.hstatus={label:'Status',opts:()=>HSTAT.map(([k,t])=>({k,t})),cur:()=>HS.f.status||'any',pick:k=>{HS.f.status=k;HS.off=0;clearTimeout(HS.t);hsearch()}};
-function hbar(){
- return `<div class="hbar">${menuHtml('hstatus')}`+
-  HFIL.filter(k=>k!=='status').map(k=>`<input class="hin" data-hf="${k}" placeholder="${k==='lane'?'Provider':k[0].toUpperCase()+k.slice(1)}" value="${esc(HS.f[k]||'')}" aria-label="Filter by ${k==='lane'?'provider':k}">`).join('')+`</div>`}
-function hresults(){const d=HS.data,n=HS.rows.length,tot=d?n0(d.total):0;
+/* ---------- Requests: one server-filtered table over live and history ---------- */
+const RSPEC={facets:[['status','Status'],['model','Model'],['lane','Provider'],['project','Project'],['session','Session'],['agent','Agent'],['reason','Reason']],
+ ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at'};
+/* the list state; drawers.js reads its request rows from HS.rows */
+const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:''};
+/* column sort keys the server owns; every other column sorts only the visible page */
+const RSORT={time:'at',ttft:'ttft',in:'tok_in',out:'tok_out'};
+const SRV_SORTS=['at','dur','ttft','tok_in','tok_out'];
+const FACETS='facets=status,model,lane,project,session,agent,reason';
+const reqSt=()=>(LV.requests||{}).st||{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
+const reqKeyset=st=>st.sort===''||st.sort==='-at';
+const reqClean=st=>!lcount(st)&&!st.q&&reqKeyset(st);
+function reqQuery(st){return HQ+'search&'+rangeQuery()+'&'+lserver(st)+'&'+FACETS+'&limit=100'+(HS.cursor?'&before='+HS.cursor:HS.off?'&offset='+HS.off:'')}
+function reqReset(){HS.cursor=null;HS.stack=[];HS.off=0;HS.new=0}
+function reqLoad(){const e=LV.requests;if(!e)return;const q=reqQuery(e.st),n=++HS.seq;HS.fetched=q;
+ hget(q).then(d=>{if(n!==HS.seq)return;HS.data=d&&typeof d==='object'?d:null;HS.rows=arr(HS.data&&HS.data.rows).map(hrow);HS.err=false;
+  const ms=HS.rows.map(r=>r.t).filter(t=>t!=null);if(ms.length)HS.newest=Math.max(HS.newest,Math.max(...ms));
+  paint()},()=>{if(n!==HS.seq)return;HS.err=true;paint()})}
+/* a history tick counts the rows newer than the newest shown one and, on a clean page 1 at the
+   top with no drawer, loads them at once; otherwise the pill waits for its click */
+function reqAuto(){const st=reqSt();
+ return window.scrollY<=200&&!DR&&!HS.cursor&&!HS.stack.length&&!HS.off&&!lcount(st)&&!st.q&&reqKeyset(st)}
+function reqTick(){const e=LV.requests;if(!e||!HS.newest||HS.newest>=curRange().to)return;
+ const q=HQ+'search&'+rangeQuery()+'&'+lserver(e.st)+'&from='+(HS.newest+1)+'&to='+Date.now()+'&limit=1';
+ hget(q).then(d=>{if(!d||typeof d!=='object')return;HS.new=n0(d.total);
+  if(HS.new>0&&reqAuto()){reqReset();reqLoad()}else paint()},()=>{})}
+function reqPage(dir){const st=reqSt(),d=HS.data;if(!d)return;
+ if(reqKeyset(st)){
+  if(dir==='next'){if(!d.next)return;HS.stack.push(HS.cursor);HS.cursor=String(d.next)}
+  else{if(!HS.stack.length)return;HS.cursor=HS.stack.pop()}}
+ else{
+  if(dir==='next'){if(HS.off+HS.rows.length>=n0(d.total))return;HS.off+=HS.rows.length}
+  else{if(!HS.off)return;HS.off=Math.max(0,HS.off-HS.rows.length)}}
+ reqLoad()}
+function reqChange(){reqReset();reqLoad()}
+/* a header with a server key sorts on the server; the others keep the visible-page sort */
+function lonsort(id,k){const e=LV.requests;if(!e||id!=='req')return false;const key=RSORT[k];if(!key)return false;
+ e.st.sort=(SORT.req&&SORT.req.d<0?'-':'')+key;reqReset();lwrite(e);ldraw(e.id);reqLoad();return true}
+/* starts the list from the hash: a saved link carrying a mode key and filter keys opens with its
+   filters (mode drops, the no-filter status class any lands on no chip); a sort the server does
+   not own drops */
+function reqStart(){const st=lstart('requests',RSPEC,reqChange);
+ const s=st.f.status;if(s){s.in=s.in.filter(v=>v!=='any');if(!s.in.length&&!s.out.length)delete st.f.status}
+ if(st.sort&&SRV_SORTS.indexOf(st.sort.replace(/^-/,''))<0)st.sort='';
+ reqReset();const q=reqQuery(st);if(q!==HS.fetched)reqLoad();
+ return st}
+const reqRows=st=>reqClean(st)?REQS.filter(r=>r.status==null).reverse().concat(HS.rows):HS.rows.slice();
+const reqClientSort=()=>{const s=SORT.req;return s&&!RSORT[s.k]?s:null};
+const reqSortText=st=>{const L={at:'Time',dur:'Duration',ttft:'1st token',tok_in:'In',tok_out:'Out'};
+ const s=reqKeyset(st)?'-at':st.sort,desc=s.charAt(0)==='-',k=L[desc?s.slice(1):s]||'Time';
+ return k+(desc?' desc':' asc')};
+const reqPrevOn=st=>reqKeyset(st)?HS.stack.length>0:HS.off>0;
+const reqNextOn=st=>{const d=HS.data;if(!d)return false;return reqKeyset(st)?!!d.next:HS.off+HS.rows.length<n0(d.total)};
+function reqResults(st){const d=HS.data,n=HS.rows.length,tot=d?n0(d.total):0;
+ return `<div class="rres"><span class="mono">${n?HS.off+1+'–'+(HS.off+n):'0'} of ${tot.toLocaleString('en-US')}</span><span class="faint">· sorted by ${reqSortText(st)} · ${esc(rangeText())}</span>`+
+  `<button type="button" class="rpre" data-rp="prev"${reqPrevOn(st)?'':' disabled'}>Prev</button><button type="button" data-rp="next"${reqNextOn(st)?'':' disabled'}>Next</button></div>`}
+function reqPanel(){const st=reqSt(),d=HS.data;
  const note=HS.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:d?'':`<div class="legendrow">${checking()}</div>`;
- return table('hreq',REQ_COLS,HS.rows,{row:r=>'request:'+r.id,stack:1,empty:d?'No requests match these filters':HS.err?'No data':'Loading…'})+note+clampNote(d)+
-  `<div class="hpager"><button data-hp="prev"${HS.off>0?'':' disabled'}>Prev</button><span class="mono">${n?`${HS.off+1}–${HS.off+n}`:'0'} of ${tot}</span><button data-hp="next"${d&&HS.off+n<tot?'':' disabled'}>Next</button></div>`+pricesLine(d)}
-const hview=(t,desc)=>head(t,desc,hmodes())+hbar()+`<div class="card t">${reg('hist',hresults)}</div>`;
-PAGES.requests={title:'Requests',body:()=>HS.mode==='history'?hview('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`):head('Requests','The last 200 model requests through the router, newest first. Prompt text, tool output and header values never reach this page.',
- hmodes()+seg('req',[['all','All'],['ok','200'],['err','Errors'],['cancel','Cancelled'],['flight','In flight']],F.req)+reg('lanesel',()=>seg('lane',[['all','All providers']].concat(lanesWithTraffic().map(id=>[id,provName(id)])),F.lane))+search('req','Filter by model, project or agent'))+
- reg('tail',tailBar)+`<div class="card t">${reg('req',()=>{loadReqCost();return table('req',REQ_COLS,tailRows(REQS).slice().reverse().slice(0,200).filter(reqFilter),{row:r=>'request:'+r.id,sort:{k:'time',d:-1},stack:1,empty:'No requests match'})})}</div>`,after:()=>{TAIL.paused=false}};
+ const pill=HS.new>0?`<button type="button" class="rnew" data-rnew role="status">${HS.new.toLocaleString('en-US')} new</button>`:'';
+ return (pill?`<div class="rnewrow">${pill}</div>`:'')+reqResults(st)+
+  table('req',REQ_COLS,reqRows(st),{row:r=>'request:'+r.id,sort:reqClientSort()||{k:'time',d:-1},nosort:!reqClientSort(),stack:1,
+   empty:d?'No requests match these filters':HS.err?'No data':'Loading…'})+note+clampNote(d)+pricesLine(d)}
+PAGES.requests={title:'Requests',body:()=>{const st=reqStart();
+ return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`)+
+  lbar('requests',st,null)+`<div class="card t">${reg('req',reqPanel)}</div>`}};

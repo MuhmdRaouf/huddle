@@ -153,7 +153,12 @@ kbd{font-family:var(--mono);font-size:10.5px;padding:0 5px;border:1px solid var(
 .seg button:hover{color:var(--text)}
 .seg button[aria-pressed="true"]{background:var(--subtle);color:var(--text);font-weight:500}
 .seg button .n{color:var(--faint);margin-left:5px;font-family:var(--mono);font-size:11.5px}
-.hbar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}.hbar .hin{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:5px 10px;font:13px var(--sans);height:30px;min-width:0;width:140px}.hpager{display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid var(--line-soft);font-size:12.5px;color:var(--muted)}.hpager button{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:4px 12px;font:13px var(--sans);cursor:pointer}.hpager button:disabled{opacity:.4;cursor:default}
+/* the Requests results row: `1–100 of 4,812 · sorted by Time desc · last 24 hours` and the pager */
+.rres{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0 0 10px;padding:0 2px;font-size:12.5px;color:var(--muted)}
+/* the auto margin parks the pair on the row's right and never splits it across a wrapped line */
+.rres .rpre{margin-left:auto}
+.rres button{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:4px 12px;font:13px var(--sans);cursor:pointer}
+.rres button:disabled{opacity:.4;cursor:default}
 /* shared list filter bar (list.js): + Filter menu, chips, Clear all */
 .lbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 14px;min-width:0}
 .lbar .pmenu{position:relative;flex:none}
@@ -467,7 +472,6 @@ a.attn-row>.i{width:14px;height:14px;color:var(--faint);flex:none}
 .mbtn{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:120px;height:30px;padding:5px 8px 5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:13px var(--sans);cursor:pointer;text-align:left}
 .mbtn:hover{border-color:var(--faint)}.mbtn[aria-expanded="true"]{border-color:var(--accent)}
 .mchev{width:14px;height:14px;flex:none;color:var(--muted);transition:transform .14s}.mbtn[aria-expanded="true"] .mchev{transform:rotate(180deg)}
-.hbar .pmenu{width:140px}.hbar .mbtn{width:100%;min-width:0}
 .mlist{position:absolute;left:0;top:calc(100% + 4px);z-index:40;min-width:100%;max-width:calc(100vw - 32px);max-height:260px;overflow-y:auto;margin:0;padding:4px;list-style:none;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 8px 30px rgb(0 0 0/.18);opacity:0;transform:translateY(-4px);transition:opacity .14s,transform .14s;outline:none;scrollbar-width:thin}
 .mlist.on{opacity:1;transform:none}.mlist.up{top:auto;bottom:calc(100% + 4px);transform:translateY(4px)}.mlist.up.on{transform:none}.mlist.left{left:auto;right:0}
 .mlist li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:7px;font-size:13px;color:var(--text);white-space:nowrap;cursor:pointer}
@@ -498,8 +502,9 @@ div.stw{max-width:200px;white-space:normal}.stw .cmd{display:flex;width:max-cont
 .dayax{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted);padding:6px 0 12px}
 
 
-.tailbar{position:sticky;top:8px;z-index:6;display:flex;align-items:center;gap:10px;width:max-content;max-width:100%;margin:0 0 10px;padding:6px 8px 6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--muted);font-size:12.5px;box-shadow:0 2px 8px rgba(0,0,0,.12)}
-.tailbar button{border:0;border-radius:999px;background:var(--accent);color:var(--bg);padding:3px 12px;font:inherit;font-weight:500;cursor:pointer}
+/* the N new pill: sticky, so it stays visible while the page is scrolled away from the top */
+.rnewrow{margin:0 0 10px}
+.rnew{position:sticky;top:8px;z-index:6;border:0;border-radius:999px;background:var(--accent);color:var(--bg);padding:5px 14px;font:13px var(--sans);font-weight:500;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.12)}
 .errch{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;padding:16px 16px 4px;align-items:stretch}
 .errch svg{width:100%;height:150px;display:block}
 .eyt{display:flex;flex-direction:column;justify-content:space-between;font-size:11px;color:var(--muted);font-family:var(--mono);text-align:right}

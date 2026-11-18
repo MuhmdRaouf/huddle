@@ -303,53 +303,6 @@ fn t9_shows_loading_and_failed_states_and_reuses_the_cost_label() {
 }
 
 #[test]
-fn t10_requests_and_errors_search_the_history_with_every_filter_and_paging() {
-    assert!(PAGE.contains("const HPAGE=100"));
-    assert!(PAGE.contains("HFIL=['model','lane','session','agent','project','status']"));
-    assert!(PAGE.contains("HQ+'search&'+rangeQuery()"));
-    assert!(PAGE.contains("'&limit='+HPAGE+'&offset='"));
-    assert!(PAGE.contains("encodeURIComponent("));
-    assert!(PAGE.contains("data-hf="), "filter inputs");
-    for status in ["'any'", "'ok'", "'error'", "'left'"] {
-        assert!(PAGE.contains(status), "status {status}");
-    }
-}
-
-#[test]
-fn t10_errors_default_to_status_error_and_the_hash_holds_the_filters() {
-    assert!(PAGE.contains("status:p==='errors'?'error':'any'"));
-    assert!(PAGE.contains("split('?')[0]"), "route ignores the query");
-    assert!(PAGE.contains("mode=history"));
-    assert!(PAGE.contains("history.replaceState(null,'','#'+page+'?'+"));
-    assert!(PAGE.contains("new URLSearchParams("));
-}
-
-#[test]
-fn t10_fetches_on_filter_change_debounced_and_on_page_change_only() {
-    assert!(PAGE.contains("setTimeout(hsearch,300)"));
-    assert!(PAGE.contains("data-hp=\"prev\"") && PAGE.contains("data-hp=\"next\""));
-    let start = PAGE.find("function hsearch(").expect("hsearch");
-    let body = &PAGE[start..start + 700];
-    assert!(!body.contains("setInterval"), "no polling in history mode");
-    assert_eq!(
-        PAGE.matches("setInterval(").count(),
-        2,
-        "the repaint tick and the refresh clock"
-    );
-}
-
-#[test]
-fn t10_history_rows_carry_cost_and_open_the_request_sheet() {
-    assert!(PAGE.contains("label:'Cost'"));
-    assert!(PAGE.contains("hseg('hmode'") || PAGE.contains("seg('hmode'"));
-    assert!(PAGE.contains("['live','Live'],['history','History']"));
-    assert!(PAGE.contains("HS.rows.find("), "sheet finds search rows");
-    assert!(PAGE.contains("Could not load history. Showing the last data."));
-    assert!(PAGE.contains("No requests match these filters"));
-    assert!(PAGE.contains("${HS.off+1}–${HS.off+n}"), "range text");
-}
-
-#[test]
 fn k11_sidebar_badges_read_as_ratios_with_the_good_part_green() {
     let providers = PAGE
         .lines()
@@ -472,7 +425,6 @@ fn k14_memory_footer_only_on_live_pages() {
         "overview:liveRange()",
         "sessions:true",
         "agents:true",
-        "requests:HS.mode==='live'",
         "errors:liveRange()",
     ] {
         assert!(rule.contains(live), "{live}");
@@ -484,6 +436,7 @@ fn k14_memory_footer_only_on_live_pages() {
         "jobs",
         "projects",
         "worktrees",
+        "requests",
     ] {
         assert!(!rule.contains(disk), "{disk} reads disk or settings");
     }
@@ -594,7 +547,10 @@ fn k15_redraw_skips_unchanged_regions() {
 fn k15_one_name_for_time_to_first_token() {
     assert!(!PAGE.contains("TTFT"), "no TTFT in the page");
     assert!(!PAGE.contains(">First token"), "one name for one idea");
-    assert!(PAGE.contains("title=\"Time to first token\">1st token"));
+    assert!(
+        PAGE.contains("label:'1st token',t:'Time to first token'"),
+        "the header carries the tooltip and the phone stack a plain name"
+    );
     let harnesses = page_between("PAGES.harnesses=", "const wirePill");
     for word in ["Access</b>", "Report</b>"] {
         assert!(harnesses.contains(word), "legend for {word}");
@@ -1346,20 +1302,12 @@ fn d10_failures_show_their_reason() {
         assert!(REQUESTS_JS.contains(word), "{word}");
     }
     assert!(
-        REQUESTS_JS.contains("lanesWithTraffic()"),
-        "the filter lists only providers with traffic"
-    );
-    assert!(
         REQUESTS_JS.contains("loadReqCost("),
         "live rows take their price from the 15 minute history"
     );
     assert!(
         REQUESTS_JS.contains("rangeQuery()"),
         "history follows the global range"
-    );
-    assert!(
-        REQUESTS_JS.contains("liveRange()?'live':'history'"),
-        "a range past 15 minutes opens the history list"
     );
 }
 
@@ -1405,24 +1353,6 @@ fn x9_error_rows_leave_out_cancelled() {
     assert!(
         !PAGE.contains("failed and cancelled requests"),
         "the badge does not word cancelled as failed"
-    );
-}
-
-#[test]
-fn d10_live_tail_pauses_while_scrolled() {
-    for word in [
-        "const TAIL=",
-        "function tailRows(",
-        "data-tail=\"jump\"",
-        "addEventListener('scroll'",
-        "scrollY",
-        " new</button>",
-    ] {
-        assert!(REQUESTS_JS.contains(word), "{word}");
-    }
-    assert!(
-        REQUESTS_JS.contains("r.t<=TAIL.cut"),
-        "rows newer than the pause point stay out of the list"
     );
 }
 
@@ -2177,8 +2107,8 @@ fn e9_menu_follows_the_listbox_pattern() {
         assert!(PAGE.contains(part), "{part}");
     }
     assert!(
-        PAGE.contains("MENUS.hstatus="),
-        "the status filter is a page menu"
+        PAGE.contains("MENUS.refresh="),
+        "the refresh picker is a page menu"
     );
     assert!(
         PAGE.contains("dtField('from','rfrom'") && PAGE.contains("dtField('to','rto'"),
@@ -4355,7 +4285,7 @@ fn run_click_script(body: &str) -> Value {
            pickClick:()=>false,rangeClick:()=>false,\n\
            copy:t=>log.copied.push(t),closeDrawer:()=>{{log.closed=(log.closed||0)+1}},\n\
            SORT:{{}},refresh(){{}},DR:env.DR||null,renderDrawer(){{}},\n\
-           HT:{{}},F:{{}},$$:()=>[],HS:{{off:0}},hsearch(){{}},HPAGE:100,\n\
+           HT:{{}},F:{{}},$$:()=>[],reqPage(){{}},reqReset(){{}},reqLoad(){{}},window:{{scrollY:0,scrollTo(){{}}}},\n\
            CH:{{}},drawChart(){{}},paint(){{}},loadTotals(){{}},\n\
            openDrawer:k=>log.open.push(k),setTheme(){{}},\n\
            LV,page:env.page||'requests',\n\
@@ -4532,5 +4462,372 @@ fn x62_the_drawer_value_has_plus_and_minus_buttons() {
     assert!(
         helper.contains("LV[page]?"),
         "the buttons render only where the page has a list: {helper}"
+    );
+}
+
+/// The requests page stubs: the names `pages/requests.js` reads outside itself. The real list
+/// codec (the `ls:start`..`ls:end` block of list.js) is loaded too, so the queries the tests
+/// assert are the ones the joined page builds.
+const REQUESTS_STUBS: &str = r#"const num=v=>typeof v==='number'&&isFinite(v)?v:null;
+const arr=v=>Array.isArray(v)?v:[];
+const n0=v=>num(v)||0;
+const fmt=n=>num(n)==null?'—':n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NA='<span class="faint">—</span>';
+const when=()=>'5 Nov 01:00';
+const clock=()=>'01:00:00';
+const msf=v=>num(v)==null?'—':Math.round(v)+' ms';
+const ic=()=> '';
+const pill=(k,t)=>'<span class="pill '+k+'">'+esc(t)+'</span>';
+const modelTag=m=>m?'<span class="mt">'+esc(m)+'</span>':NA;
+const provName=id=>id||'—';
+const usd=v=>'$'+(num(v)||0).toFixed(2);
+const costText=(c,p)=>'<span class="mono">'+usd(c)+'</span>';
+const costCell=t=>costText(t.cost_usd);
+const reqStatus=r=>r.status==null?'streaming':String(r.status);
+async function make(env){
+ const made={reg:{},tables:[]};
+ const stubs={
+  num,arr,n0,fmt,esc,NA,when,clock,msf,ic,pill,modelTag,provName,usd,costText,costCell,reqStatus,
+  rfFresh:()=>true,
+  HQ:'/huddle-router/history?view=',
+  rangeQuery:()=>env.rangeQuery||'range=24h&tz_offset_min=120',
+  rangeText:()=>'last 24 hours',
+  checking:()=>'Checking…',
+  clampNote:()=>'',pricesLine:()=>'',
+  curRange:()=>({from:0,to:Date.now()+36e5}),
+  head:(t,d)=>'<h1>'+esc(t)+'</h1>',
+  reg:(name,fn)=>{made.reg[name]=fn;return '<div id="r-'+name+'"></div>'},
+  table:(id,cols,rows,opt)=>{made.tables.push({id:id,cols:cols,rows:rows,opt:opt});return '<table></table>'},
+  lbar:()=>'',lwrite:()=>{},ldraw:()=>{},lwire:()=>{},
+  LV:{},page:'requests',SORT:{},REQS:env.REQS||[],DR:env.DR||null,
+  window:{get scrollY(){return env.scrollY||0},scrollTo:()=>{env.scrolled=(env.scrolled||0)+1}},
+  document:{addEventListener:()=>{},getElementById:()=>null},
+  location:{hash:env.hash||'#requests'},
+  history:{replaceState:()=>{}},
+  MENUS:{},PAGES:{},paint:()=>{env.painted=(env.painted||0)+1},
+  hget:u=>{(env.fetched=env.fetched||[]).push(u);
+   const a=env.answers&&env.answers.length?env.answers.shift():env.main||{rows:[],total:0};
+   return Promise.resolve(typeof a==='function'?a(u):a)}};
+ const names=Object.keys(stubs);
+ const api=new Function(...names,"'use strict';"+CODEC+"\n"+
+  "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
+  "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
+  PAGE_JS+
+  ";return {REQ_COLS,hrow,HS,RSPEC,PAGES,reqStart,reqLoad,reqTick,reqAuto,reqReset,reqPage,reqRows,reqChange,lonsort}").
+  apply(null,names.map(n=>stubs[n]));
+ made.api=api;Object.assign(made,api);
+ made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
+ return made}
+"#;
+
+/// Runs the whole requests page (the real list codec plus `pages/requests.js`) in bun with a
+/// stub DOM; `body` sees `make(env)` and the codec's names. `env` carries `hash`, `scrollY`,
+/// `REQS`, `DR`, `answers` (fetch answers popped in order) and `main` (the fallback answer);
+/// the fetched URLs land on `env.fetched`.
+fn run_requests_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let page = serde_json::to_string(REQUESTS_JS).expect("page");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst PAGE_JS="
+        + &page
+        + ";\n"
+        + REQUESTS_STUBS
+        + "\n(async()=>{"
+        + body
+        + "})();";
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+const TICK: &str = "const tick=()=>new Promise(r=>setTimeout(r,0));";
+
+#[test]
+fn x63_the_requests_query_carries_the_chips_and_facets() {
+    let base = "/huddle-router/history?view=search&range=24h&tz_offset_min=120";
+    let facets = "facets=status,model,lane,project,session,agent,reason";
+    let q1 = format!("{base}&model=glm-5.3&-lane=zai&{facets}&limit=100");
+    let q2 = format!("{base}&model=glm-5.3&-lane=zai&{facets}&limit=100&before=1760000000000:42");
+    let q3 = format!("{base}&model=glm-5.3&-lane=zai&sort=-dur&{facets}&limit=100&offset=2");
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const m=await make({{hash:'#requests?model=glm-5.3&-lane=zai'}});\n\
+         m.reqStart();await tick();\n\
+         const f=m.env.fetched;\n\
+         m.HS.data={{next:'1760000000000:42',rows:[],total:9}};\n\
+         m.reqPage('next');await tick();\n\
+         m.LV.requests.st.sort='-dur';m.HS.cursor=null;m.HS.stack=[];\n\
+         m.HS.data={{rows:[{{at_ms:1}},{{at_ms:2}}],total:5}};m.HS.rows=[{{at_ms:1}},{{at_ms:2}}];\n\
+         m.reqPage('next');await tick();\n\
+         console.log(JSON.stringify({{q1:f[0],q2:f[1],q3:f[2]}}));"
+    ));
+    assert_eq!(
+        v["q1"], q1,
+        "page 1 carries the chips, the facets and the limit"
+    );
+    assert_eq!(
+        v["q2"], q2,
+        "Next on the default sort walks the server's cursor"
+    );
+    assert_eq!(
+        v["q3"], q3,
+        "a sort the server owns pages by offset instead"
+    );
+}
+
+#[test]
+fn x63_the_old_history_link_opens_with_its_filters() {
+    let v = run_requests_script(
+        "const tick=()=>new Promise(r=>setTimeout(r,0));\n\
+         const m=await make({hash:'#requests?mode=history&status=any&model=x'});\n\
+         m.reqStart();await tick();\n\
+         const one=JSON.stringify(m.LV.requests.st.f);\n\
+         const m2=await make({hash:'#requests?mode=history&status=error&project=p'});\n\
+         m2.reqStart();await tick();\n\
+         const two=JSON.stringify(m2.LV.requests.st.f);\n\
+         console.log(JSON.stringify({one,two}));",
+    );
+    let one = v["one"].as_str().expect("one");
+    assert!(
+        one.contains("\"model\":{\"in\":[\"x\"]"),
+        "the model filter survives: {one}"
+    );
+    assert!(
+        !one.contains("\"mode\":") && !one.contains("\"status\":"),
+        "mode is gone and the no-filter class any lands on no chip: {one}"
+    );
+    let two = v["two"].as_str().expect("two");
+    assert!(
+        two.contains("\"status\":{\"in\":[\"error\"]"),
+        "the old status class reads as an include chip: {two}"
+    );
+    assert!(
+        two.contains("\"project\":{\"in\":[\"p\"]"),
+        "the project filter survives: {two}"
+    );
+}
+
+#[test]
+fn x63_the_new_pill_counts_from_the_server_total() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const env={{scrollY:400}};\n\
+         env.main={{rows:[{{at_ms:1000,session:'s',model:'m',lane:'l',status:200,ttft_ms:5,dur_ms:10,tokens_in:9,cache_read:0,cache_write:0,tokens_out:1}}],total:1}};\n\
+         const m=await make(env);\n\
+         m.PAGES.requests.body();await tick();\n\
+         env.answers=[{{total:7,rows:[]}}];\n\
+         await m.reqTick();await tick();\n\
+         const url=env.fetched[1]||'';\n\
+         const panel=m.reg.req();\n\
+         console.log(JSON.stringify({{url,new:m.HS.new,panel}}));"
+    ));
+    let url = v["url"].as_str().expect("url");
+    assert!(
+        url.contains("from=1001&to="),
+        "the pill asks since the newest shown row: {url}"
+    );
+    assert!(
+        url.contains("&limit=1"),
+        "the pill fetch reads the count only: {url}"
+    );
+    assert!(
+        !url.contains("facets"),
+        "the tick pays for the count, not the facets: {url}"
+    );
+    assert_eq!(
+        v["new"], 7,
+        "N is the server's total, not the one row it returned"
+    );
+    let panel = v["panel"].as_str().expect("panel");
+    assert!(panel.contains("data-rnew"), "the pill renders: {panel}");
+    assert!(panel.contains("7 new"), "the pill names the count: {panel}");
+}
+
+#[test]
+fn x63_the_table_never_changes_while_scrolled_or_a_drawer_is_open() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const env={{scrollY:0}};\n\
+         env.main={{rows:[{{at_ms:1000,session:'s',model:'m',lane:'l',status:200,ttft_ms:5,dur_ms:10,tokens_in:9,cache_read:0,cache_write:0,tokens_out:1}}],total:1}};\n\
+         const m=await make(env);\n\
+         m.reqStart();await tick();\n\
+         env.answers=[{{total:3,rows:[]}},{{total:3,rows:[]}},{{total:3,rows:[]}}];\n\
+         const atTop=m.reqAuto();\n\
+         env.scrollY=400;\n\
+         const scrolled=m.reqAuto();\n\
+         await m.reqTick();await tick();\n\
+         const heldAfterScroll=env.fetched.length;\n\
+         env.DR={{k:'request'}};\n\
+         await m.reqTick();await tick();\n\
+         const heldUnderDrawer=env.fetched.length;\n\
+         env.DR=null;env.scrollY=0;\n\
+         await m.reqTick();await tick();\n\
+         const urls=env.fetched;\n\
+         console.log(JSON.stringify({{atTop,scrolled,heldAfterScroll,heldUnderDrawer,n:urls.length,urls}}));"
+    ));
+    assert_eq!(
+        v["atTop"], true,
+        "a clean page 1 at the top follows the tick"
+    );
+    assert_eq!(v["scrolled"], false, "scrolled away, the page holds still");
+    assert_eq!(
+        v["heldAfterScroll"], 2,
+        "scrolled away, only the pill count was fetched"
+    );
+    assert_eq!(
+        v["heldUnderDrawer"], 3,
+        "an open drawer holds the table still too"
+    );
+    let urls: Vec<String> = v["urls"]
+        .as_array()
+        .expect("urls")
+        .iter()
+        .map(|u| u.as_str().expect("url").to_string())
+        .collect();
+    assert_eq!(urls.len(), 5, "back at the top the tick reloads: {urls:?}");
+    for url in &urls[1..4] {
+        assert!(url.contains("from="), "the held ticks only counted: {url}");
+    }
+    assert!(
+        !urls[4].contains("from="),
+        "back at the top the table itself reloads: {}",
+        urls[4]
+    );
+}
+
+#[test]
+fn x63_in_flight_rows_show_only_without_chips() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const env={{REQS:[\n\
+          {{id:'f1',t:900,status:null,reason:null,ttft:null,dur:null,rt:null,m:'glm-5.3',lane:'zai',s:{{id:'sess-1',sid:'sess-1',name:'s',project:'p'}},a:null,in:null,cr:null,cw:null,out:null,stop:null,up:null}},\n\
+          {{id:'r9',t:800,status:200,reason:null,ttft:5,dur:10,rt:1,m:'glm-5.3',lane:'zai',s:{{id:'sess-1',sid:'sess-1',name:'s',project:'p'}},a:null,in:9,cr:0,cw:0,out:1,stop:null,up:'u9'}}]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.requests.body();await tick();\n\
+         m.reg.req();\n\
+         const st=m.LV.requests.st;\n\
+         const clean=m.reqRows(st).map(r=>r.id);\n\
+         st.f.model={{in:['m1'],out:[]}};\n\
+         const chipped=m.reqRows(st).map(r=>r.id);\n\
+         m.reg.req();\n\
+         console.log(JSON.stringify({{clean,chipped,tables:m.tables.map(t=>t.rows.map(r=>r.id))}}));"
+    ));
+    assert_eq!(
+        v["clean"],
+        serde_json::json!(["f1"]),
+        "page 1 leads with the in-flight row; the finished live row waits for history"
+    );
+    assert_eq!(
+        v["chipped"],
+        serde_json::json!([]),
+        "a chip set, the page shows the server answer only"
+    );
+    let tables: Vec<Vec<String>> = v["tables"]
+        .as_array()
+        .expect("tables")
+        .iter()
+        .map(|t| {
+            t.as_array()
+                .expect("rows")
+                .iter()
+                .map(|r| r.as_str().expect("id").to_string())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        tables[0],
+        ["f1"],
+        "the rendered table carries the streaming row on top"
+    );
+    assert_eq!(
+        tables[1],
+        Vec::<String>::new(),
+        "the chipped table carries no live row"
+    );
+}
+
+#[test]
+fn x63_unknown_values_show_a_dash_not_zero() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const m=await make({{}});\n\
+         m.PAGES.requests.body();await tick();\n\
+         const r=m.hrow({{at_ms:5,session:'s1',project:'p',agent:'main',model:'m',lane:'zai',status:502,reason:null,ttft_ms:null,dur_ms:null,tokens_in:null,cache_read:null,cache_write:null,tokens_out:null,upstream_id:'u1',cost_usd:null}});\n\
+         m.HS.data={{rows:[],total:1}};m.HS.rows=[r];m.HS.err=false;\n\
+         const panel=m.reg.req();\n\
+         const cells={{}};\n\
+         for(const k of ['router','ttft','in','out']){{const col=m.REQ_COLS.find(col=>col.k===k);cells[k]=col.h(r)}}\n\
+         console.log(JSON.stringify({{row:{{rt:r.rt,ttft:r.ttft,in:r.in,out:r.out,cost:r.cost}},cells,panel}}));"
+    ));
+    let row = &v["row"];
+    for key in ["rt", "ttft", "in", "out", "cost"] {
+        assert!(row[key].is_null(), "{key} stays unknown, never zero");
+    }
+    let cells = &v["cells"];
+    for key in ["router", "ttft", "in", "out"] {
+        let cell = cells[key].as_str().expect("cell");
+        assert!(cell.contains('—'), "{key} reads a dash: {cell}");
+        assert!(!cell.contains('0'), "{key} never reads zero: {cell}");
+    }
+    let panel = v["panel"].as_str().expect("panel");
+    assert!(
+        !panel.contains("0 ms"),
+        "no zero milliseconds on the page: {panel}"
+    );
+}
+
+#[test]
+fn x63_the_live_history_switch_is_gone() {
+    assert!(
+        !REQUESTS_JS.contains("hmode") && !PAGE.contains("hmode"),
+        "the Live/History switch and its hash mode are gone"
+    );
+    assert!(
+        !REQUESTS_JS.contains("HS.mode"),
+        "the page no longer splits live from history by mode"
+    );
+    assert!(
+        !PAGE.contains("mode=history"),
+        "no writer of the old mode key"
+    );
+    assert!(
+        !PAGE.contains("MENUS.hstatus"),
+        "the old status menu is gone"
+    );
+    assert!(
+        !PAGE.contains("'history','History'"),
+        "the old segment options are gone"
+    );
+    assert!(!PAGE.contains("data-hf"), "no exact-match filter inputs");
+    assert!(!PAGE.contains("[data-hp]"), "the old pager keys are gone");
+    assert!(
+        REQUESTS_JS.contains("lstart('requests'"),
+        "the page starts the shared list"
+    );
+    assert!(
+        PAGE.contains("data-rnew") && PAGE.contains("data-rp"),
+        "the new pill and pager are wired"
     );
 }
