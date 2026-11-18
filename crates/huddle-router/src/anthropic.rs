@@ -23,6 +23,7 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::mpsc;
 
 use crate::body;
+use crate::connect::{IdleKind, idle_close_line};
 use crate::dispatch::RequestEvents;
 use crate::lane::{LaneTap, Logger, compressed};
 use crate::server::{
@@ -31,7 +32,7 @@ use crate::server::{
 };
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
-use crate::trace::{Side, Trace};
+use crate::trace::{Side, Target, Trace};
 use crate::upstream::{
     Failure, FailureCode, RequestBody, StreamedBody, UpstreamAnswer, UpstreamClient,
     UpstreamRequest, forward_headers, response_headers, upstream_url,
@@ -967,6 +968,7 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
                     // before the tunnel is in. It drops, unpoolled, when the relay ends.
                     let conn = answer.conn;
                     let idle = ctx.client.idle();
+                    let note = Arc::clone(&ctx.note);
                     tokio::spawn(async move {
                         if let (Ok(client), Ok(upstream)) = tokio::join!(client, upstream) {
                             let activity = Arc::new(AtomicU64::new(0));
@@ -974,9 +976,13 @@ async fn pass(ctx: Arc<PassCtx>, req: Request<Incoming>) -> Response<RespBody> {
                                 Watched::new(TokioIo::new(client), Arc::clone(&activity));
                             let mut upstream =
                                 Watched::new(TokioIo::new(upstream), Arc::clone(&activity));
+                            let mut idle_closed = false;
                             tokio::select! {
                                 _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
-                                _ = quiet_for(&activity, idle) => {}
+                                _ = quiet_for(&activity, idle) => idle_closed = true,
+                            }
+                            if idle_closed {
+                                (note)(&idle_close_line(IdleKind::Relay, idle, Target::Api));
                             }
                         }
                         drop(conn);

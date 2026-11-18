@@ -155,6 +155,7 @@ async fn connect(
     }
     let response = established();
     let decrypt = decrypted(host, port, ctx.decrypt.as_ref());
+    let class = target_class(host);
     if let Some(decrypt) = decrypt {
         // A decrypted conversation has no target to dial: the router is the target.
         let upgraded = hyper::upgrade::on(&mut req);
@@ -187,6 +188,7 @@ async fn connect(
         let guard = ctx.tunnels.track();
         let mut phase_rx = ctx.tunnels.phase_signal();
         let idle = ctx.idle;
+        let log = ctx.log.clone();
         tokio::spawn(async move {
             let _guard = guard;
             let Ok(upgraded) = upgraded.await else {
@@ -196,11 +198,15 @@ async fn connect(
             let activity = Arc::new(AtomicU64::new(0));
             let mut client = Watched::new(TokioIo::new(upgraded), Arc::clone(&activity));
             let mut target = Watched::new(&mut target, Arc::clone(&activity));
+            let mut idle_closed = false;
             tokio::select! {
                 _ = tokio::io::copy_bidirectional(&mut client, &mut target) => {}
                 _ = phase_rx.wait_for(|phase| *phase == Phase::Closing) => {}
                 _ = quiet_while_draining(quiet_rx, &activity) => {}
-                _ = quiet_for(&activity, idle) => {}
+                _ = quiet_for(&activity, idle) => idle_closed = true,
+            }
+            if idle_closed {
+                log(idle_close_line(IdleKind::Tunnel, idle, class));
             }
         });
     }
@@ -493,6 +499,36 @@ fn dial_failed_line(code: FailureCode, family: Option<Family>) -> String {
         Trace::default().at(DialPhase::Connect).line(),
         Target::Other.as_str(),
         Family::as_str(family)
+    )
+}
+
+/// What a tunnel's target is, for the log: the API host or any other.
+fn target_class(host: &str) -> Target {
+    if host.eq_ignore_ascii_case(ROUTER_HOST) {
+        Target::Api
+    } else {
+        Target::Other
+    }
+}
+
+/// The connection an idle close ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdleKind {
+    Tunnel,
+    Relay,
+}
+
+/// The log line of a tunnel or relay closed for silence: the kind, the limit and the target
+/// class, never the target.
+pub(crate) fn idle_close_line(kind: IdleKind, idle: Duration, target: Target) -> String {
+    let kind = match kind {
+        IdleKind::Tunnel => "tunnel",
+        IdleKind::Relay => "relay",
+    };
+    format!(
+        "idle close reason=idle kind={kind} idle_s={} target={}",
+        idle.as_secs(),
+        target.as_str()
     )
 }
 
