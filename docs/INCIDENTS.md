@@ -538,3 +538,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_refused_lane_request_keeps_its_own_status
 - **Rule:** a request's outcome watch exists from the first line of the handler, so a dropped future ends
   the request as a 499. A path that ends the request itself runs first; the watch then finds it gone.
+
+## 2026-11-18, the Providers row and the Models page disagreed on the same window
+
+- **What happened:** in the 15-minute range the Providers table said lane `zai` served 4,812 requests
+  while the Models page said 311 for the same lane: the row mixed two windows under one label.
+- **Cause:** the live branch of `laneNumbers` read the snapshot's lane stats, which count since the
+  router started, while the Models page and the page's own latency buckets count the window.
+- **Guard:** crates/huddle-router/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_counts_come_from_the_window_rows,
+  crates/huddle-router/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_percentiles_are_not_since_start
+- **Rule:** every number under a range label counts that range; a lane's live counts are summed from
+  the window's model rows, and the since-start lane stats never show under a range label.

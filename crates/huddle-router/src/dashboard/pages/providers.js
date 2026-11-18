@@ -15,11 +15,11 @@ function causes(id){if(!liveRange())return histCauses(id);const l=snapLane(id);r
 function histLatency(t){const m={};arr(t.models).forEach(x=>{m[x.model]=1});let w=0,c=0,p95=null;
  arr(HP.bk&&HP.bk.buckets).forEach(b=>{if(!m[b.model]||num(b.ttft_p50)==null)return;w+=b.ttft_p50*n0(b.n);c+=n0(b.n);if(num(b.ttft_p95)!=null)p95=Math.max(p95||0,b.ttft_p95)});
  return {p50:c?w/c:null,p95}}
-/* the live range reads the snapshot's lane; every other range reads history */
+/* every range counts the window's model rows; the snapshot's lane stats count since start */
 function laneNumbers(id){
  const t=HP.lane&&HP.lane[id],cost=t?{cost:num(t.cost_usd)}:{cost:null};
- if(liveRange()){const l=arr(SNAP.lanes).find(x=>x.id===id);
-  return l?{n:n0(l.requests),err:n0(l.errors),p50:num(l.ttft_p50),p95:num(l.ttft_p95),tin:n0(l.tokens_in),tout:n0(l.tokens_out),...cost}:{n:0,err:0,p50:null,p95:null,tin:0,tout:0,...cost}}
+ if(liveRange()){const ms=MODELS.filter(m=>m.lane===id);
+  return {n:sum(ms.map(m=>n0(m.n))),err:sum(ms.map(m=>n0(m.err))),p50:null,p95:null,tin:sum(ms.map(m=>n0(m.tin))),tout:sum(ms.map(m=>n0(m.out))),...cost}}
  if(!t)return {n:0,err:0,p50:null,p95:null,tin:0,tout:0,cost:null};
  return {n:n0(t.n),err:n0(t.err),tin:n0(t.tok_in),tout:n0(t.tok_out),...histLatency(t),...cost}}
 function provRows(){
