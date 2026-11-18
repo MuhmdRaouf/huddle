@@ -41,7 +41,7 @@ const errCell=x=>!x.n?NA:x.err?`<span class="badc"><b>${x.err.toLocaleString('en
 const statusCell=x=>`${pill(x.status[0],x.status[1])}${x.status[1]==='Out of quota'?`<div class="cs cw">${x.reset?`quota used up, resets ${resetAt(x.reset)}`:'quota used up'}</div>`:x.status[1]==='Failing'?`<div class="cs cw">${errPct(x)} of requests failed</div>`:''}`;
 function quotaCell(x){const q=x.q;
  if(x.status[0]==='off'||!q)return NA;
- return `<div${num(q.fetched_ms)!=null?` title="Checked at ${clock(q.fetched_ms).slice(0,5)}"`:''}>${quotaBody(x,q)}</div>`}
+ return `<div${num(q.fetched_ms)!=null?` title="Checked at ${clock(q.fetched_ms).slice(0,5)}"`:''}>${quotaBody(x,q)}${quotaAge(q)}</div>`}
 const nextHint=x=>x.status[1]==='Out of quota'?'<div class="cs cw sans">Wait for the reset or add credit</div>':x.status[1]==='Failing'?'<a class="lnk" href="#errors">See the errors</a>':'';
 const priceCell=x=>x.cost==null?(x.n&&!HP.lane?checking():NA):costCell({cost_usd:x.cost,priced:x.priced,n:x.n,unpriced_n:x.unpricedN});
 const servedCell=x=>{const m=x.models.length||x.nModels;return `${m} model${m===1?'':'s'}${x.built?'':` · ${x.nAgents} agent${x.nAgents===1?'':'s'}`}`};

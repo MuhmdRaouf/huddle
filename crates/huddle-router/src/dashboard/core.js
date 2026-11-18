@@ -715,6 +715,8 @@ function quotaBody(x,q){
  if(q.kind==='balance'&&q.balance)return `<span class="mono">${num(q.balance.amount)==null?'—':q.balance.amount.toFixed(2)} ${esc(q.balance.currency||'')}</span>${un}`;
  if(arr(q.windows).length)return arr(q.windows).map(quotaLine).join('')+un;
  return '<span class="faint">quota unknown</span>'}
+/* how old a quota reading is, in words; past 15 minutes it reads stale */
+const quotaAge=q=>{const f=num(q.fetched_ms);if(f==null)return '';const s=NOW-f>15*60e3,t=ago(f)+(s?' · stale':'');return `<div class="cs">${s?`<span class="warnc">${t}</span>`:t}</div>`};
 /* a model's provider: the live row's lane, else the lane whose pattern claims it */
 const laneName=id=>id==='anthropic'?'Claude':(LANES.find(l=>l.id===id)||{}).name||PNAME[id]||(id==='other'?'Other':id);
 function laneOfModel(id){const m=MODELS.find(x=>x.id===id);if(m&&m.lane)return m.lane;

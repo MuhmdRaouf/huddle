@@ -7,7 +7,7 @@ const usageStat=()=>HU.err?`<div class="legendrow badc">Could not load history. 
 
 /* Plans and quota: one row per provider the plugin lists, and Claude */
 function planRows(){return [{id:'anthropic',name:'Claude',set:true},...PL.rows.map(r=>({id:r.name,name:laneName(r.name),set:r.key===true&&!!r.lane}))].map(x=>Object.assign(x,{q:provQuota(x.id),console:provConsole(x.id)}))}
-const planCell=x=>x.q?quotaBody({console:x.console},x.q):x.set?(x.id==='anthropic'?'<span class="faint">not reported yet</span>':checking()):'<span class="faint">Not set up</span>';
+const planCell=x=>x.q?quotaBody({console:x.console},x.q)+quotaAge(x.q):x.set?(x.id==='anthropic'?'<span class="faint">not reported yet</span>':checking()):'<span class="faint">Not set up</span>';
 const planMeter=x=>{const w=x.q&&arr(x.q.windows).filter(w=>num(w.used_pct)!=null);return w&&w.length?meter(Math.max(...w.map(v=>v.used_pct)),Math.max(...w.map(v=>v.used_pct))>=90?'max':'acc'):''};
 
 /* Cost per day, stacked by provider */
