@@ -1502,7 +1502,10 @@ fn d7_turn_ended_sessions_are_not_needs_you() {
     assert!(states.contains(&"your_turn") && states.contains(&"needs_you"));
     let items = page_between("function attnItems(){", "const unsetProviders");
     assert!(items.contains("s.state==='needs_you'"));
-    assert!(!items.contains("your_turn"), "a turn that ended is no item");
+    assert!(
+        items.contains("g:'yourturn'"),
+        "a turn that ended is its own Your turn item, not a question"
+    );
     assert!(!items.contains("sstate("), "the folded state is not used");
     assert!(!items.contains("429"), "rate limits are not asks");
     assert!(!items.contains("stale"), "stale worktrees are not asks");
