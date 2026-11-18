@@ -6,8 +6,12 @@ use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
-use huddle_daemon::start::{HEALTH_WAIT, HealthAnswer, RouterRecord, health, read_record};
+use huddle_daemon::dashboard_inputs::read_wiring;
+use huddle_daemon::start::{
+    HEALTH_WAIT, HealthAnswer, RouterRecord, health, log_path, read_record,
+};
 use huddle_procs::live::is_alive;
+use huddle_router::live::Wiring;
 use serde::Serialize;
 
 pub fn run(args: &[String], env: &Env) -> i32 {
@@ -30,7 +34,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         // A live parent with a worker record holds the socket while its worker restarts.
         return match record.filter(|record| record.worker > 0) {
             Some(record) => restarting(json, &record),
-            None => not_running(json),
+            None => not_running(json, &paths),
         };
     };
     if json {
@@ -40,12 +44,19 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     }
 }
 
-/// Nothing answers on the port: one line, exit 6, on stdout for `--json` and stderr otherwise.
-fn not_running(json: bool) -> i32 {
+/// Nothing answers on the port: exit 6, on stdout for `--json` and the next steps on stderr
+/// otherwise.
+fn not_running(json: bool, paths: &Paths) -> i32 {
     if json {
         let _ = writeln!(std::io::stdout(), "{{\"running\":false}}");
     } else {
         let _ = writeln!(std::io::stderr(), "huddle-router: not running");
+        let _ = writeln!(std::io::stderr(), "start: huddle router start");
+        let _ = writeln!(
+            std::io::stderr(),
+            "log: {} (huddle router log)",
+            log_path(paths).display()
+        );
     }
     6
 }
@@ -98,6 +109,7 @@ fn answer_plain(
     );
     let _ = writeln!(std::io::stdout(), "{}", hosts_line(paths));
     let _ = writeln!(std::io::stdout(), "{}", mcp_line(paths));
+    let _ = writeln!(std::io::stdout(), "{}", wiring_line(paths, port));
     0
 }
 
@@ -107,6 +119,27 @@ fn mcp_line(paths: &Paths) -> String {
         Ok(_) => "mcp: token ok".to_string(),
         Err(error) => format!("mcp: token {error}; run /huddle:setup"),
     }
+}
+
+/// Whether Claude Code points at this router, or which part is missing and the way back.
+fn wiring_line(paths: &Paths, port: u16) -> String {
+    wiring_text(read_wiring(paths, port))
+}
+
+/// The wiring text for a read: both parts named when they hold, only the missing ones otherwise,
+/// with `/huddle:setup` as the one command that mends them.
+fn wiring_text(wiring: Wiring) -> String {
+    if wiring.proxy && wiring.ca {
+        return "wiring: proxy ok, ca ok".to_string();
+    }
+    let mut missing = Vec::new();
+    if !wiring.proxy {
+        missing.push("proxy missing");
+    }
+    if !wiring.ca {
+        missing.push("ca missing");
+    }
+    format!("wiring: {}; run /huddle:setup", missing.join(", "))
 }
 
 /// `restarts 2 (last: signal 9)`, or `restarts 0` before the first one.
@@ -185,4 +218,39 @@ fn answer_json(answer: &HealthAnswer, record: Option<&RouterRecord>) -> i32 {
     };
     let _ = writeln!(std::io::stdout(), "{text}");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x13_wiring_text_names_the_missing_parts() {
+        let ok = Wiring {
+            proxy: true,
+            ca: true,
+        };
+        assert_eq!(wiring_text(ok), "wiring: proxy ok, ca ok");
+        let no_proxy = Wiring {
+            proxy: false,
+            ca: true,
+        };
+        assert_eq!(
+            wiring_text(no_proxy),
+            "wiring: proxy missing; run /huddle:setup"
+        );
+        let no_ca = Wiring {
+            proxy: true,
+            ca: false,
+        };
+        assert_eq!(wiring_text(no_ca), "wiring: ca missing; run /huddle:setup");
+        let none = Wiring {
+            proxy: false,
+            ca: false,
+        };
+        assert_eq!(
+            wiring_text(none),
+            "wiring: proxy missing, ca missing; run /huddle:setup"
+        );
+    }
 }

@@ -52,6 +52,11 @@ pub const NO_DAEMON_ENV: &str = "HUDDLE_NO_DAEMON";
 /// The file under the router dir the spawned daemon's output appends to.
 const LOG_NAME: &str = "router.log";
 
+/// The log file under this home's state dir the daemon's output appends to.
+pub fn log_path(paths: &Paths) -> PathBuf {
+    paths.state_dir.join(LOG_NAME)
+}
+
 /// The record under the run dir, `<run_dir>/router.toml`.
 const RECORD_NAME: &str = "router.toml";
 
@@ -290,7 +295,7 @@ pub fn spawn_serve(
             .to_string();
         return Err(refusal(&base));
     }
-    let log = paths.state_dir.join(LOG_NAME);
+    let log = log_path(paths);
     // A start that needs the install mark never makes the state folder: the mark lives in it,
     // so a missing folder means huddle is not set up (or an uninstall removed it).
     if extra_args.contains(&IF_INSTALLED) && !paths.state_dir.is_dir() {
@@ -381,7 +386,7 @@ fn updated_or_up(
             return Err(StartError::Spawn(format!(
                 "huddle-router: the daemon (pid {old}) never handed over to {} (its log: {})",
                 opts.executable.display(),
-                opts.paths.state_dir.join(LOG_NAME).display(),
+                log_path(opts.paths).display(),
             )));
         }
         thread::sleep(SPAWN_POLL);
@@ -455,13 +460,13 @@ fn start_gated(
         // exit is an error only when nobody holds the lock.
         if spawned.is_some_and(|pid| !is_alive(pid)) && !lock_held() {
             return Err(StartError::Exited {
-                log: opts.paths.state_dir.join(LOG_NAME),
+                log: log_path(opts.paths),
             });
         }
         if Instant::now() >= deadline {
             return Err(StartError::NeverAnswered {
                 port: opts.port,
-                log: opts.paths.state_dir.join(LOG_NAME),
+                log: log_path(opts.paths),
             });
         }
         thread::sleep(SPAWN_POLL);

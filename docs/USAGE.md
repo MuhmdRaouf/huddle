@@ -46,7 +46,7 @@ One row per word, with the exit codes it answers. An unknown word or action is n
 | `huddle cancel <id>` | Stops a job; the folder it ran in stays as it is. | `0`, `2` wrong state, `4` unknown id, `1` error |
 | `huddle router serve` | The router daemon in this foreground process; `--takeover` takes a running daemon's socket. | `0` stopped, handed over or already served, `1`, `2` bad port |
 | `huddle router start` | One daemon for this home, detached. | `0`, `1`, `2` bad port |
-| `huddle router status` | What answers on the port, with the record's pid and version and the dashboard hosts; `--json` is for scripts. | `0` running, `6` not running, `2` bad port |
+| `huddle router status` | What answers on the port, with the record's pid and version, the dashboard hosts and whether the proxy and CA are wired; when nothing runs, the start command and the log path; `--json` is for scripts. | `0` running, `6` not running, `2` bad port |
 | `huddle router log` | The last 40 event lines from `router-events.log`, oldest first; `--since <n>m\|<n>h` limits by time and reads the older files, `--requests` prints request lines from `router.log`, `--all` merges both. Reads files only, so no router is needed. | `0`, `2` usage |
 | `huddle router stop` | One SIGTERM to each process proven to be this home's router (the recorded one, proven by the start time its record holds, and the router lock's holder, proven by the start time its lock file holds), then a wait until each has exited, the port is closed and the lock is free, looked at twice in a row; a router still coming up is waited for and stopped. | `0` stopped, `6` not running, `1` past 22 s per router and 44 s in all, or a router answers or holds the lock and no pid can be proven, `2` bad port |
 | `huddle add-dashboard-host <host>` | Lists a bare host name in `~/.config/huddle/config.toml`; the router reads the dashboard's page, state and live paths for it within 2 s. A repeat changes nothing. | `0`, `2` not a bare host name or usage, `1` |
@@ -119,8 +119,8 @@ Lifecycle lines say why the router changed: `start v0.0.6 pid=91414 port=4835 by
 
 ## Troubleshooting
 
-- **The router will not start.** `huddle router status` says what answers on the port, and `~/.local/state/huddle/router.log` names the failure.
-- **Requests fail with 407 or 502.** The settings patch is gone or stale. Run `/huddle:setup` again, then check `huddle router status`.
+- **The router will not start.** `huddle router status` prints the start command and the log path; `~/.local/state/huddle/router.log` names the failure.
+- **Requests fail with 407 or 502.** The settings patch is gone or stale. `huddle router status` names the missing part in its `wiring:` line; run `/huddle:setup` again.
 - **A key is refused.** The report names the status the provider sent. Check the key at the provider's key page and run `/huddle:<p>:setup` again; the stored key stays as it was.
 - **`huddle` is not found.** Put `~/.local/bin` on your `PATH`, or run `~/.local/share/huddle/bin/huddle`.
 - **Restore the settings.** `huddle uninstall` takes the proxy env and the `/model` entries back out, puts `settings.json` back the way it found it, then stops the router, one line per step, and a restart line last when it changed anything.

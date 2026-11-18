@@ -60,12 +60,15 @@ fn a_bad_port_is_exit_2_with_the_shared_text() {
 }
 
 #[test]
-fn status_with_nothing_running_is_exit_6() {
+fn x13_status_not_running_names_start_and_the_log() {
     let home = TempHome::new();
     let port = free_port();
     let plain = huddle(&home, port, &["router", "status"]);
     assert_eq!(plain.status.code(), Some(6));
-    assert_eq!(stderr(&plain), "huddle-router: not running\n");
+    let err = stderr(&plain);
+    assert!(err.starts_with("huddle-router: not running\n"), "{err}");
+    assert!(err.contains("huddle router start"), "{err}");
+    assert!(err.contains("router.log"), "{err}");
     let json = huddle(&home, port, &["router", "status", "--json"]);
     assert_eq!(json.status.code(), Some(6));
     assert_eq!(stdout(&json), "{\"running\":false}\n");
@@ -125,6 +128,45 @@ fn start_serves_status_names_it_a_second_serve_exits_zero_and_stop_stops_it() {
     );
     let after = huddle(&home, port, &["router", "status"]);
     assert_eq!(after.status.code(), Some(6));
+}
+
+#[test]
+fn x13_status_prints_the_wiring_line() {
+    let home = TempHome::new();
+    let port = free_port();
+    let started = huddle(&home, port, &["router", "start"]);
+    assert_eq!(started.status.code(), Some(0), "{started:?}");
+    let _stop = StopOnDrop(&home, port);
+
+    // Claude Code points at this router: settings.json names its port and a CA file that exists.
+    let ca = home.root().join("ca.pem");
+    fs::write(&ca, "certificate").expect("ca file");
+    let settings = format!(
+        "{{\"env\":{{\"HTTPS_PROXY\":\"http://127.0.0.1:{port}\",\"NODE_EXTRA_CA_CERTS\":\"{}\"}}}}",
+        ca.display()
+    );
+    fs::write(home.root().join(".claude/settings.json"), settings).expect("settings");
+    let wired = huddle(&home, port, &["router", "status"]);
+    assert_eq!(wired.status.code(), Some(0), "{wired:?}");
+    assert!(
+        stdout(&wired).contains("wiring: proxy ok, ca ok"),
+        "{}",
+        stdout(&wired)
+    );
+
+    // Without the proxy key the line names the missing part and the way back.
+    let half = format!(
+        "{{\"env\":{{\"NODE_EXTRA_CA_CERTS\":\"{}\"}}}}",
+        ca.display()
+    );
+    fs::write(home.root().join(".claude/settings.json"), half).expect("settings");
+    let missing = huddle(&home, port, &["router", "status"]);
+    assert_eq!(missing.status.code(), Some(0), "{missing:?}");
+    assert!(
+        stdout(&missing).contains("wiring: proxy missing; run /huddle:setup"),
+        "{}",
+        stdout(&missing)
+    );
 }
 
 #[test]

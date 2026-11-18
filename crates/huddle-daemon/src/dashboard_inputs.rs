@@ -233,7 +233,8 @@ fn store_has_key(store: &dyn Keystore, provider: &str) -> bool {
     matches!(store.has(provider), Ok(true))
 }
 
-fn read_wiring(paths: &Paths, port: u16) -> Wiring {
+/// Whether Claude Code's settings point at this router, read straight from `settings.json`.
+pub fn read_wiring(paths: &Paths, port: u16) -> Wiring {
     let text = std::fs::read_to_string(paths.claude_dir.join("settings.json")).ok();
     wiring_of(text.as_deref(), port, |ca| Path::new(ca).is_file())
 }

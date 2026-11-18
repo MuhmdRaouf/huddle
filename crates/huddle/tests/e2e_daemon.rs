@@ -61,10 +61,10 @@ fn status_with_nothing_running_exits_6() {
     let f = Fixture::new();
     let plain = f.run(&["router", "status"]);
     assert_eq!(plain.status.code(), Some(6));
-    assert_eq!(
-        String::from_utf8_lossy(&plain.stderr),
-        "huddle-router: not running\n"
-    );
+    let err = String::from_utf8_lossy(&plain.stderr).into_owned();
+    assert!(err.starts_with("huddle-router: not running\n"), "{err}");
+    assert!(err.contains("huddle router start"), "{err}");
+    assert!(err.contains("router.log"), "{err}");
 
     let json = f.run(&["router", "status", "--json"]);
     assert_eq!(json.status.code(), Some(6));
