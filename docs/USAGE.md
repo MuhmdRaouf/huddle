@@ -55,12 +55,12 @@ One row per word, with the exit codes it answers. An unknown word or action is n
 | `huddle provider <p>` | The guided setup: a terminal gets the menu and the masked key prompt, a pipe or a script gets the next steps printed. Without a key it never waits. | `0` ready, `6` not ready, `1` |
 | `huddle provider <p> key` | Reads the key from hidden stdin into the keystore. | `0`, `2` empty or invalid, `1` |
 | `huddle provider <p> setup` | Checks the key with the provider, enables the lane, writes its agents, starts the router, reports ready or not; with no key it opens the one-time key page and waits up to 100 s for it (the page finishes the setup by itself). | `0` ready or waiting on the page, `6` not ready, `1` |
-| `huddle provider <p> remove` | Takes the lane, the `/model` entries, the agents and the stored key back out; the other providers keep serving. | `0`, `1` |
+| `huddle provider <p> remove` | Takes the lane, the `/model` entries, the agents and the stored key back out; the other providers keep serving. A run that removed anything ends with `Restart Claude Code: sessions using a <p> model fail until then.` | `0`, `1` |
 | `huddle provider <p> usage` | Requests, tokens and estimated cost per model, today and the last 7 and 30 days. | `0` |
 | `huddle mcp` | The huddle tools as an MCP server on stdin and stdout, for a client that starts a process. The plugin does not use it: Claude Code reaches the router's `http://127.0.0.1:4835/mcp`. Works with the router down. Writes nothing but JSON-RPC to stdout. | `0` when the client closes stdin |
 | `huddle mcp headers` | Prints `{"Authorization":"Bearer <token>"}`, the header the router's `/mcp` needs. The plugin's `headersHelper` runs it; you never need to. | `0`; `1` when the token is missing or unsafe (run `/huddle:setup`) |
 | `huddle hook <event>` | Claude Code's `session-start` and `prompt-submit`: starts the router, re-applies the provider wiring, refreshes the agent files. Never blocks a session. | `0` |
-| `huddle uninstall` | Undoes every patch huddle made, the `~/.local/bin/huddle` link and the provider agents, one line per step. | `0`, `1` |
+| `huddle uninstall` | Undoes every patch huddle made, the `~/.local/bin/huddle` link and the provider agents, one line per step. A run that restored settings.json or stopped the router ends with a restart line. | `0`, `1` |
 
 Inside Claude Code the plugin's commands run the words for you. The launcher answers `run /huddle:setup first` with exit 127 while no binary is installed.
 
@@ -123,4 +123,4 @@ Lifecycle lines say why the router changed: `start v0.0.6 pid=91414 port=4835 by
 - **Requests fail with 407 or 502.** The settings patch is gone or stale. Run `/huddle:setup` again, then check `huddle router status`.
 - **A key is refused.** The report names the status the provider sent. Check the key at the provider's key page and run `/huddle:<p>:setup` again; the stored key stays as it was.
 - **`huddle` is not found.** Put `~/.local/bin` on your `PATH`, or run `~/.local/share/huddle/bin/huddle`.
-- **Restore the settings.** `huddle uninstall` takes the proxy env and the `/model` entries back out, puts `settings.json` back the way it found it, then stops the router, one line per step.
+- **Restore the settings.** `huddle uninstall` takes the proxy env and the `/model` entries back out, puts `settings.json` back the way it found it, then stops the router, one line per step, and a restart line last when it changed anything.

@@ -20,6 +20,11 @@ pub struct UninstallReport {
     pub lines: Vec<String>,
 }
 
+/// The last line of a run that changed something: open sessions still hold the proxy setting the
+/// undo took out, or still point at the router this run stopped.
+pub const RESTART_LINE: &str =
+    "Restart Claude Code: open sessions still point at the stopped router.";
+
 /// Runs the steps in this order: each set-up provider's remove, the settings undo, the router
 /// stop, the MCP token, the agent files, huddle's folders. The undo removes the install ledger
 /// before the stop, so no hook starts a router after the stop has looked, and a router a hook
@@ -53,6 +58,8 @@ pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
     // The state folder holds the ledger and the pristine copy: it stays while the settings are
     // not restored, so a retry still has what it needs.
     let mut settings_restored = true;
+    // The settings undo touched keys at least one session still holds.
+    let mut settings_changed = false;
     // The ledger goes with the settings undo, so the link is read and removed first.
     match settings::user_bin_link_recorded(paths) {
         Ok(true) => match user_bin_link::remove_if_ours(paths) {
@@ -72,9 +79,11 @@ pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
             lines.push("nothing to undo in settings.json".to_string());
         }
         Ok(UndoOutcome::Restored { exact: true }) => {
+            settings_changed = true;
             lines.push("restored settings.json".to_string());
         }
         Ok(UndoOutcome::Restored { exact: false }) => {
+            settings_changed = true;
             lines.push("removed huddle's keys from settings.json".to_string());
         }
         Ok(UndoOutcome::NotOurs) => {
@@ -87,12 +96,14 @@ pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
     }
 
     let mut router_stopped = true;
+    let mut stopped_a_router = false;
     match Command::new(exe).args(["router", "stop"]).output() {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
             if stdout.contains("not running") {
                 // The router was already down: nothing to undo there.
             } else if out.status.success() {
+                stopped_a_router = true;
                 lines.push("stopped huddle-router".to_string());
             } else {
                 router_stopped = false;
@@ -147,6 +158,12 @@ pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
                 lines.push(format!("left in place: {} ({reason})", dir.display()));
             }
         }
+    }
+
+    // A run that touched settings.json or stopped the router leaves every open session pointing
+    // at the old state: the restart line closes the report.
+    if settings_changed || stopped_a_router {
+        lines.push(RESTART_LINE.to_owned());
     }
 
     UninstallReport { lines }

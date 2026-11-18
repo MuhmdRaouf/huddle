@@ -95,3 +95,26 @@ fn removing_a_provider_never_set_up_is_quiet() {
     assert_eq!(removed.status.code(), Some(0), "{removed:?}");
     assert_eq!(String::from_utf8_lossy(&removed.stdout), "kimi removed.\n");
 }
+
+#[test]
+fn x11_remove_ends_with_the_restart_line() {
+    let home = TempHome::new();
+    write_key(&home);
+    fs::create_dir_all(settings(&home).parent().expect("parent")).expect("mkdir");
+    fs::write(settings(&home), ODD).expect("write");
+    // HUDDLE_NO_DAEMON keeps this test off a real daemon: setup reports not ready, but enables first.
+    let setup = huddle(&home, &["provider", "zai", "setup"]);
+    assert!(
+        String::from_utf8_lossy(&setup.stdout).contains("added GLM 5.3"),
+        "{setup:?}"
+    );
+
+    let removed = huddle(&home, &["provider", "zai", "remove"]);
+    assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+    let stdout = String::from_utf8_lossy(&removed.stdout);
+    let last = stdout.lines().last().unwrap_or_default();
+    assert_eq!(
+        last, "Restart Claude Code: sessions using a zai model fail until then.",
+        "{stdout}"
+    );
+}

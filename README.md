@@ -57,7 +57,7 @@ build; on Windows, run Claude Code and huddle inside WSL.
 3. The router, started on `127.0.0.1:4835`, and the local CA.
 4. Claude Code's `settings.json`: the proxy and CA settings.
 
-`huddle uninstall` undoes every one of them, restores `settings.json` byte for byte, and then deletes huddle's own folders: the CA and its key, every binary, the config, the state (the request history included), the cache and the runtime folder. It prints one `removed <path>` line per folder, and `left in place: <path> (<reason>)` for a folder it will not delete. When the router cannot be stopped, it says `could not stop huddle-router: <why>` and keeps the CA, the state and the runtime folders: run `~/.local/share/huddle/bin/huddle uninstall` again once the router is gone (the first run already removed `~/.local/bin/huddle`).
+`huddle uninstall` undoes every one of them, restores `settings.json` byte for byte, and then deletes huddle's own folders: the CA and its key, every binary, the config, the state (the request history included), the cache and the runtime folder. It prints one `removed <path>` line per folder, and `left in place: <path> (<reason>)` for a folder it will not delete. A run that restored `settings.json` or stopped the router ends with `Restart Claude Code: open sessions still point at the stopped router.` When the router cannot be stopped, it says `could not stop huddle-router: <why>` and keeps the CA, the state and the runtime folders: run `~/.local/share/huddle/bin/huddle uninstall` again once the router is gone (the first run already removed `~/.local/bin/huddle`).
 
 ### Update
 
@@ -112,7 +112,9 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 adds the models to `/model`. A provider it cannot reach reads as
 `ready, key not checked`, with the setup command to run again once online; the
 lane keeps serving. `remove` takes the lane, the `/model` entries, the
-agents and the key back out; the other providers keep serving. `usage` shows
+agents and the key back out; the other providers keep serving. A remove that
+took anything out ends with `Restart Claude Code: sessions using a <p> model
+fail until then.` `usage` shows
 requests, tokens and estimated cost per model, for today and the last 7 and 30 days.
 
 ### How a key gets in

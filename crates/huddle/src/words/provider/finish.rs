@@ -33,6 +33,12 @@ const LEDGER_LINE: &str =
 /// The line a changed setup adds last: the /model entries are new, so one restart shows them.
 pub const RESTART_LINE: &str = "Restart Claude Code once so /model shows the new models.";
 
+/// The line a changed remove adds last: a session still holding a `{id}` model in `/model`
+/// fails on it until Claude Code restarts and drops it.
+pub fn remove_restart_line(id: &str) -> String {
+    format!("Restart Claude Code: sessions using a {id} model fail until then.")
+}
+
 /// What the provider said about the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyVerdict {

@@ -1,5 +1,6 @@
 use huddle_daemon::singleton::holder;
 use huddle_procs::live::is_alive;
+use huddle_setup::uninstall::RESTART_LINE;
 use huddle_testkit::ports::{free_port, listen};
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
@@ -98,6 +99,55 @@ fn uninstall_twice_says_nothing_to_undo_and_exits_zero() {
         stdout.contains("nothing to undo in settings.json"),
         "{stdout}"
     );
+}
+
+#[test]
+fn x11_uninstall_ends_with_the_restart_line() {
+    let home = TempHome::new();
+    let port = free_port();
+    let _stop = StopOnDrop(&home, port);
+    let claude_dir = home.root().join(".claude");
+    fs::create_dir_all(&claude_dir).expect("mkdir");
+    let settings = claude_dir.join("settings.json");
+    let original = "{\n      \"theme\":   \"dark\"\n}\n";
+    fs::write(&settings, original).expect("write");
+
+    let install = huddle(&home, port, &["setup", "--install"]);
+    assert_eq!(
+        install.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+
+    let out = huddle(&home, port, &["uninstall"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let last = stdout.lines().last().unwrap_or_default();
+    assert_eq!(last, RESTART_LINE, "{stdout}");
+    assert_eq!(
+        stdout.matches(RESTART_LINE).count(),
+        1,
+        "the restart line appears once: {stdout}"
+    );
+}
+
+#[test]
+fn x11_a_repeat_uninstall_prints_no_restart_line() {
+    let home = TempHome::new();
+    let port = free_port();
+
+    let out = huddle(&home, port, &["uninstall"]);
+
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("Restart Claude Code"), "{stdout}");
 }
 
 #[test]
