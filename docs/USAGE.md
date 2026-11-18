@@ -37,7 +37,7 @@ One row per word, with the exit codes it answers. An unknown word or action is n
 
 | Word | What it does | Exits |
 |---|---|---|
-| `huddle setup [harness]` | Every harness's readiness table, or one harness's report; `--smoke` runs one real turn, `--json` is for scripts. | `0` ready, `6` not ready, `2` unknown harness, `1` error |
+| `huddle setup [harness]` | The installed harnesses first (ready, then broken with the reason), then one line naming the rest; with a harness, that harness's report; `--smoke` runs one real turn, `--json` is for scripts. | `0` ready, `6` not ready, `2` unknown harness, `1` error |
 | `huddle` | Where you stand: the router, each provider's key and lane, and the next command to run. `huddle help` lists every word. | `0` |
 | `huddle setup --install` | The local CA, the router start, the settings patch, the `~/.local/bin/huddle` link, one restart line. | `0`, `1` |
 | `huddle run <harness> <task>` | Submits the task, runs the harness in the current folder or the one `--dir <path>` names (a second write job in a folder is refused), starts the harness's detached driver, waits and prints the result; `--background` returns at once, `--readonly`/`--exec`/`--write` set the access, `--setup`, `--gate`, `--scope` and `--forbid` add checks. | `0` review or clean, `3` failed, `2` usage or unknown harness, `6` binary missing, `1` error |

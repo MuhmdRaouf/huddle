@@ -163,7 +163,7 @@ fn the_markdown_report_reads_as_specified() {
         notes: vec!["a note".into()],
         next_steps: vec!["Install Oh My Pi and make sure `omp` is on PATH.".into()],
     };
-    let expected = "# Oh My Pi (omp)\nStatus: needs attention\nChecks:\n- binary: FAILED: omp is not installed\n- version: FAILED: not run: no binary\nFlags: checked\nReport: checked\nResume: yes\nAccess: readonly, exec, write\nNotes:\n- a note\nNext steps:\n- Install Oh My Pi and make sure `omp` is on PATH.\n";
+    let expected = "# Oh My Pi (omp)\nStatus: not installed\nChecks:\n- binary: FAILED: omp is not installed\n- version: FAILED: not run: no binary\nFlags: checked\nReport: checked\nResume: yes\nAccess: readonly, exec, write\nNotes:\n- a note\nNext steps:\n- Install Oh My Pi and make sure `omp` is on PATH.\n";
     assert_eq!(render_markdown(&report), expected);
 }
 
@@ -180,9 +180,16 @@ fn every_builtin_entry_gets_a_report() {
     let reports = check_all(&builtin(), &env);
     assert_eq!(reports.len(), builtin().len());
     let table = render_all_markdown(&reports);
-    assert!(table.starts_with("| Harness | Status | Binary | Version | Flags | Report | Access |\n|---|---|---|---|---|---|---|\n"));
-    assert!(table.contains("| Oh My Pi (omp) | needs attention | FAILED: omp is not installed |"));
-    assert!(table.contains("| Grok (grok) | needs attention |"));
+    assert!(table.starts_with("| Harness | Status | Version or reason | Binary | Resume | Report | Access |\n|---|---|---|---|---|---|---|\n"));
+    assert!(table.contains("| ZCode (zcode) | ready |"), "{table}");
+    let old = ["needs", "attention", ""].join(" ");
+    assert!(!table.contains(old.trim()), "{table}");
+    let not_installed = table
+        .lines()
+        .find(|line| line.starts_with("Not installed ("))
+        .expect("not installed line");
+    assert!(not_installed.contains("omp"), "{not_installed}");
+    assert!(not_installed.contains("grok"), "{not_installed}");
     let json: serde_json::Value =
         serde_json::from_str(&huddle_harness::check::render_all_json(&reports)).expect("json");
     assert_eq!(json.as_array().map(|a| a.len()), Some(reports.len()));
@@ -314,4 +321,150 @@ fn x2_report_words_are_plain() {
     };
     assert_eq!(kind_of("omp"), "structured");
     assert_eq!(kind_of("grok"), "plain text");
+}
+
+/// A report with the two check lines `check_entry` builds: binary and version.
+fn hand(
+    id: &str,
+    label: &str,
+    state: State,
+    reason: &str,
+    flags_verified: bool,
+    resume: bool,
+) -> Report {
+    let binary = huddle_harness::check::CheckLine {
+        name: "binary".into(),
+        ok: state != State::NotInstalled,
+        detail: if state == State::NotInstalled {
+            format!("{id} is not installed")
+        } else {
+            format!("/bin/{id}")
+        },
+    };
+    let version = huddle_harness::check::CheckLine {
+        name: "version".into(),
+        ok: state == State::Ready,
+        detail: if state == State::Ready {
+            format!("{id}/1.0")
+        } else if state == State::Broken {
+            reason.to_string()
+        } else {
+            "not run: no binary".into()
+        },
+    };
+    Report {
+        id: id.into(),
+        label: label.into(),
+        ready: state == State::Ready,
+        state,
+        reason: reason.into(),
+        checks: vec![binary, version],
+        flags_verified,
+        report_kind: "structured".into(),
+        resume,
+        access: vec!["readonly".into()],
+        notes: vec![],
+        next_steps: vec![],
+    }
+}
+
+#[test]
+fn x21_table_lists_installed_first_then_names_the_rest() {
+    let reports = vec![
+        hand(
+            "omp",
+            "Oh My Pi",
+            State::Broken,
+            "please log in (exit 3)",
+            false,
+            false,
+        ),
+        hand("opencode", "OpenCode", State::Ready, "", true, true),
+        hand(
+            "codex",
+            "Codex CLI",
+            State::NotInstalled,
+            "codex is not installed",
+            false,
+            false,
+        ),
+        hand(
+            "pi",
+            "Pi",
+            State::NotInstalled,
+            "pi is not installed",
+            false,
+            false,
+        ),
+    ];
+    let text = render_all_markdown(&reports);
+    assert_eq!(
+        text.lines().next(),
+        Some("| Harness | Status | Version or reason | Binary | Resume | Report | Access |")
+    );
+    let rows: Vec<&str> = text.lines().filter(|line| line.starts_with("| ")).collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert_eq!(
+        rows[0],
+        "| Harness | Status | Version or reason | Binary | Resume | Report | Access |"
+    );
+    assert!(
+        rows[1].starts_with("| OpenCode (opencode) | ready | opencode/1.0 | /bin/opencode | yes |"),
+        "{}",
+        rows[1]
+    );
+    assert!(
+        rows[2].starts_with("| Oh My Pi (omp) | broken | please log in (exit 3) | /bin/omp | no |"),
+        "{}",
+        rows[2]
+    );
+    assert!(!rows[2].contains("FAILED:"), "{}", rows[2]);
+    assert!(
+        text.contains(
+            "Flags not yet run by huddle: omp (run /huddle:setup <id> --smoke to prove them)"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Flags not yet run by huddle: codex"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Not installed (2): codex, pi. Details for one: /huddle:setup <id>"),
+        "{text}"
+    );
+    assert!(
+        !text
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .any(|line| line.contains("| Codex CLI (codex) |") || line.contains("| Pi (pi) |")),
+        "{text}"
+    );
+}
+
+#[test]
+fn x21_no_installed_harness_has_no_table() {
+    let reports = vec![
+        hand(
+            "codex",
+            "Codex CLI",
+            State::NotInstalled,
+            "codex is not installed",
+            false,
+            false,
+        ),
+        hand(
+            "pi",
+            "Pi",
+            State::NotInstalled,
+            "pi is not installed",
+            false,
+            false,
+        ),
+    ];
+    let text = render_all_markdown(&reports);
+    assert_eq!(
+        text,
+        "No harness is installed.\nNot installed (2): codex, pi. Details for one: /huddle:setup <id>\n"
+    );
 }

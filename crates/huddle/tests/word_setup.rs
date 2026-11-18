@@ -29,9 +29,14 @@ fn setup_with_no_harness_lists_the_table_and_exits_0() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("| Harness |"), "{text}");
-    assert!(text.contains("opencode"), "{text}");
-    assert!(text.contains("omp"), "{text}");
+    let old = ["needs", "attention", ""].join(" ");
+    assert!(!text.contains(old.trim()), "{text}");
+    let not_installed = text
+        .lines()
+        .find(|line| line.starts_with("Not installed ("))
+        .expect("not installed line");
+    assert!(not_installed.contains("omp"), "{not_installed}");
+    assert!(not_installed.contains("opencode"), "{not_installed}");
 }
 
 #[test]
@@ -59,7 +64,7 @@ fn a_missing_harness_exits_6_and_says_what_to_do() {
     );
     assert_eq!(out.status.code(), Some(6));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Status: needs attention"), "{text}");
+    assert!(text.contains("Status: not installed"), "{text}");
 }
 
 #[test]
@@ -94,4 +99,58 @@ fn setup_json_is_the_report_object() {
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(parsed["id"], "opencode");
     assert_eq!(parsed["ready"], true);
+}
+
+#[test]
+fn x21_setup_prints_two_groups() {
+    let home = TempHome::new();
+    let bin = fake_binary(home.root(), "opencode");
+    let omp = home.root().join("omp");
+    write_executable(&omp, "#!/bin/sh\necho 'please log in' 1>&2\nexit 3\n").unwrap();
+    let out = huddle(
+        &home,
+        &["setup"],
+        &[
+            ("HUDDLE_OPENCODE_BIN", bin.to_str().unwrap()),
+            ("HUDDLE_OMP_BIN", omp.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    println!("{text}");
+    let ready_row = text
+        .find("| OpenCode (opencode) | ready |")
+        .expect("ready row in table");
+    let broken_row = text
+        .find("| Oh My Pi (omp) | broken |")
+        .expect("broken row in table");
+    assert!(ready_row < broken_row, "{text}");
+    assert!(text.contains("| fake-1.0 |"), "{text}");
+    assert!(text.contains("| please log in (exit 3) |"), "{text}");
+    let not_installed = text.find("Not installed (").expect("not installed line");
+    assert!(broken_row < not_installed, "{text}");
+    let line_end = text[not_installed..]
+        .find('\n')
+        .map(|at| not_installed + at)
+        .unwrap_or(text.len());
+    assert!(text[not_installed..line_end].contains("codex"), "{text}");
+    let old = ["needs", "attention", ""].join(" ");
+    assert!(!text.contains(old.trim()), "{text}");
+}
+
+#[test]
+fn x21_a_not_installed_harness_reports_its_state() {
+    let home = TempHome::new();
+    let out = huddle(
+        &home,
+        &["setup", "codex"],
+        &[("HUDDLE_CODEX_BIN", "/no/such/codex")],
+    );
+    assert_eq!(out.status.code(), Some(6));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Status: not installed"), "{text}");
 }

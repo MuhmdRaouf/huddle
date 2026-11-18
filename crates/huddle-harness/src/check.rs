@@ -329,12 +329,12 @@ fn report_kind_word(kind: &ReportKind) -> &'static str {
     }
 }
 
-fn status_word(ready: bool) -> &'static str {
-    if ready { "ready" } else { "needs attention" }
-}
-
-fn flags_word(verified: bool) -> &'static str {
-    if verified { "checked" } else { "unverified" }
+fn status_word(state: State) -> &'static str {
+    match state {
+        State::Ready => "ready",
+        State::Broken => "broken",
+        State::NotInstalled => "not installed",
+    }
 }
 
 /// A check cell: the detail, or `FAILED:` before it when the check failed.
@@ -348,7 +348,7 @@ fn cell(line: &CheckLine) -> String {
 
 pub fn render_markdown(report: &Report) -> String {
     let mut text = format!("# {} ({})\n", report.label, report.id);
-    text.push_str(&format!("Status: {}\n", status_word(report.ready)));
+    text.push_str(&format!("Status: {}\n", status_word(report.state)));
     text.push_str("Checks:\n");
     for line in &report.checks {
         text.push_str(&format!("- {}: {}\n", line.name, cell(line)));
@@ -380,23 +380,64 @@ pub fn render_markdown(report: &Report) -> String {
     text
 }
 
-/// One Markdown table row per report, in input order.
+/// The installed harnesses as one Markdown table, ready first and then broken with the reason,
+/// followed by the unverified-flags line and one line naming the harnesses that are not
+/// installed. With no installed harness the table gives way to one plain line.
 pub fn render_all_markdown(reports: &[Report]) -> String {
-    let mut text = String::from(
-        "| Harness | Status | Binary | Version | Flags | Report | Access |\n\
-         |---|---|---|---|---|---|---|\n",
-    );
-    for report in reports {
+    let installed: Vec<&Report> = reports
+        .iter()
+        .filter(|report| report.state != State::NotInstalled)
+        .collect();
+    let mut text = String::new();
+    if installed.is_empty() {
+        text.push_str("No harness is installed.\n");
+    } else {
+        text.push_str(
+            "| Harness | Status | Version or reason | Binary | Resume | Report | Access |\n\
+             |---|---|---|---|---|---|---|\n",
+        );
+        for order in [State::Ready, State::Broken] {
+            for report in installed.iter().filter(|report| report.state == order) {
+                let version_or_reason = if report.state == State::Ready {
+                    report.checks[1].detail.clone()
+                } else {
+                    report.reason.clone()
+                };
+                text.push_str(&format!(
+                    "| {} ({}) | {} | {} | {} | {} | {} | {} |\n",
+                    report.label,
+                    report.id,
+                    status_word(report.state),
+                    version_or_reason,
+                    cell(&report.checks[0]),
+                    if report.resume { "yes" } else { "no" },
+                    report.report_kind,
+                    report.access.join(", ")
+                ));
+            }
+        }
+    }
+    let unverified: Vec<&str> = installed
+        .iter()
+        .filter(|report| !report.flags_verified)
+        .map(|report| report.id.as_str())
+        .collect();
+    if !unverified.is_empty() {
         text.push_str(&format!(
-            "| {} ({}) | {} | {} | {} | {} | {} | {} |\n",
-            report.label,
-            report.id,
-            status_word(report.ready),
-            cell(&report.checks[0]),
-            cell(&report.checks[1]),
-            flags_word(report.flags_verified),
-            report.report_kind,
-            report.access.join(", ")
+            "Flags not yet run by huddle: {} (run /huddle:setup <id> --smoke to prove them)\n",
+            unverified.join(", ")
+        ));
+    }
+    let missing: Vec<&str> = reports
+        .iter()
+        .filter(|report| report.state == State::NotInstalled)
+        .map(|report| report.id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        text.push_str(&format!(
+            "Not installed ({}): {}. Details for one: /huddle:setup <id>\n",
+            missing.len(),
+            missing.join(", ")
         ));
     }
     text

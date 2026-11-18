@@ -149,8 +149,8 @@ name. A provider you never set up shows no agents, and `remove` deletes them.
 
 Hand a task to another coding CLI: `claude`, `codex`, `opencode`, `omp`, `pi`,
 `zcode` and the rest of the harness table. `/huddle:setup` with no argument
-lists every harness and whether it is ready; the dashboard's Harnesses page
-shows the installed ones and folds the rest.
+lists the installed harnesses first — ready, then broken with the reason — and
+names the rest; the dashboard's Harnesses page shows the same two groups.
 
 1. `/huddle:run <harness> <task>` starts the harness in your current folder, or
    the folder `--dir <path>` names. Huddle makes no worktree: pass a worktree's
