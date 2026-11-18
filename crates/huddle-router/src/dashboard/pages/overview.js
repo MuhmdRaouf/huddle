@@ -19,7 +19,8 @@ function planCards(){const ps=SNAP.providers&&typeof SNAP.providers==='object'?S
  return out}
 /* the Overview opens with the four questions of the research: what needs me, is it healthy,
  what is running, what has it cost. The Healthy rate reads the history totals, never the
- request ring; the Running row's request rate is the ring's last minute, through rateNow() */
+ request ring, over a fixed 15-minute window the card names when the picked range differs;
+ the Running row's request rate is the ring's last minute, through rateNow() */
 const OV={lane:null,laneBad:false,cost:null,costBad:false,at:0};
 function loadOvCost(){if(page!=='overview'||rfFresh(OV.at))return;OV.at=Date.now();
  hget(HQ+'totals&by=lane&range=15m').then(d=>{OV.lane=d;refresh()},()=>{OV.lane=null;OV.laneBad=true;refresh()});
@@ -44,7 +45,7 @@ function ovRows(){
  const plan=planCards()[0];
  const q=(tag,body,sub,href)=>`<a class="attn-row ovrow" href="${href}"><span class="tag off">${tag}</span><div class="what"><div class="t">${body}</div>${sub?`<div class="m">${sub}</div>`:''}</div>${ic('chev')}</a>`;
  return q('Needs you',needs?`${needs} item${needs>1?'s':''} · ${top?esc(top.t):'…'}`:'Nothing needs you.','','#needs-you')
-  +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${laneRate}`,'','#errors')
+  +q('Healthy',`${LOST?'Router down':'Router up'} · ${bad.length?`${bad.length} provider${bad.length>1?'s':''} failing`:'providers OK'} · ${laneRate}`,liveRange()?'':'counts cover the last 15 minutes','#errors')
   +q('Running',`${work} session${work===1?'':'s'} working of ${open.length} open · ${subs} subagent${subs===1?'':'s'} running · ${fly} in flight${reqRate!=null?` · ${rate(reqRate)}/s last minute`:''}`,ny||yt?[ny&&`${ny} need${ny>1?'':'s'} you`,yt&&`${yt} your turn`].filter(Boolean).join(' · '):'','#sessions')
   +q('Cost',cost,plan?`${esc(plan.k)} ${plan.p!=null?plan.p+'%':'not reported'} · 5 h, resets ${plan.r}`:'','#usage')}
 const CH={metric:'req',focus:null,hover:null};

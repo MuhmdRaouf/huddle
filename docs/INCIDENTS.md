@@ -792,3 +792,19 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/tests/x44_tunnel_pre_dial.rs:x134_a_just_pooled_pre_dial_is_never_evicted_as_not_ready
 - **Rule:** a pre-dial waits for its sender's `ready()` before it pools the socket, and its idle
   check and `warming` check-and-set share one lock section.
+
+## 2026-11-18, a page said "15 minutes" over 3 minutes of data
+
+- **What happened:** with the 15-minute range picked, the Requests head read "The last 200 model
+  requests" while the sidebar and the cards said 15 minutes. The in-memory ring holds 200 rows, so
+  under load the page covered a few minutes while the head claimed the range. The same gap hid on
+  the Overview's health row: it reads a fixed 15-minute history window and showed "4 of 500 · 0.8%"
+  under a 24-hour range without naming a window.
+- **Cause:** the head described its buffer, not its data. The range picker was the only window
+  word on the page, so every number under it inherited a range it did not follow.
+- **Guard:** crates/huddle-router/tests/x92_window_labels.rs:x92_the_requests_head_names_its_span,
+  crates/huddle-router/tests/x92_window_labels.rs:x92_a_card_whose_window_differs_says_so
+- **Rule:** a head or a card names the window its numbers cover. Requests is a server-filtered
+  table, so its head says `Every request in ${rangeText()}`; a card whose source stays at a fixed
+  window, like the health row's 15 minutes, says so in its detail line whenever the picked range
+  differs.
