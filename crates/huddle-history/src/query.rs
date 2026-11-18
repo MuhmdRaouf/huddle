@@ -272,6 +272,76 @@ pub struct Filter {
     pub tok_out: Bounds,
     /// A prefix of the model, session, agent, upstream id or project (also after any slash).
     pub q: Option<String>,
+    /// The order of a search; `-at` (newest first) by default.
+    pub sort: Sort,
+    /// Only rows older than this position; valid with the `-at` sort. `total` ignores it.
+    pub before: Option<Cursor>,
+}
+
+/// The column a search orders by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    At,
+    Dur,
+    Ttft,
+    TokIn,
+    TokOut,
+}
+
+impl SortKey {
+    /// The SQL expression of the column; the only text an ORDER BY takes from a sort.
+    fn expression(self) -> &'static str {
+        match self {
+            SortKey::At => "at_ms",
+            SortKey::Dur => "dur_ms",
+            SortKey::Ttft => "ttft_ms",
+            SortKey::TokIn => FRESH_TOKENS_IN,
+            SortKey::TokOut => "tokens_out",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub key: SortKey,
+    pub desc: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Sort {
+        Sort {
+            key: SortKey::At,
+            desc: true,
+        }
+    }
+}
+
+impl Sort {
+    /// The ORDER BY text: a missing value last in both directions, then the id in the same
+    /// direction as the key.
+    fn order_by(self) -> String {
+        let direction = if self.desc { "DESC" } else { "ASC" };
+        match self.key {
+            SortKey::At => format!("at_ms {direction}, id {direction}"),
+            key => format!(
+                "{expression} IS NULL, {expression} {direction}, id {direction}",
+                expression = key.expression()
+            ),
+        }
+    }
+}
+
+/// A position in the `-at` order: the row after it is the first of the next page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub at_ms: u64,
+    pub id: u64,
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.at_ms, self.id)
+    }
 }
 
 impl Filter {
@@ -290,6 +360,8 @@ impl Filter {
             tok_in: Bounds::default(),
             tok_out: Bounds::default(),
             q: None,
+            sort: Sort::default(),
+            before: None,
         }
     }
 }
@@ -305,6 +377,8 @@ pub struct Page {
 pub struct SearchResult {
     pub rows: Vec<Row>,
     pub total: u64,
+    /// The position after the last returned row when more rows follow; only for the `-at` sort.
+    pub next: Option<Cursor>,
 }
 
 pub(crate) fn count(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<u64> {
@@ -673,10 +747,10 @@ impl History {
         Ok(merged.into_values().collect())
     }
 
-    /// Matching rows newest first, one page of them, and the count across all pages.
+    /// Matching rows in the filter's order, one page of them, and the count across all pages.
     ///
-    /// Each slice of the range counts its matches and reads its newest `offset + limit` rows; the
-    /// slices are consecutive in time, so the newest slice's rows come first.
+    /// Each slice of the range counts its matches and reads its first `offset + limit + 1` rows
+    /// in the sort order; one extra row tells whether another page follows.
     pub fn search(&self, filter: Filter, page: Page) -> Result<SearchResult, HistoryError> {
         let limit = page.limit.min(MAX_PAGE);
         let parts = self.sliced(filter.range, 1, |history, slice| {
@@ -685,38 +759,61 @@ impl History {
                     range: slice,
                     ..filter.clone()
                 },
-                limit.saturating_add(page.offset),
+                limit.saturating_add(page.offset).saturating_add(1),
             )
         })?;
         let total = parts.iter().map(|(n, _)| n).sum();
-        let rows = parts
+        let mut found: Vec<(u64, Row)> = parts
             .into_iter()
-            .rev()
             .flat_map(|(_, rows)| rows)
             .skip(usize::try_from(page.offset).unwrap_or(usize::MAX))
-            .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .collect();
-        Ok(SearchResult { rows, total })
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = found.len() > limit;
+        found.truncate(limit);
+        let next = match (more, found.last()) {
+            (true, Some((id, row))) if filter.sort == Sort::default() => Some(Cursor {
+                at_ms: row.at_ms,
+                id: *id,
+            }),
+            _ => None,
+        };
+        let rows = found.into_iter().map(|(_, row)| row).collect();
+        Ok(SearchResult { rows, total, next })
     }
 
-    fn search_part(&self, filter: &Filter, take: u64) -> Result<(u64, Vec<Row>), HistoryError> {
-        let (clause, mut args) = where_clause(filter);
+    fn search_part(
+        &self,
+        filter: &Filter,
+        take: u64,
+    ) -> Result<(u64, Vec<(u64, Row)>), HistoryError> {
+        let (mut clause, mut args) = where_clause(filter);
         let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM requests WHERE {clause}"),
             params_from_iter(args.iter()),
             |r| r.get(0),
         )?;
+        if let Some(cursor) = filter.before {
+            args.push(Value::Integer(to_db(cursor.at_ms)));
+            args.push(Value::Integer(to_db(cursor.id)));
+            clause.push_str(&format!(
+                " AND (at_ms, id) < (?{}, ?{})",
+                args.len() - 1,
+                args.len()
+            ));
+        }
         args.push(Value::Integer(to_db(take)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT at_ms, session, project, agent, model, lane, status, reason, ttft_ms, dur_ms,
                     tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
-                    stream, router_us, req_bytes, resp_bytes
-             FROM requests WHERE {clause} ORDER BY at_ms DESC, id DESC LIMIT ?{limit}",
+                    stream, router_us, req_bytes, resp_bytes, id
+             FROM requests WHERE {clause} ORDER BY {order} LIMIT ?{limit}",
+            order = filter.sort.order_by(),
             limit = args.len()
         ))?;
         let rows = stmt
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok(Row {
+                let row = Row {
                     at_ms: count(r, 0)?,
                     session: r.get(1)?,
                     project: r.get(2)?,
@@ -737,7 +834,8 @@ impl History {
                     router_us: opt_count(r, 17)?,
                     req_bytes: opt_count(r, 18)?,
                     resp_bytes: opt_count(r, 19)?,
-                })
+                };
+                Ok((count(r, 20)?, row))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok((from_db(total), rows))

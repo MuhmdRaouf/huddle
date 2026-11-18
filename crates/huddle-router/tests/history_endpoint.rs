@@ -832,3 +832,100 @@ async fn x57_an_unknown_filter_key_is_a_400() {
     .await;
     assert!(known["total"].is_u64());
 }
+
+#[tokio::test]
+async fn x58_unknown_sort_is_a_400() {
+    let rig = rig(true).await;
+    for query in ["sort=bogus", "sort=-model", "before=1:2:3", "before=x:1"] {
+        let (status, _) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+    }
+    for query in [
+        "sort=dur",
+        "sort=-dur",
+        "sort=at",
+        "sort=-at",
+        "sort=ttft",
+        "sort=-tok_in",
+        "sort=tok_out",
+    ] {
+        let ok = json(&rig, &format!("view=search&range=24h&{query}")).await;
+        assert!(ok["total"].is_u64(), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn x58_before_with_offset_is_a_400() {
+    let rig = rig(true).await;
+    for query in [
+        "before=5:1&offset=10",
+        "before=5:1&sort=dur",
+        "before=5:1&sort=at",
+    ] {
+        let (status, _) = get(
+            rig.port,
+            &format!("/huddle-router/history?view=search&{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+    }
+    let ok = json(
+        &rig,
+        "view=search&range=24h&before=99999999999999:99&sort=-at",
+    )
+    .await;
+    assert!(ok["total"].is_u64());
+}
+
+#[tokio::test]
+async fn x58_next_walks_the_pages() {
+    let rig = rig_seeded(|db| {
+        let t = now();
+        let rows: Vec<Row> = (0..7u64)
+            .map(|i| row(t - 10 * MIN + i / 2, "glm-5.3", "zai", 200))
+            .collect();
+        History::open(db)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+    })
+    .await;
+    let mut seen = 0;
+    let mut query = "view=search&range=24h&limit=3".to_string();
+    let mut pages = 0;
+    loop {
+        let answer = json(&rig, &query).await;
+        assert_eq!(answer["total"], 7);
+        seen += answer["rows"].as_array().expect("rows").len();
+        pages += 1;
+        match answer["next"].as_str() {
+            Some(next) => query = format!("view=search&range=24h&limit=3&before={next}"),
+            None => {
+                assert!(answer["next"].is_null());
+                break;
+            }
+        }
+    }
+    assert_eq!((pages, seen), (3, 7));
+    let empty = rig_seeded(|_| {}).await;
+    let none = json(&empty, "view=search&range=24h").await;
+    assert!(none["next"].is_null());
+}
+
+#[tokio::test]
+async fn x58_the_query_the_list_builds_gets_a_200() {
+    let rig = rig(true).await;
+    // The shape of `lserver` in list.js: one pair per value, `-` excludes, ranges, q and sort.
+    let ok = json(
+        &rig,
+        "view=search&range=24h&model=glm-5.3&model=claude-opus-5-5&-lane=anthropic&dur=0..&tok_out=..5000000&q=glm&sort=-dur",
+    )
+    .await;
+    assert!(ok["total"].is_u64());
+}

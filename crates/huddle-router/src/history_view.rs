@@ -10,8 +10,8 @@ use huddle_catalog::prices::{
     CLAUDE_PRICES_RETRIEVED, PRICES_RETRIEVED, TokenCounts, cost_usd, is_api_equivalent, price_of,
 };
 use huddle_history::{
-    Bounds, Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, StatusClass, Total,
-    Values,
+    Bounds, Cursor, Filter, GroupBy, History, HistoryError, Narrow, Page, Range, Row, Sort,
+    SortKey, StatusClass, Total, Values,
 };
 use serde_json::{Value, json};
 
@@ -264,7 +264,7 @@ fn values_of<T>(
 const MAX_Q_CHARS: usize = 100;
 
 /// The keys a search reads besides the filters and ranges below.
-const SEARCH_KEYS: [&str; 7] = [
+const SEARCH_KEYS: [&str; 9] = [
     "view",
     "range",
     "from",
@@ -272,6 +272,8 @@ const SEARCH_KEYS: [&str; 7] = [
     "tz_offset_min",
     "limit",
     "offset",
+    "sort",
+    "before",
 ];
 const SEARCH_VALUE_KEYS: [&str; 6] = ["model", "lane", "session", "agent", "project", "status"];
 const SEARCH_RANGE_KEYS: [&str; 4] = ["dur", "ttft", "tok_in", "tok_out"];
@@ -284,6 +286,46 @@ fn is_search_key(key: &str) -> bool {
         || filter == "reason"
         || SEARCH_RANGE_KEYS.contains(&key)
         || key == "q"
+}
+
+/// The sort a search asks for: `at`, `dur`, `ttft`, `tok_in` or `tok_out`, `-` first for
+/// descending; newest first when absent.
+fn sort_of(text: Option<&str>) -> Result<Sort, Refusal> {
+    let Some(text) = text else {
+        return Ok(Sort::default());
+    };
+    let (desc, name) = match text.strip_prefix('-') {
+        Some(name) => (true, name),
+        None => (false, text),
+    };
+    let key = match name {
+        "at" => SortKey::At,
+        "dur" => SortKey::Dur,
+        "ttft" => SortKey::Ttft,
+        "tok_in" => SortKey::TokIn,
+        "tok_out" => SortKey::TokOut,
+        _ => {
+            return Err(bad(
+                "sort must be at, dur, ttft, tok_in or tok_out, `-` first for descending",
+            ));
+        }
+    };
+    Ok(Sort { key, desc })
+}
+
+/// A cursor as `<at_ms>:<id>`.
+fn cursor_of(text: Option<&str>) -> Result<Option<Cursor>, Refusal> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let whole = |part: &str| part.parse::<u64>().ok();
+    match text.split_once(':') {
+        Some((at, id)) => match (whole(at), whole(id)) {
+            (Some(at_ms), Some(id)) => Ok(Some(Cursor { at_ms, id })),
+            _ => Err(bad("before must be <at_ms>:<id>")),
+        },
+        None => Err(bad("before must be <at_ms>:<id>")),
+    }
 }
 
 /// The range a key names as `lo..hi`, `lo..` or `..hi`; an absent or empty key is open.
@@ -405,6 +447,11 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
                 limit: number("limit", DEFAULT_LIMIT)?.min(MAX_LIMIT),
                 offset: number("offset", 0)?,
             };
+            filter.sort = sort_of(get("sort"))?;
+            filter.before = cursor_of(get("before"))?;
+            if filter.before.is_some() && (page.offset != 0 || filter.sort != Sort::default()) {
+                return Err(bad("before takes sort=-at and no offset"));
+            }
             Ok(Query::Search {
                 window,
                 filter: Box::new(filter),
@@ -589,6 +636,7 @@ pub fn answer(
             out.insert("total".into(), json!(found.total));
             out.insert("limit".into(), json!(page.limit));
             out.insert("offset".into(), json!(page.offset));
+            out.insert("next".into(), json!(found.next.map(|c| c.to_string())));
             out.insert("rows".into(), Value::Array(rows));
             Ok(Value::Object(out))
         }
@@ -664,6 +712,7 @@ pub fn empty_answer(query: &Query) -> Value {
             out.insert("total".into(), json!(0));
             out.insert("limit".into(), json!(page.limit));
             out.insert("offset".into(), json!(page.offset));
+            out.insert("next".into(), Value::Null);
             out.insert("rows".into(), json!([]));
         }
         Query::Meta { .. } => {}
