@@ -9,7 +9,6 @@ use huddle_router::dispatch::{Router, RouterConfig};
 use huddle_router::server::{ServerLimits, bind, serve};
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use serde_json::Value;
@@ -33,8 +32,8 @@ async fn rig(anthropic_url: &str) -> Rig {
     let root = home.root().to_str().expect("utf8").to_string();
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
-    let listener = bind(port).await.expect("bind");
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let lines: Lines = Arc::default();
     let sink = lines.clone();
     let router = Router::new(

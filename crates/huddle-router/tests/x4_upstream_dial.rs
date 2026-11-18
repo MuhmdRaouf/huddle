@@ -8,7 +8,7 @@ use huddle_router::server::{BODY_LIMIT, ServerLimits, bind, serve};
 use huddle_router::upstream::{UpstreamClient, UpstreamConfig};
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
+    ports::lease,
 };
 use rustls::RootCertStore;
 use std::io;
@@ -103,7 +103,8 @@ async fn x4_a_request_answers_through_the_second_address() {
 
 #[tokio::test]
 async fn x4_a_failed_dial_line_names_target_and_family() {
-    let dead = free_port();
+    let dead_lease = lease();
+    let dead = dead_lease.port();
     let (port, notes) = pass_rig(
         format!("http://secret-host.test:{dead}"),
         vec![format!("127.0.0.1:{dead}").parse().expect("addr")],

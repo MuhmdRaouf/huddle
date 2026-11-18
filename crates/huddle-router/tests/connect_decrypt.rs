@@ -9,7 +9,6 @@ use huddle_router::dispatch::{Router, RouterConfig};
 use huddle_router::live::HistorySink;
 use huddle_router::server::{Handler, ServerLimits, bind, full_body, serve};
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
-use huddle_testkit::ports::free_port;
 use huddle_testkit::temp_home::TempHome;
 use hyper::{Request, Response};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -288,7 +287,8 @@ async fn t5_decrypted_model_requests_reach_the_history() {
     ]);
     let paths = Paths::from_env(&env).expect("paths");
     let ca = load_or_create(&paths.ca_dir, SystemTime::now()).expect("ca");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let router = Router::new(
         RouterConfig {
@@ -303,7 +303,6 @@ async fn t5_decrypted_model_requests_reach_the_history() {
         },
         &["zai".to_string()],
     );
-    let listener = bind(port).await.expect("bind");
     let (_stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {

@@ -1,7 +1,6 @@
-use huddle_testkit::ports::free_port;
+use huddle_testkit::ports::listen;
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
-use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
 /// A set-up home with Z.ai enabled and no key, so `session-start` has a line to print.
@@ -37,8 +36,8 @@ fn c2_hook_survives_a_closed_stdout() {
     let home = TempHome::new();
     set_up_state(&home);
     // A listener on the router port keeps the hook from starting a router.
-    let port = free_port();
-    let _listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
+    let listener = listen();
+    let port = listener.local_addr().expect("addr").port();
     assert_eq!(
         hook_with_broken_stdout(&home, port, "session-start"),
         Some(0)

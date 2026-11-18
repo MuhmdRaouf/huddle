@@ -6,7 +6,6 @@ use huddle_router::{
 };
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Recorded, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use hyper::Uri;
@@ -49,7 +48,8 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
     let root = home.root().to_str().expect("utf8").to_string();
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let config = RouterConfig {
         env,
@@ -62,7 +62,6 @@ async fn rig(anthropic: FakeUpstream) -> Rig {
         mcp: None,
     };
     let router = Router::new(config, &[]);
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {

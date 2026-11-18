@@ -12,7 +12,6 @@ use huddle_router::{
 };
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use hyper::Uri;
@@ -71,7 +70,8 @@ async fn rig_at(zai_url: String, key: bool) -> Rig {
     }
     let env = Env::with(&vars);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "x")).await;
     let router = Router::new(
@@ -87,7 +87,6 @@ async fn rig_at(zai_url: String, key: bool) -> Rig {
         },
         &["zai".to_string()],
     );
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(Some(admin_support::admin_for(
         &router,

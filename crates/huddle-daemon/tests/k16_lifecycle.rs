@@ -145,9 +145,9 @@ fn k16_a_handover_logs_both_sides_and_the_old_router_logs_its_exit() {
 #[test]
 fn l82_a_draining_worker_names_no_pid_zero() {
     in_home(async |home: &TempHome| {
-        let port = free_port();
+        let listener = huddle_testkit::ports::listen();
+        let port = listener.local_addr().expect("addr").port();
         let (opts, lines) = options(home, port, false, "supervisor");
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let (_stop, stop_rx) = watch::channel(false);
         let (drain, drain_rx) = mpsc::unbounded_channel();
