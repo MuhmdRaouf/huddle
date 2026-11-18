@@ -1,20 +1,20 @@
-//! What the dashboard derives from the recent rows, counted by the server so the snapshot can go
-//! without the rows: the window counts, each session's totals over the same window and each
-//! lane's failure causes.
+//! What the dashboard derives from the live state, counted by the server so the snapshot can go
+//! without the rows: the window counts and each session's totals over the same window, from the
+//! per-model samples, and each lane's failure causes, from the recent rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::live_view::{LaneRow, RecentRow};
+use crate::stats::{ModelSeries, WINDOW_MS};
 
-/// The window the live pages read, in milliseconds.
-const WINDOW_MS: u64 = 15 * 60 * 1000;
 const CLIENT_LEFT: u16 = 499;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RecentCounts {
     /// Finished requests in the window that ended with 499.
     pub cancelled_15m: u32,
-    /// Finished requests in the window that ended with an error status (400 or more, not 499).
+    /// Finished requests in the window that failed on the lane's side: an error status (400 or more,
+    /// not 499) or none at all (0).
     pub failed_15m: u32,
     /// Finished requests in the window, by the session that sent them.
     pub by_session: BTreeMap<String, SessionCounts>,
@@ -41,29 +41,35 @@ fn is_error(status: u16) -> bool {
     status >= 400 && status != CLIENT_LEFT
 }
 
-/// The ring is newest first.
-pub fn count(recent: &[RecentRow], now_ms: u64) -> RecentCounts {
+/// The window's counts from every model's samples, so they cover the whole 15 minutes however
+/// many requests it holds. Visits each sample once. A series keeps 2000 samples and at most 64
+/// models are tracked, so a request past either limit is not counted.
+pub fn count(models: &HashMap<String, ModelSeries>, now_ms: u64) -> RecentCounts {
     let since = now_ms.saturating_sub(WINDOW_MS);
     let mut counts = RecentCounts::default();
-    for row in recent {
-        if row.at_ms < since {
-            continue;
-        }
-        counts.cancelled_15m += u32::from(row.status == CLIENT_LEFT);
-        counts.failed_15m += u32::from(is_error(row.status));
-        let Some(session) = &row.session else {
+    for sample in models
+        .values()
+        .flat_map(|series| series.samples.iter())
+        .filter(|sample| sample.at_ms >= since)
+    {
+        counts.cancelled_15m += u32::from(sample.cancelled);
+        counts.failed_15m += u32::from(sample.failed);
+        let Some(session) = &sample.session else {
             continue;
         };
-        let entry = counts.by_session.entry(session.clone()).or_default();
+        if !counts.by_session.contains_key(session) {
+            counts
+                .by_session
+                .insert(session.clone(), SessionCounts::default());
+        }
+        let Some(entry) = counts.by_session.get_mut(session) else {
+            continue;
+        };
         entry.requests += 1;
-        entry.errors += u32::from(is_error(row.status));
-        let (read, write) = (row.cache_read.unwrap_or(0), row.cache_write.unwrap_or(0));
-        let fresh = row
-            .tokens_in
-            .map_or(0, |total| total.saturating_sub(read + write));
-        entry.tokens_in += fresh + write + read;
-        entry.cache_read += read;
-        entry.tokens_out += row.tokens_out.unwrap_or(0);
+        entry.errors += u32::from(sample.failed);
+        entry.tokens_in += sample.tokens_in;
+        entry.cache_read += sample.cache_read;
+        entry.tokens_out += sample.tokens_out;
     }
     counts
 }

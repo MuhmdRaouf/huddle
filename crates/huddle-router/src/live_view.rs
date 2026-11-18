@@ -367,6 +367,7 @@ pub fn snapshot(live: &LiveState, now_ms: u64, inputs: &SnapshotInputs) -> Snaps
         plan,
         buckets,
         models,
+        recent_counts,
         errors_5m,
         last_error,
         read_seq,
@@ -375,7 +376,6 @@ pub fn snapshot(live: &LiveState, now_ms: u64, inputs: &SnapshotInputs) -> Snaps
     } = live.copy(now_ms, &inputs.lanes);
     in_flight.sort_by_key(|row| row.id);
     recent_counts::mark_lanes(&mut lanes, &recent, now_ms);
-    let recent_counts = recent_counts::count(&recent, now_ms);
     Snapshot {
         read_seq,
         version: inputs.version.clone(),

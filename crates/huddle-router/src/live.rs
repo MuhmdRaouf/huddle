@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use crate::answer_facts::PlanUsage;
 use crate::answer_stats::AnswerStats;
 use crate::live_view::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
+use crate::recent_counts::{self, RecentCounts};
 use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
 use crate::sse::Usage;
 use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample};
@@ -87,6 +88,7 @@ pub struct LiveCopy {
     pub plan: Option<PlanUsage>,
     pub buckets: Buckets,
     pub models: Vec<ModelRow>,
+    pub recent_counts: RecentCounts,
     pub errors_5m: u32,
     pub last_error: Option<LastError>,
     pub read_seq: u64,
@@ -520,6 +522,7 @@ impl LiveState {
         let plan = inner.plan;
         let buckets = stats::buckets(&inner.models, now_ms);
         let models = stats::model_rows(&inner.models, now_ms);
+        let recent_counts = recent_counts::count(&inner.models, now_ms);
         let errors_5m = inner.error_times.len() as u32;
         let last_error = inner.last_error.clone();
         drop(inner);
@@ -534,6 +537,7 @@ impl LiveState {
             plan,
             buckets,
             models,
+            recent_counts,
             errors_5m,
             last_error,
             events,
@@ -595,6 +599,7 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
             Sample {
                 at_ms: finish.now_ms,
                 failed,
+                cancelled: finish.status == CLIENT_LEFT,
                 ttft_ms,
                 dur_ms,
                 tokens_in: tokens_in.unwrap_or(0),

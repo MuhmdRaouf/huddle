@@ -603,3 +603,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-daemon/tests/x22_login_path_once.rs:x22_the_daemon_reads_the_login_shell_once
 - **Rule:** harness lookup never trusts the starter's PATH alone: the login shell's folders come first,
   read once at start with a 3 s limit, and the wrapper folders are skipped.
+
+## 2026-11-18, the 15 minute counts stopped at the 200-row ring
+
+- **What happened:** the Errors badge, the Overview Errors card and the Sessions and Projects request
+  columns undercounted on a busy router. Rows older than the ring's 200 requests, about 3 to 7 minutes of
+  traffic, were missing from `failed_15m`, `cancelled_15m` and each session's requests, errors and tokens,
+  while the 15 minute label promised the whole window.
+- **Cause:** `recent_counts` was counted from the 200-row ring, not from the per-model samples, which keep
+  every request of the window.
+- **Guard:** crates/huddle-router/tests/x78_counts_cover_the_window.rs:x78_by_session_counts_past_the_ring,
+  crates/huddle-router/tests/x78_counts_cover_the_window.rs:x78_failed_and_cancelled_count_past_the_ring
+- **Rule:** a count under a window label is summed from the samples that hold the whole window; the ring
+  feeds only the recent rows and the lane causes. A series keeps 2000 samples and 64 models are tracked, so a request past either limit is
+  not counted.

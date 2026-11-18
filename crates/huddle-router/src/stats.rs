@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub const BUCKET_MS: u64 = 30_000;
 /// Buckets in the chart; with `BUCKET_MS` this is the 15 minute window.
 pub const BUCKETS: usize = 30;
+/// The window the counts and the stats cover, in milliseconds.
+pub const WINDOW_MS: u64 = BUCKETS as u64 * BUCKET_MS;
 /// Finished requests one model keeps; the oldest go first.
 pub const MAX_SAMPLES: usize = 2000;
 /// Models tracked at once; a request for another model is left out of the stats.
@@ -18,6 +20,8 @@ pub struct Sample {
     pub at_ms: u64,
     /// A failure on the lane's side; a client that left is not one.
     pub failed: bool,
+    /// The client left (status 499).
+    pub cancelled: bool,
     pub ttft_ms: Option<u64>,
     pub dur_ms: u64,
     pub tokens_in: u64,
@@ -49,9 +53,10 @@ impl ModelSeries {
         }
     }
 
-    /// Drops the samples older than the window that ends at the bucket after `now_ms`.
+    /// Drops the samples older than 15 minutes before `now_ms`. The chart and the model rows
+    /// start later, at `window_start`, and filter on it themselves; the window counts start here.
     pub fn prune(&mut self, now_ms: u64) {
-        let start = window_start(now_ms);
+        let start = now_ms.saturating_sub(WINDOW_MS);
         while self
             .samples
             .front()
@@ -72,7 +77,7 @@ fn window_end(now_ms: u64) -> u64 {
 }
 
 fn window_start(now_ms: u64) -> u64 {
-    window_end(now_ms).saturating_sub(BUCKETS as u64 * BUCKET_MS)
+    window_end(now_ms).saturating_sub(WINDOW_MS)
 }
 
 /// One 30 second slot of one model.
@@ -252,6 +257,7 @@ mod tests {
         Sample {
             at_ms,
             failed: false,
+            cancelled: false,
             ttft_ms: Some(100),
             dur_ms: 1100,
             tokens_in: 10,
@@ -291,6 +297,7 @@ mod tests {
                 sample(T0 + 1_000),
                 Sample {
                     failed: true,
+                    cancelled: false,
                     ttft_ms: Some(300),
                     ..sample(T0 + 2_000)
                 },
@@ -320,6 +327,7 @@ mod tests {
             "zai",
             vec![Sample {
                 failed: false,
+                cancelled: false,
                 ..sample(T0)
             }],
         );
