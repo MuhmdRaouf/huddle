@@ -24,7 +24,6 @@ use huddle_mcp::Machine;
 use huddle_procs::live::start_token;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig};
-use huddle_router::reload::{DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction};
 use huddle_router::server::{ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 
@@ -35,6 +34,7 @@ use crate::history_upkeep::{self, FILL_WINDOW_MS, FIRST_FILL_WINDOW_MS};
 use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
+use crate::reload::{DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction};
 use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
 use crate::start::{RouterRecord, read_record, spawn_serve};

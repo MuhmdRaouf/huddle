@@ -9,6 +9,7 @@ pub mod nochain;
 pub mod output;
 pub mod periodic;
 pub mod read_cache;
+pub mod reload;
 pub mod rss;
 pub mod serve;
 pub mod singleton;

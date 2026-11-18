@@ -1,4 +1,4 @@
-//! huddle-router: reload. The daemon's providers.toml poll: stat the file each tick, read it
+//! huddle-daemon: reload. The daemon's providers.toml poll: stat the file each tick, read it
 //! when its fingerprint changed, say when the lanes should change, and log a bad file once per
 //! distinct error.
 
