@@ -238,16 +238,17 @@ link reopens the exact view. Clicking a value in a table cell filters by it, shi
 alt-click excludes it, and the + and - beside a value in a request drawer do the same from the
 drawer; on a narrow screen a tap keeps opening the drawer. Requests runs on this bar: one table
 over live and history whose rows the server filters, sorts and pages, headed by a results line
-(`1–100 of 4,812 · sorted by Time desc · last 24 hours`) with Prev and Next.
+(`1–100 of 4,812 · sorted by Time desc · last 24 hours`) with Prev and Next. Sessions runs the
+same bar over the sessions the router holds: the page filters and sorts its rows from the hash
+(`#sessions?state=working,needs_you&project=huddle&sort=-last`), and the bar's value counts come
+from its own rows.
 
 It shows:
 - Overview: four rows that answer the four questions before any chart, each opening its page (needs you: the count and the top item; healthy: router, providers and the 15 minute error rate from the history totals; running: sessions, subagents and requests in flight; cost: the API price today and in the range, with the plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.
 - Needs you: every question, out-of-quota or failing provider, router fault, job to review, failing setup check and full context, grouped by kind. A session that only ended its turn is not on it.
-- Sessions (the sessions the chosen range lists: a request in it, or a live one;
-  six states, a chip for each, grouped by repository on request), Agents
-  (main agents, subagents and open background tasks), Requests and Errors, with
-  search over the history.
-- Sessions and Agents, with search over the history.
+- Sessions (the sessions the chosen range lists: a request in it, or a live one; the shared bar
+  filters on state, project, model and activity), Agents (main agents, subagents and open
+  background tasks), Requests and Errors.
 - Requests: one table over live and history that the server filters, sorts and
   pages (provider, failure reason, agent, upstream id and API price); rows that
   arrive while you read count in an `N new` pill, and clicking it reloads page 1.
@@ -256,7 +257,6 @@ It shows:
 - Errors: grouped by provider and cause with the fix, and the error rate per provider over time.
 - Models and Usage, with the Claude plan windows when Anthropic's replies carry
   them.
-- Sessions, Agents, Requests and Errors, with search over the history.
 - Models: provider, error rate, first-token time, token split, cache hit, API
   price and cost per 1M total tokens. Usage: every provider's plan or balance, cost per
   day by provider, what the cache saved, and a projects by models matrix.

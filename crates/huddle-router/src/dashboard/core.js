@@ -261,7 +261,7 @@ function markScroll(el){el.classList.toggle('more',el.scrollWidth>el.clientWidth
 function refresh(){for(const[k,fn]of Object.entries(REG)){const el=document.getElementById('r-'+k);if(!el)continue;const sc=[...el.querySelectorAll('.tbl')].map(t=>t.scrollLeft);if(patch(el,fn()))el.querySelectorAll('.tbl').forEach((t,i)=>{t.scrollLeft=sc[i]||0});el.querySelectorAll('.tbl').forEach(t=>markScroll(t))}}
 const head=(t,d,act)=>`<div class="ph"><div><h1>${t}</h1>${d?`<p>${d}</p>`:''}</div>${act?`<div class="act">${act}</div>`:''}</div>`;
 const secH=(t,extra,more)=>`<div class="sh"><h2>${t}</h2>${extra||''}${more?`<a class="more" href="#${more[0]}">${more[1]}${ic('chev')}</a>`:''}</div>`;
-const F={sess:'all',agents:'all',req:'all',lane:'all',harn:'all',wt:'all',q:{}};
+const F={agents:'all',req:'all',lane:'all',harn:'all',wt:'all',q:{}};
 const seg=(id,opts,cur)=>`<div class="seg" role="group">${opts.map(([k,l,n])=>`<button data-seg="${id}:${esc(k)}" aria-pressed="${k===cur}">${esc(l)}${n!=null?`<span class="n">${n}</span>`:''}</button>`).join('')}</div>`;
 const search=(id,ph)=>`<label class="sbox">${ic('search')}<input class="search" data-q="${id}" placeholder="${ph}" value="${esc(F.q[id]||'')}" aria-label="${ph}"></label>`;
 const qmatch=(id,txt)=>{const q=(F.q[id]||'').trim().toLowerCase();return !q||txt.toLowerCase().includes(q)};

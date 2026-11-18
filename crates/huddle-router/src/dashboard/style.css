@@ -155,6 +155,9 @@ kbd{font-family:var(--mono);font-size:10.5px;padding:0 5px;border:1px solid var(
 .seg button .n{color:var(--faint);margin-left:5px;font-family:var(--mono);font-size:11.5px}
 /* the Requests results row: `1–100 of 4,812 · sorted by Time desc · last 24 hours` and the pager */
 .rres{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0 0 10px;padding:0 2px;font-size:12.5px;color:var(--muted)}
+/* the results line sits 10px below the card's top edge when nothing is above it: flush text
+   catches the card's corner radius */
+.card.t>.reg>.rres:first-child{padding-top:10px}
 /* the auto margin parks the pair on the row's right and never splits it across a wrapped line */
 .rres .rpre{margin-left:auto}
 .rres button{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:4px 12px;font:13px var(--sans);cursor:pointer}

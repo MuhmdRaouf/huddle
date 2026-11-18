@@ -57,6 +57,13 @@ function lcount(st){let n=0;
  for(const k in st.f)n+=st.f[k].in.length+st.f[k].out.length;
  for(const k in st.r)if(st.r[k][0]!=null||st.r[k][1]!=null)n++;
  return n}
+/* the client-side match for a page that filters its own rows: a row matches when every include
+   list holds its value and no exclude list does; getters maps a facet key to the row's value */
+function lapply(st,rows,get){return rows.filter(r=>{for(const k in st.f){
+  const g=get[k],v=g?g(r):null,side=st.f[k];
+  if(side.in.length&&!side.in.includes(v))return false;
+  if(side.out.includes(v))return false}
+ return true})}
 /* the query string for /huddle-router/history?view=search: one key=value pair per value so the
    server never splits on a comma, ranges, q and sort as they are; the time range stays with rangeQuery() */
 function lserver(st){const p=[];

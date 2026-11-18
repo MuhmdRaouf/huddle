@@ -406,7 +406,7 @@ fn page_between(from: &str, to: &str) -> &'static str {
 #[test]
 fn k14_filter_counts_redraw_with_each_snapshot() {
     for (page, next, region) in [
-        ("PAGES.sessions={", "const AG_COLS", "reg('sess-f'"),
+        ("PAGES.sessions={", "const AG_COLS", "reg('sess'"),
         ("PAGES.agents={", "PAGES.requests={", "reg('agents-f'"),
         ("PAGES.worktrees={", "PAGES.jobs={", "reg('wt-f'"),
         ("PAGES.harnesses={", "PAGES.router={", "reg('harn-f'"),
@@ -1024,20 +1024,6 @@ fn d9_sessions_use_the_new_states() {
 }
 
 #[test]
-fn d9_sessions_group_by_repo() {
-    assert!(SESSIONS_JS.contains("data-seg=\"sessgrp\"") || SESSIONS_JS.contains("'sessgrp'"));
-    assert!(SESSIONS_JS.contains("Group by repo"));
-    assert!(SESSIONS_JS.contains("s.repo"), "groups on the repo key");
-    assert!(
-        CORE_JS.contains("repo:x.repo"),
-        "the snapshot's repo key is read"
-    );
-    for s in fixture()["sessions"].as_array().expect("sessions") {
-        assert!(s["repo"].is_string(), "every fixture session has a repo");
-    }
-}
-
-#[test]
 fn t2_sessions_list_follows_the_range() {
     assert!(
         SESSIONS_JS.contains("const sessShown="),
@@ -1056,16 +1042,8 @@ fn t2_sessions_list_follows_the_range() {
         "before the totals load, or when they fail, every session is listed"
     );
     assert!(
-        SESSIONS_JS.contains("k==='all'?sessShown().length"),
-        "the All chip counts the shown sessions"
-    );
-    assert!(
-        SESSIONS_JS.contains("sessShown().filter(s=>skey(s)===k)"),
-        "each state chip counts the shown sessions"
-    );
-    assert!(
-        SESSIONS_JS.contains("const rows=sessShown().filter"),
-        "the table lists the shown sessions"
+        SESSIONS_JS.contains("lapply(st,sessShown(),SGET)"),
+        "the table lists the shown sessions, the chips applied"
     );
     assert!(
         !SESSIONS_JS.contains("const rows=SESS.filter"),
@@ -4829,5 +4807,314 @@ fn x63_the_live_history_switch_is_gone() {
     assert!(
         PAGE.contains("data-rnew") && PAGE.contains("data-rp"),
         "the new pill and pager are wired"
+    );
+}
+
+/// The sessions page stubs: the names `pages/sessions.js` reads outside itself. The real list
+/// codec (the `ls:start`..`ls:end` block of list.js) is loaded too, so the filtering the tests
+/// assert is the one the joined page runs.
+const SESSIONS_STUBS: &str = r#"const num=v=>typeof v==='number'&&isFinite(v)?v:null;
+const arr=v=>Array.isArray(v)?v:[];
+const n0=v=>num(v)||0;
+const fmt=n=>num(n)==null?'—':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NA='<span class="faint">—</span>';
+const ic=()=> '';
+const pill=(k,t)=>'<span class="pill '+k+'">'+esc(t)+'</span>';
+const modelTag=m=>m?'<span class="mt">'+esc(m)+'</span>':NA;
+const tspan=()=>'5m';
+const waitWord=()=>'Idle';
+const WAIT_WORD={needs_you:'Needs you',working:'Working',background:'Background',your_turn:'Your turn',done:'Done',idle:'Idle'};
+const cacheCell=()=>NA;
+const ctxCell=s=>'<span class="mono">'+n0(s.ctx)+'%</span>';
+const mainA=s=>s.agents[0];
+const lastT=s=>Math.max(s.last||0,s.lastReq||0)||null;
+const ACTIVE_STATES=['needs_you','working','background'];
+const HZERO={n:0,err:0,tok_in:0,cache_read:0,cache_write:0,tok_out:0,cost_usd:0,models:[]};
+const hOf=(m,k)=>m?m[k]||HZERO:null;
+const histCols=get=>[{k:'hreq',label:'Requests',num:1,v:x=>n0((get(x)||HZERO).n),h:()=>NA},
+ {k:'htok',label:'Tokens',num:1,v:()=>0,h:()=>NA},{k:'hcost',label:'API price',num:1,v:()=>0,h:()=>NA}];
+const startOfDay=t=>{const d=new Date(t);return new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime()};
+const rangeText=()=>'last 24 hours';
+async function make(env){
+ const made={reg:{},tables:[]};
+ const stubs={
+  num,arr,n0,fmt,esc,NA,ic,pill,modelTag,tspan,waitWord,WAIT_WORD,cacheCell,ctxCell,mainA,
+  lastT,startOfDay,ACTIVE_STATES,HZERO,hOf,histCols,rangeText,
+  F:{sess:'all',sessgrp:'flat',q:{}},
+  seg:()=>'',search:()=>'',qmatch:()=>true,
+  NOW:env.now||1760000000000,
+  HT:env.HT||{ses:null},
+  SESS:env.SESS||[],
+  lbar:(id,st,counts)=>{env.bar={id:id,st:st,counts:counts};return '<div class="lbar"></div>'},
+  ldraw:id=>{(env.drew=env.drew||[]).push(id)},
+  lwire:()=>{},
+  LV:{},page:'sessions',SORT:{},
+  table:(id,cols,rows,opt)=>{made.tables.push({id:id,cols:cols,rows:rows,opt:opt});return '<table></table>'},
+  head:(t,d)=>'<h1>'+esc(t)+'</h1>',
+  reg:(name,fn)=>{made.reg[name]=fn;return '<div id="r-'+name+'"></div>'},
+  patch:()=>false,
+  paint:()=>{env.painted=(env.painted||0)+1},
+  document:{addEventListener:(t,f)=>{(env.doc=env.doc||{})[t]=(env.doc[t]||[]).concat(f)},getElementById:()=>null},
+  location:{hash:env.hash||'#sessions'},
+  history:{replaceState:(a,b,h)=>{(env.hashWrites=env.hashWrites||[]).push(h)}},
+  MENUS:{},PAGES:{},ENV:env};
+ const names=Object.keys(stubs);
+ const api=new Function(...names,"'use strict';"+CODEC+"\n"+
+  "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
+  "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
+  "const lwrite=e=>{(ENV.written=ENV.written||[]).push(lformat(e.st,e.spec))};\n"+
+  PAGE_JS+
+  ";return {PAGES,LV,SORT,ladd,SESS_TBL_COLS,SESS}").
+  apply(null,names.map(n=>stubs[n]));
+ made.api=api;Object.assign(made,api);
+ made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
+ return made}
+"#;
+
+/// Runs the whole sessions page (the real list codec plus `pages/sessions.js`) in bun with a
+/// stub DOM; `body` sees `make(env)` and the codec's names. `env` carries `hash`, `SESS`, `HT`
+/// and `now`; the bar, hash writes and redraws land on `env.bar`, `env.written`, `env.drew` and
+/// `env.doc`.
+fn run_sessions_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let page = serde_json::to_string(SESSIONS_JS).expect("page");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst PAGE_JS="
+        + &page
+        + ";\n"
+        + SESSIONS_STUBS
+        + "\n(async()=>{"
+        + body
+        + "})();";
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+const SESS_FIXTURE: &str = "const s=(id,state,project,model)=>({id:id,sid:id,name:'s '+id,project:project,branch:'main',state:state,last:1000,lastReq:1000,agents:[{model:model}]});\n";
+
+#[test]
+fn x64_state_chips_filter_the_rows() {
+    let v = run_sessions_script(&format!(
+        "{SESS_FIXTURE}\
+         const env={{SESS:[s('s1','working','huddle','glm-5.3'),s('s2','done','huddle','claude-sonnet-4-5'),s('s3','idle','other','glm-5.3')]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.sessions.body();\n\
+         m.reg.sess();\n\
+         const plain=m.tables[0].rows.map(r=>r.id);\n\
+         m.ladd(m.LV.sessions.st,'state','working','in');\n\
+         m.reg.sess();\n\
+         const kept=m.tables[1].rows.map(r=>r.id);\n\
+         console.log(JSON.stringify({{plain,kept}}));"
+    ));
+    assert_eq!(
+        v["plain"],
+        serde_json::json!(["s1", "s2", "s3"]),
+        "no chip, every held session is listed"
+    );
+    assert_eq!(
+        v["kept"],
+        serde_json::json!(["s1"]),
+        "the working chip keeps the working session only"
+    );
+}
+
+#[test]
+fn x64_an_exclude_chip_drops_matching_rows() {
+    let v = run_sessions_script(&format!(
+        "{SESS_FIXTURE}\
+         const env={{SESS:[s('s1','working','huddle','glm-5.3'),s('s2','done','huddle','claude-sonnet-4-5'),s('s3','idle','other','glm-5.3')]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.sessions.body();\n\
+         const st=m.LV.sessions.st;\n\
+         m.ladd(st,'state','working','out');m.reg.sess();\n\
+         const noWorking=m.tables[0].rows.map(r=>r.id);\n\
+         m.ladd(st,'model','glm-5.3','out');m.reg.sess();\n\
+         const noGlm=m.tables[1].rows.map(r=>r.id);\n\
+         console.log(JSON.stringify({{noWorking,noGlm}}));"
+    ));
+    assert_eq!(
+        v["noWorking"],
+        serde_json::json!(["s2", "s3"]),
+        "the state exclude drops the working session"
+    );
+    assert_eq!(
+        v["noGlm"],
+        serde_json::json!(["s2"]),
+        "a second facet's exclude drops its matches too"
+    );
+}
+
+#[test]
+fn x64_the_facet_counts_ignore_their_own_filter() {
+    let v = run_sessions_script(&format!(
+        "{SESS_FIXTURE}\
+         const env={{SESS:[s('a','working','huddle','m1'),s('b','working','huddle','m1'),s('c','working','other','m2'),s('d','done','huddle','m1'),s('e','idle','other','m1')]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.sessions.body();\n\
+         m.ladd(m.LV.sessions.st,'state','working','in');\n\
+         m.reg.sess();\n\
+         const counts=m.LV.sessions.counts;\n\
+         console.log(JSON.stringify({{state:counts.state,model:counts.model}}));"
+    ));
+    let state = v["state"]
+        .as_array()
+        .expect("state counts")
+        .iter()
+        .map(|x| (x["v"].as_str().expect("v"), x["n"].as_i64().expect("n")))
+        .collect::<Vec<(&str, i64)>>();
+    assert!(
+        state.contains(&("working", 3))
+            && state.contains(&("done", 1))
+            && state.contains(&("idle", 1)),
+        "the state facet counts every state, its own filter ignored: {state:?}"
+    );
+    assert_eq!(
+        v["model"],
+        serde_json::json!([{"v":"m1","n":2},{"v":"m2","n":1}]),
+        "the model facet counts the rows the other facets keep"
+    );
+}
+
+#[test]
+fn x64_the_url_hash_restores_the_filters() {
+    let v = run_sessions_script(&format!(
+        "{SESS_FIXTURE}\
+         const env={{hash:'#sessions?state=working,needs_you&project=huddle&sort=-last',\
+         SESS:[s('s1','working','huddle','glm-5.3'),s('s2','needs_you','huddle','glm-5.3'),s('s3','done','other','m')]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.sessions.body();\n\
+         const st=m.LV.sessions.st;\n\
+         const restored={{f:st.f,sort:st.sort,sess:m.SORT.sess}};\n\
+         m.SORT.sess={{k:'model',d:-1}};\n\
+         m.env.doc.click[0]({{target:{{closest:x=>x==='[data-sort]'?{{dataset:{{sort:'sess:model'}}}}:null}}}});\n\
+         m.SORT.sess={{k:'state',d:1}};\n\
+         m.env.doc.click[0]({{target:{{closest:x=>x==='[data-sort]'?{{dataset:{{sort:'sess:state'}}}}:null}}}});\n\
+         console.log(JSON.stringify({{restored,written:m.env.written}}));"
+    ));
+    let f = &v["restored"]["f"];
+    assert_eq!(
+        f["state"]["in"],
+        serde_json::json!(["working", "needs_you"]),
+        "the state chips come back"
+    );
+    assert_eq!(
+        f["project"]["in"],
+        serde_json::json!(["huddle"]),
+        "the project chip comes back"
+    );
+    assert_eq!(v["restored"]["sort"], "-last", "the sort comes back");
+    assert_eq!(
+        v["restored"]["sess"],
+        serde_json::json!({"k": "last", "d": -1}),
+        "the table sorts by the hash's sort"
+    );
+    let written: Vec<String> = v["written"]
+        .as_array()
+        .expect("written")
+        .iter()
+        .map(|w| w.as_str().expect("hash").to_string())
+        .collect();
+    assert_eq!(
+        written[0], "state=working,needs_you&project=huddle&sort=-model",
+        "a header click writes its sort into the hash: {written:?}"
+    );
+    assert_eq!(
+        written[1], "state=working,needs_you&project=huddle",
+        "the default sort writes no sort key: {written:?}"
+    );
+}
+
+#[test]
+fn x64_the_count_line_names_both_numbers() {
+    let v = run_sessions_script(&format!(
+        "{SESS_FIXTURE}\
+         const env={{SESS:[s('s1','working','huddle','glm-5.3'),s('s2','done','huddle','claude-sonnet-4-5'),s('s3','idle','other','glm-5.3')]}};\n\
+         const m=await make(env);\n\
+         m.PAGES.sessions.body();\n\
+         m.ladd(m.LV.sessions.st,'state','working','in');\n\
+         const line=m.reg.sess();\n\
+         console.log(JSON.stringify({{line:line,bar:m.env.bar}}));"
+    ));
+    let line = v["line"].as_str().expect("line");
+    assert!(
+        line.contains("1 of 3 sessions"),
+        "the line names shown then held: {line}"
+    );
+    assert!(
+        line.contains("last 24 hours"),
+        "the line names the range: {line}"
+    );
+    let bar = &v["bar"];
+    assert_eq!(bar["id"], "sessions", "the bar sits above the table");
+}
+
+#[test]
+fn x64_group_by_repo_is_gone() {
+    assert!(
+        !SESSIONS_JS.contains("sessgrp"),
+        "the group-by-repo segment is gone"
+    );
+    assert!(
+        !SESSIONS_JS.contains("sessByRepo"),
+        "the grouping code is gone"
+    );
+    assert!(
+        !SESSIONS_JS.contains("Group by repo"),
+        "no group-by-repo label"
+    );
+    assert!(
+        !SESSIONS_JS.contains("F.sess"),
+        "the old page state is gone"
+    );
+    assert!(
+        !SESSIONS_JS.contains("search('sess'"),
+        "the sessions text box is gone"
+    );
+    assert!(
+        !SESSIONS_JS.contains("qmatch('sess'"),
+        "the sessions text match is gone"
+    );
+    assert!(
+        !PAGE.contains("Group by repo"),
+        "no group-by-repo label on the joined page"
+    );
+    assert!(
+        !CORE_JS.contains("sess:'all'"),
+        "the F object carries no sessions key"
+    );
+    assert!(
+        SESSIONS_JS.contains("lstart('sessions'"),
+        "the page starts the shared list"
+    );
+    assert!(
+        SESSIONS_JS.contains("lbar('sessions'"),
+        "the page draws the shared bar"
+    );
+    assert!(
+        marked_block("/* ls:start */", "/* ls:end */").contains("function lapply"),
+        "list.js carries the client-side matcher"
     );
 }
