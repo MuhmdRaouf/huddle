@@ -145,6 +145,9 @@ pub fn json_answer(status: StatusCode, json: String) -> Response<RespBody> {
 /// The request body limit of a proxied request: 64 MiB. `/mcp` has its own, `MCP_BODY_LIMIT`.
 pub const BODY_LIMIT: u64 = 67_108_864;
 
+/// What `receive_within` reserves before the first byte arrives: 64 KiB at most.
+const FIRST_RESERVE: u64 = 64 * 1024;
+
 /// A request path the router may forward: exactly one leading slash. `//host/x` would make the
 /// upstream URL resolve to another host, so it is refused, and so is anything absolute.
 pub fn safe_path(path_and_query: &str) -> bool {
@@ -178,15 +181,15 @@ pub async fn receive_within(
         ));
     }
     let (parts, mut body) = req.into_parts();
-    // A body whose length is announced within the limit is read into one buffer of that size;
-    // anything else grows as it arrives.
+    // The buffer holds only what has arrived: an announced length reserves at most
+    // `FIRST_RESERVE` up front, so a client that announces 64 MiB and sends nothing pins no more.
     let announced = parts
         .headers
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&len| (1..=limit).contains(&len));
-    let mut buf = announced.map_or_else(Vec::new, |len| Vec::with_capacity(len as usize));
+    let mut buf = Vec::with_capacity(announced.map_or(0, |len| len.min(FIRST_RESERVE)) as usize);
     let mut size: u64 = 0;
     let mut too_large = false;
     loop {
@@ -212,6 +215,7 @@ pub async fn receive_within(
             too_large = true;
             continue;
         }
+        buf.reserve(datum.len());
         buf.extend_from_slice(&datum);
     }
     if too_large {
