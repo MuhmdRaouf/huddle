@@ -165,25 +165,48 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("router runtime")
 }
 
-fn request_head(port: u16, body: &str) -> String {
+// The `Connection` header line a request carries; `None` sends no such header.
+type ConnectionLine = Option<&'static str>;
+
+const CLOSE: ConnectionLine = Some("close");
+
+fn request_head(port: u16, body: &str, connection: ConnectionLine) -> String {
+    let connection = connection
+        .map(|value| format!("Connection: {value}\r\n"))
+        .unwrap_or_default();
     format!(
-        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n{connection}\r\n{body}",
         body.len()
     )
 }
 
-fn post(port: u16, body: &str) -> Vec<u8> {
+// The answer is chunked: a request that does not close the socket is complete at the
+// terminating chunk.
+fn post(port: u16, body: &str, connection: ConnectionLine) -> Vec<u8> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
-        .write_all(request_head(port, body).as_bytes())
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    stream
+        .write_all(request_head(port, body, connection).as_bytes())
         .expect("write");
     let mut out = Vec::new();
-    stream.read_to_end(&mut out).expect("read");
+    if connection == CLOSE {
+        stream.read_to_end(&mut out).expect("read");
+        return out;
+    }
+    let mut chunk = [0u8; 16 * 1024];
+    while !out.ends_with(b"0\r\n\r\n") {
+        match stream.read(&mut chunk).expect("read") {
+            0 => break,
+            count => out.extend_from_slice(&chunk[..count]),
+        }
+    }
     out
 }
 
-fn post_ok(port: u16, body: &str) {
-    let out = post(port, body);
+fn post_ok(port: u16, body: &str, connection: ConnectionLine) {
+    let out = post(port, body, connection);
     assert!(
         out.starts_with(b"HTTP/1.1 200"),
         "answer: {}",
@@ -219,15 +242,15 @@ fn frame(index: usize) -> String {
 }
 
 // Runs the warm-up and the two phases; returns (per request, per frame).
-fn allocation_counts(port: u16, rows: &Collect) -> (usize, usize) {
+fn allocation_counts(port: u16, rows: &Collect, connection: ConnectionLine) -> (usize, usize) {
     let body = r#"{"model":"claude-opus-5-5","messages":[]}"#;
-    post_ok(port, body);
+    post_ok(port, body, connection);
     wait_rows(rows, WARMUPS);
     thread::sleep(SETTLE);
 
     ALLOCS.store(0, Relaxed);
     for _ in 0..REQUESTS {
-        post_ok(port, body);
+        post_ok(port, body, connection);
     }
     wait_rows(rows, WARMUPS + REQUESTS);
     thread::sleep(SETTLE);
@@ -235,7 +258,7 @@ fn allocation_counts(port: u16, rows: &Collect) -> (usize, usize) {
 
     ALLOCS.store(0, Relaxed);
     for _ in 0..REQUESTS {
-        post_ok(port, body);
+        post_ok(port, body, connection);
     }
     wait_rows(rows, WARMUPS + 2 * REQUESTS);
     thread::sleep(SETTLE);
@@ -247,7 +270,7 @@ fn allocation_counts(port: u16, rows: &Collect) -> (usize, usize) {
     (per_request, per_frame)
 }
 
-fn run_allocation_rig() -> (usize, usize) {
+fn run_allocation_rig(connection: ConnectionLine) -> (usize, usize) {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
     let rt = runtime();
@@ -263,7 +286,7 @@ fn run_allocation_rig() -> (usize, usize) {
         .await;
         rig(upstream).await
     });
-    let counts = allocation_counts(rig.port, &rig.rows);
+    let counts = allocation_counts(rig.port, &rig.rows, connection);
     let _ = rig.stop.send(true);
     rt.shutdown_timeout(Duration::from_secs(2));
     counts
@@ -272,7 +295,7 @@ fn run_allocation_rig() -> (usize, usize) {
 #[test]
 fn x7_allocations_per_request_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig();
+    let (per_request, per_frame) = run_allocation_rig(CLOSE);
     println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
     println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
     assert!(
@@ -281,12 +304,43 @@ fn x7_allocations_per_request_stay_in_budget() {
     );
 }
 
+fn per_request_allocations(connection: ConnectionLine) -> usize {
+    let (per_request, _) = run_allocation_rig(connection);
+    println!("allocations per request with {connection:?}: {per_request}");
+    per_request
+}
+
+// Two runs of the same request differ by one allocation from scheduling alone (118 and 119
+// with no header); a `Vec` plus a header name costs two or more.
+fn assert_same_cost(with_header: usize, none: usize) {
+    assert!(
+        with_header.abs_diff(none) <= 1,
+        "with the header {with_header}, without {none}"
+    );
+}
+
+#[test]
+fn x122_a_keep_alive_request_allocates_as_much_as_one_without_the_header() {
+    let _serial = serial();
+    let keep_alive = per_request_allocations(Some("keep-alive"));
+    let none = per_request_allocations(None);
+    assert_same_cost(keep_alive, none);
+}
+
+#[test]
+fn x122_a_connection_token_list_allocates_as_much_as_none() {
+    let _serial = serial();
+    let listed = per_request_allocations(Some("keep-alive, x-hop"));
+    let none = per_request_allocations(None);
+    assert_same_cost(listed, none);
+}
+
 #[test]
 // The budget is 0: frames allocate nothing today, so any per-frame allocation is over.
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig();
+    let (per_request, per_frame) = run_allocation_rig(CLOSE);
     println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
     println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
     assert!(
@@ -318,7 +372,7 @@ fn x7_alive_tasks_per_request_stay_in_budget() {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .expect("read timeout");
         stream
-            .write_all(request_head(rig.port, body).as_bytes())
+            .write_all(request_head(rig.port, body, CLOSE).as_bytes())
             .expect("write");
         held.push(stream);
     }

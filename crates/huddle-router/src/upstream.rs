@@ -182,10 +182,12 @@ fn is_origin_form(path_and_query: &str) -> bool {
 /// names dropped, `Host` and `Content-Length` set for the target. Every other header passes
 /// unchanged; nothing is added.
 pub fn forward_headers(incoming: &HeaderMap, target: &Uri, length: u64) -> HeaderMap {
-    let named = connection_tokens(incoming);
+    let has_connection = incoming.contains_key(CONNECTION);
     let mut out = HeaderMap::new();
     for (name, value) in incoming.iter() {
-        if HOP_BY_HOP.contains(&name.as_str()) || named.contains(name) {
+        if HOP_BY_HOP.contains(&name.as_str())
+            || (has_connection && connection_names(incoming, name))
+        {
             continue;
         }
         out.append(name.clone(), value.clone());
@@ -201,16 +203,15 @@ pub fn forward_headers(incoming: &HeaderMap, target: &Uri, length: u64) -> Heade
     out
 }
 
-/// The header names the request's `Connection` headers list: they describe the first hop only.
-/// Empty, and unallocated, when the request has no `Connection` header.
-fn connection_tokens(incoming: &HeaderMap) -> Vec<HeaderName> {
+/// Whether one of the request's `Connection` headers lists `name`: such a header describes the
+/// first hop only. Compares in place and allocates nothing.
+fn connection_names(incoming: &HeaderMap, name: &HeaderName) -> bool {
     incoming
         .get_all(CONNECTION)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .filter_map(|token| HeaderName::from_bytes(token.trim().as_bytes()).ok())
-        .collect()
+        .any(|token| token.trim().eq_ignore_ascii_case(name.as_str()))
 }
 
 /// The upstream's response headers for the client: the connection-level ones belong to each hop,
