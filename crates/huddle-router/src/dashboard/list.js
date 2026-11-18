@@ -1,0 +1,151 @@
+/* ---------- the shared list filter bar and the view in the URL ---------- */
+/* ls:start */
+/* One list view lives in the page's hash: st={f:{key:{in:[],out:[]}},r:{key:[lo,hi]},q:'',sort:'',
+   range:'',from:0,to:0,cols:[]}; a spec is {facets:[[key,label]],ranges:[[key,label]],sort:'-at'}.
+   key=a,b includes values, -key=a excludes, key=lo..hi filters a number range with either end
+   optional, and sort, q, range (or from and to) and cols carry the rest of the view. A comma
+   inside a value is written %2C; keys the spec does not name are dropped. */
+const ldec=v=>{try{return decodeURIComponent(v)}catch(e){return v}};
+const lenc=v=>encodeURIComponent(v);
+const lnum=v=>{const s=String(v);if(!s.length)return null;const n=Number(s);return isFinite(n)?n:null};
+const lrng=v=>{const s=String(v),i=s.indexOf('..');if(i<0)return null;const lo=lnum(s.slice(0,i)),hi=lnum(s.slice(i+2));
+ return lo==null&&hi==null?null:[lo,hi]};
+const lpairs=q=>String(q||'').split('&').filter(Boolean).map(p=>{const i=p.indexOf('=');
+ return [i<0?ldec(p):ldec(p.slice(0,i)),i<0?'':p.slice(i+1)]});
+function lparse(qs,spec){
+ const st={f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]},fac={},rng={};
+ (spec.facets||[]).forEach(x=>fac[x[0]]=1);
+ (spec.ranges||[]).forEach(x=>rng[x[0]]=1);
+ lpairs(qs).forEach(([k,raw])=>{
+  let out=false,key=k;
+  if(key.charAt(0)==='-'){out=true;key=key.slice(1)}
+  if(key==='sort')st.sort=ldec(raw);
+  else if(key==='q')st.q=ldec(raw);
+  else if(key==='range')st.range=ldec(raw);
+  else if(key==='from')st.from=lnum(raw)||0;
+  else if(key==='to')st.to=lnum(raw)||0;
+  else if(key==='cols')st.cols=raw?raw.split(',').map(ldec).filter(Boolean):[];
+  else if(rng[key]&&!out){const r=lrng(raw);if(r)st.r[key]=r}
+  else if(fac[key]){const vals=raw.split(',').map(ldec).filter(v=>v!=='');
+   if(vals.length){const side=st.f[key]||(st.f[key]={in:[],out:[]}),list=out?side.out:side.in;
+    vals.forEach(v=>{if(!list.includes(v))list.push(v)})}}
+ });
+ return st}
+function lformat(st,spec){
+ const p=[];
+ (spec.facets||[]).forEach(x=>{const s=st.f[x[0]];if(!s)return;
+  if(s.in.length)p.push(x[0]+'='+s.in.map(lenc).join(','));
+  if(s.out.length)p.push('-'+x[0]+'='+s.out.map(lenc).join(','))});
+ (spec.ranges||[]).forEach(x=>{const r=st.r[x[0]];if(!r||(r[0]==null&&r[1]==null))return;
+  p.push(x[0]+'='+(r[0]==null?'':r[0])+'..'+(r[1]==null?'':r[1]))});
+ if(st.sort&&st.sort!==spec.sort)p.push('sort='+lenc(st.sort));
+ if(st.range)p.push('range='+lenc(st.range));
+ else if(st.from||st.to)p.push('from='+st.from+'&to='+st.to);
+ if(st.q)p.push('q='+lenc(st.q));
+ if(st.cols.length)p.push('cols='+st.cols.map(lenc).join(','));
+ return p.join('&')}
+function ladd(st,key,val,mode){const side=st.f[key]||(st.f[key]={in:[],out:[]}),list=mode==='out'?side.out:side.in,other=mode==='out'?side.in:side.out;
+ const at=other.indexOf(val);if(at>=0)other.splice(at,1);
+ if(!list.includes(val))list.push(val);
+ return st}
+function lremove(st,key,val){const s=st.f[key];if(!s)return st;
+ ['in','out'].forEach(m=>{const at=s[m].indexOf(val);if(at>=0)s[m].splice(at,1)});
+ if(!s.in.length&&!s.out.length)delete st.f[key];
+ return st}
+function lclear(st){st.f={};st.r={};return st}
+function lcount(st){let n=0;
+ for(const k in st.f)n+=st.f[k].in.length+st.f[k].out.length;
+ for(const k in st.r)if(st.r[k][0]!=null||st.r[k][1]!=null)n++;
+ return n}
+/* the query string for /huddle-router/history?view=search: one key=value pair per value so the
+   server never splits on a comma, ranges, q and sort as they are; the time range stays with rangeQuery() */
+function lserver(st){const p=[];
+ for(const k of Object.keys(st.f)){st.f[k].in.forEach(v=>p.push(k+'='+lenc(v)));
+  st.f[k].out.forEach(v=>p.push('-'+k+'='+lenc(v)))}
+ for(const k of Object.keys(st.r)){const r=st.r[k];if(r[0]==null&&r[1]==null)continue;
+  p.push(k+'='+(r[0]==null?'':r[0])+'..'+(r[1]==null?'':r[1]))}
+ if(st.q)p.push('q='+lenc(st.q));
+ if(st.sort)p.push('sort='+lenc(st.sort));
+ return p.join('&')}
+/* ls:end */
+/* One list per page: LV[page]={id,spec,st,onchange,fpick,counts}; the bar's element is #id. */
+const LV={};
+let LWIRED=false;
+const lq=()=>location.hash.split('?')[1]||'';
+const lfind=id=>Object.values(LV).find(x=>x.id===id);
+const lflabel=(id,k)=>{const e=lfind(id);if(!e)return k;
+ const f=(e.spec.facets||[]).concat(e.spec.ranges||[]).find(x=>x[0]===k);return f?f[1]:k};
+const lfacetOpts=id=>{const e=lfind(id);if(!e)return[];
+ return (e.spec.facets||[]).map(x=>{const vals=arr(e.counts&&e.counts[x[0]]);
+  return {k:x[0],t:x[1]+(vals.length?' ('+vals.length+')':'')}})};
+/* The bar: the + Filter menu with the facets, one chip per chosen value, Clear all. */
+function lbar(id,st,counts){
+ const e=lfind(id);if(e)e.counts=counts;
+ const chips=[];
+ Object.keys(st.f).forEach(k=>{st.f[k].in.forEach(v=>chips.push([k,v,0]));st.f[k].out.forEach(v=>chips.push([k,v,1]))});
+ Object.keys(st.r).forEach(k=>{const r=st.r[k];if(r[0]==null&&r[1]==null)return;
+  chips.push([k,(r[0]==null?'':r[0])+'..'+(r[1]==null?'':r[1]),0])});
+ const n=lcount(st);
+ return `<div class="lbar" id="${esc(id)}" role="group" aria-label="Filters">`+
+  `<div class="pmenu ladd"><button type="button" class="mbtn" id="mb-${esc(id)}-add" data-mbtn="${esc(id)}-add" aria-haspopup="listbox" aria-expanded="false" aria-label="Add a filter">+ Filter${n?` <span class="n">${n}</span>`:''}${CHEVRON}</button></div>`+
+  (chips.length?'<div class="lchips">'+chips.map(c=>`<span class="lchip${c[2]?' ex':''}"><span class="lk">${esc(lflabel(id,c[0]))}${c[2]?' not':''}</span> ${esc(c[1])}<button type="button" class="lrx" data-lrm="${esc(c[0]+':'+c[1])}" aria-label="Remove ${esc(c[1])}">&times;</button></span>`).join('')+
+   '<button type="button" class="lclr" data-lclear>Clear all</button></div>':'')+
+  '</div>'}
+/* The values popover of one facet: its top values with their counts, include or exclude each. */
+function lopenVals(id,key){
+ lcloseVals();
+ const e=lfind(id),btn=$('#mb-'+id+'-add');if(!e||!btn)return;
+ e.fpick=key;
+ const vals=arr(e.counts&&e.counts[key]);
+ const list=document.createElement('div');
+ list.className='lvals';list.dataset.for=id;list.setAttribute('role','menu');
+ list.setAttribute('aria-label',lflabel(id,key)||key);
+ setHtml(list,vals.length?vals.map(v=>{const on=e.st.f[key]&&e.st.f[key].in.includes(v.v);
+  return `<div class="lvrow"><button type="button" class="lv${on?' on':''}" data-lo="${esc(key+':'+v.v)}" title="Show only ${esc(v.v)}"><span class="lvv">${esc(v.v)}</span>${num(v.n)!=null?`<span class="n">${fmt(v.n)}</span>`:''}</button>`+
+   `<button type="button" class="lvx" data-lx="${esc(key+':'+v.v)}" title="Exclude ${esc(v.v)}" aria-label="Exclude ${esc(v.v)}">&#8800;</button></div>`}).join('')
+  :'<div class="lve">No values loaded yet</div>');
+ btn.parentNode.appendChild(list);btn.setAttribute('aria-expanded','true');
+ void list.offsetWidth;list.classList.add('on');
+ const box=list.getBoundingClientRect();
+ if(box.bottom>innerHeight-8)list.classList.add('up');
+ if(box.right>innerWidth-8)list.classList.add('left');
+ const first=list.querySelector('button');if(first)first.focus()}
+function lcloseVals(){$$('.lvals').forEach(l=>{const b=$('#mb-'+l.dataset.for);if(b)b.setAttribute('aria-expanded','false');
+ l.classList.remove('on');setTimeout(()=>l.remove(),REDUCED()?0:120)})}
+function ldraw(id){const e=lfind(id),el=document.getElementById(id);if(e&&el)patch(el,lbar(id,e.st,e.counts))}
+function lwrite(e){const q=lformat(e.st,e.spec);history.replaceState(null,'','#'+page+(q?'?'+q:''))}
+/* Applies one include or exclude pick from the bar or a drawer, then rewrites the hash. */
+function lfilter(pair,mode){const at=pair.indexOf(':');if(at<0)return;const e=LV[page];if(!e)return;
+ ladd(e.st,pair.slice(0,at),pair.slice(at+1),mode);lcloseVals();ldraw(e.id);lset(e.id)}
+/* Removes one chip: a range chip drops the whole range, a value chip drops one value. */
+function lunfilter(pair){const at=pair.indexOf(':');if(at<0)return;const e=LV[page];if(!e)return;
+ const key=pair.slice(0,at),val=pair.slice(at+1);
+ if((e.spec.ranges||[]).some(x=>x[0]===key))delete e.st.r[key];else lremove(e.st,key,val);
+ ldraw(e.id);lset(e.id)}
+function lset(id){const e=Object.values(LV).find(x=>x.id===id);if(!e)return;
+ lwrite(e);ldraw(id);if(e.onchange)e.onchange(e.st)}
+/* Starts the page's list: reads the hash into the state, applies the range it carries, draws the bar. */
+function lstart(id,spec,onchange){
+ lwire();
+ const st=lparse(lq(),spec);
+ LV[page]={id,spec,st,onchange,fpick:null,counts:null};
+ MENUS[id+'-add']={label:'Add a filter',opts:()=>lfacetOpts(id),cur:()=>null,pick:k=>lopenVals(id,k)};
+ if(st.range&&st.range!==HIST.range&&RANGES.some(x=>x[0]===st.range)){setRange(st.range);return st}
+ if(st.from&&st.to&&(HIST.range!=='custom'||st.from!==HIST.from||st.to!==HIST.to)){DT.from=st.from;DT.to=st.to;applyCustom();return st}
+ ldraw(id);
+ return st}
+/* applyRange keeps the hash of a started list in step with the time range (core.js calls this). */
+function lsyncRange(){for(const e of Object.values(LV)){if(!document.getElementById(e.id))continue;
+ const r=HIST.range==='custom'?'':HIST.range,f=HIST.range==='custom'?HIST.from:0,t=HIST.range==='custom'?HIST.to:0;
+ if(e.st.range===r&&e.st.from===f&&e.st.to===t)continue;
+ e.st.range=r;e.st.from=f;e.st.to=t;lwrite(e)}}
+function lwire(){
+ if(LWIRED)return;LWIRED=true;
+ document.addEventListener('click',e=>{const t=e.target;if(!t||!t.closest)return;
+  if(!t.closest('.lvals')&&!t.closest('[data-lo]')&&!t.closest('[data-lx]')&&!t.closest('[data-lrm]')&&!t.closest('[data-lclear]'))lcloseVals();
+  const lx=t.closest('[data-lx]');if(lx){lfilter(lx.dataset.lx,'out');return}
+  const lo=t.closest('[data-lo]');if(lo){lfilter(lo.dataset.lo,'in');return}
+  const rm=t.closest('[data-lrm]');if(rm){lunfilter(rm.dataset.lrm);return}
+  const cl=t.closest('[data-lclear]');if(cl){const e=LV[page];if(!e)return;lclear(e.st);ldraw(e.id);lset(e.id)}
+ });
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')lcloseVals()})}

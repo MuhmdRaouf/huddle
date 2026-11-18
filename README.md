@@ -229,6 +229,13 @@ refresh-now is greyed out while it is on. If the stream drops, the picker reads
 every second until the stream is back. The stream carries what `/huddle-router/state`
 carries and refuses a request from a foreign Origin; at most 8 streams stay open.
 
+The lists carry one shared filter bar, and a list's view lives in its page's hash:
+`#requests?status=error&model=a,b&-lane=anthropic&dur=30000..&sort=-dur&range=24h&q=glm`.
+`key=a,b` includes values, `-key=a` excludes one, `key=lo..hi` (either end optional) filters a
+number range, and `sort`, `q`, `range` (or `from` and `to`) and `cols` carry the rest of the view.
+A comma inside a value is written `%2C`; keys the page's spec does not name are dropped. A pasted
+link reopens the exact view.
+
 It shows:
 - Overview: eight stat cards in a full grid (sessions, requests/s, tokens/s, cost at API price, first token, errors by provider, plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.
 - Needs you: every question, out-of-quota or failing provider, router fault, job to review, failing setup check and full context, grouped by kind. A session that only ended its turn is not on it.

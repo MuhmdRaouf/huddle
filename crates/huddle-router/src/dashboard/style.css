@@ -154,6 +154,35 @@ kbd{font-family:var(--mono);font-size:10.5px;padding:0 5px;border:1px solid var(
 .seg button[aria-pressed="true"]{background:var(--subtle);color:var(--text);font-weight:500}
 .seg button .n{color:var(--faint);margin-left:5px;font-family:var(--mono);font-size:11.5px}
 .hbar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px}.hbar .hin{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:5px 10px;font:13px var(--sans);height:30px;min-width:0;width:140px}.hpager{display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid var(--line-soft);font-size:12.5px;color:var(--muted)}.hpager button{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:4px 12px;font:13px var(--sans);cursor:pointer}.hpager button:disabled{opacity:.4;cursor:default}
+/* shared list filter bar (list.js): + Filter menu, chips, Clear all */
+.lbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 14px;min-width:0}
+.lbar .pmenu{position:relative;flex:none}
+.lbar .mbtn .n{color:var(--faint);font-family:var(--mono);font-size:11.5px;margin-left:4px}
+.lvals{position:absolute;top:calc(100% + 6px);left:0;z-index:40;min-width:230px;max-width:320px;max-height:300px;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--pop);padding:4px;opacity:0;transform:translateY(-3px);pointer-events:none;transition:opacity .12s ease,transform .12s ease}
+.lvals.on{opacity:1;transform:none;pointer-events:auto}
+.lvals.up{top:auto;bottom:calc(100% + 6px);transform:translateY(3px)}
+.lvals.up.on{transform:none}
+.lvals.left{left:auto;right:0}
+.lve{padding:8px 10px;color:var(--faint);font-size:12.5px}
+.lvrow{display:flex;align-items:center;gap:4px}
+.lvrow .lv{flex:1;min-width:0;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 9px;border-radius:7px;font-size:13px;text-align:left}
+.lvrow .lv:hover{background:var(--subtle)}
+.lvrow .lv .lvv{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lvrow .lv.on{color:var(--accent);font-weight:500}
+.lvrow .lv .n{color:var(--faint);font-family:var(--mono);font-size:11.5px}
+.lvx{flex:none;width:26px;height:26px;border:1px solid var(--line);border-radius:7px;color:var(--muted);font-size:12px;line-height:1}
+.lvx:hover{color:var(--bad);border-color:var(--bad)}
+.lchips{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.lchip{display:inline-flex;align-items:center;gap:5px;max-width:260px;font-size:12px;padding:1px 3px 1px 9px;border:1px solid var(--line);border-radius:999px;background:var(--surface);white-space:nowrap}
+.lchip .lk{color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.lchip.ex{border-style:dashed;background:none;color:var(--muted)}
+.lchip.ex .lk{text-decoration:line-through}
+.lchip .lrx{flex:none;width:18px;height:18px;border-radius:999px;color:var(--faint);font-size:13px;line-height:18px;text-align:center}
+.lchip .lrx:hover{color:var(--bad);background:var(--subtle)}
+.lclr{flex:none;font-size:12px;color:var(--muted);padding:3px 6px;border-radius:7px}
+.lclr:hover{color:var(--text);background:var(--subtle)}
+@media (prefers-reduced-motion:reduce){.lvals{transition:none;transform:none}}
+
 .search{min-width:200px;width:260px;max-width:100%;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:5px 10px 5px 30px;font:13px var(--sans);background-image:none;height:30px}
 .search::placeholder{color:var(--faint)}
 .sbox{position:relative;display:inline-flex}

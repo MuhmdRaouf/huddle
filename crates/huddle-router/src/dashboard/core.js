@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function setHtml(el,html){el.innerHTML=html;el.querySelectorAll('[data-css]').forEach(n=>{n.style.cssText=n.dataset.css})}
 /* A region is written only when its markup changed; a focused control returns by id or data key */
-const LASTHTML=new WeakMap(), FOCUS_KEYS=['data-copy','data-sort','data-open','data-seg','data-metric','data-focus','data-q','data-hf','data-hp','data-close'];
+const LASTHTML=new WeakMap(), FOCUS_KEYS=['data-copy','data-sort','data-open','data-seg','data-metric','data-focus','data-q','data-hf','data-hp','data-close','data-lo','data-lx','data-lrm','data-lclear'];
 function focusSelector(el){if(el.id)return '#'+CSS.escape(el.id);for(const a of FOCUS_KEYS){const v=el.getAttribute(a);if(v!==null)return `[${a}="${CSS.escape(v)}"]`}return null}
 function patch(el,html){if(LASTHTML.get(el)===html)return false;
  const a=document.activeElement,keep=a&&el.contains(a)&&a!==el?{sel:focusSelector(a),s:a.selectionStart,e:a.selectionEnd}:null;
@@ -427,7 +427,7 @@ function setTz(utc){if(utc===TZ.utc)return;tzSet(utc);renderTzBar();applyRange()
 function applyRange(){HIST.bk=HIST.tot=HIST.ser=null;HIST.err=false;HIST.picking=false;CH.focus=null;if(liveRange()&&CH.metric==='cost')CH.metric='req';
  HT.ses=HT.prj=HT.meta=null;HT.trend={};HT.mod={};
  try{localStorage.setItem('huddle-range',HIST.range);if(HIST.range==='custom')localStorage.setItem('huddle-range-custom',JSON.stringify({from:HIST.from,to:HIST.to}))}catch(e){}
- renderRangeBar();render();loadHistory()}
+ if(typeof lsyncRange==='function')lsyncRange();renderRangeBar();render();loadHistory()}
 function setRange(k){if(!RANGES.some(r=>r[0]===k))return;HIST.range=k;applyRange()}
 function applyCustom(){const f=DT.from,t=Math.min(DT.to,Date.now()),err=m=>{setHtml($('#rerr'),esc(m))};
  if(!(f<t))return err('Pick a start that is before the end.');

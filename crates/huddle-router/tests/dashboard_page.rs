@@ -2511,6 +2511,40 @@ fn marked_block(start: &str, end: &str) -> String {
         .to_string()
 }
 
+/// Runs the list codec (the `ls:start`..`ls:end` block of `list.js`) in bun; `body` sees `make()`,
+/// which returns the codec's functions.
+fn run_ls_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let block =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("block");
+    let script = format!(
+        "const BLOCK={block};\n\
+         const make=()=>new Function(BLOCK+';return {{lparse,lformat,ladd,lremove,lclear,lcount,lserver}}')();\n\
+         {body}"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
 /// Runs the time-picker code in bun in the machine zone UTC+2, with a stub page around it.
 /// `body` sees `make(zone, saved)` where `zone` is `local` or `utc` and `saved` holds the stored
 /// `huddle-range` and `huddle-range-custom` values; an optional third `raw` storage replaces the
@@ -3797,4 +3831,163 @@ fn x2_harnesses_page_polls_with_the_hint() {
     assert!(url.contains("harnesses=fresh"), "{url}");
     assert!(url.contains("page==='harnesses'"), "{url}");
     assert!(PAGE.contains("recent=0"), "slim polling stays");
+}
+
+/// The spec the X61 examples parse against: three facets, one range key, default sort `-at`.
+const X61_SPEC: &str = "{facets:[['status','Status'],['model','Model'],['lane','Provider']],ranges:[['dur','Duration']],sort:'-at'}";
+
+#[test]
+fn x61_the_url_round_trips() {
+    let v = run_ls_script(&format!(
+        "const s={X61_SPEC};\n\
+         const z=make();\n\
+         const url='status=error&model=a,b&-lane=anthropic&dur=30000..&sort=-dur&range=24h&q=glm';\n\
+         const st=z.lparse(url,s);\n\
+         console.log(JSON.stringify({{out:z.lformat(st,s),modelIn:st.f.model.in,laneOut:st.f.lane.out,\
+           dur:st.r.dur,sort:st.sort,q:st.q,range:st.range,\
+           comma:z.lformat(z.lparse('model=a%2Cb&junk=1',s),s),commaVal:z.lparse('model=a%2Cb',s).f.model.in}}));"
+    ));
+    assert_eq!(
+        v["out"], "status=error&model=a,b&-lane=anthropic&dur=30000..&sort=-dur&range=24h&q=glm",
+        "the example parses and formats back to the same string"
+    );
+    assert_eq!(
+        v["modelIn"],
+        serde_json::json!(["a", "b"]),
+        "a comma splits an include list"
+    );
+    assert_eq!(
+        v["laneOut"],
+        serde_json::json!(["anthropic"]),
+        "-lane excludes"
+    );
+    assert_eq!(
+        v["dur"],
+        serde_json::json!([30000, null]),
+        "the range keeps its open end"
+    );
+    assert_eq!(v["sort"], "-dur");
+    assert_eq!(v["q"], "glm");
+    assert_eq!(v["range"], "24h");
+    assert_eq!(
+        v["comma"], "model=a%2Cb",
+        "a comma inside a value survives; the unknown key is dropped"
+    );
+    assert_eq!(
+        v["commaVal"],
+        serde_json::json!(["a,b"]),
+        "the comma stays inside the one value"
+    );
+}
+
+#[test]
+fn x61_exclude_and_include_swap_sides() {
+    let v = run_ls_script(
+        "const s={facets:[['model','Model']],ranges:[],sort:'-at'};\n\
+         const z=make();\n\
+         const st=z.lparse('',s);\n\
+         z.ladd(st,'model','a','in');\n\
+         const inOne=JSON.stringify(st.f);\n\
+         z.ladd(st,'model','a','out');\n\
+         const movedOut=JSON.stringify(st.f);\n\
+         z.ladd(st,'model','b','out');\n\
+         const two=JSON.stringify(st.f),twoCount=z.lcount(st);\n\
+         z.lremove(st,'model','b');\n\
+         const oneLeft=JSON.stringify(st.f);\n\
+         z.lclear(st);\n\
+         console.log(JSON.stringify({inOne,movedOut,two,twoCount,oneLeft,cleared:JSON.stringify(st.f),clearedCount:z.lcount(st)}));",
+    );
+    assert_eq!(v["inOne"], r#"{"model":{"in":["a"],"out":[]}}"#);
+    assert_eq!(
+        v["movedOut"], r#"{"model":{"in":[],"out":["a"]}}"#,
+        "adding to one side removes the value from the other"
+    );
+    assert_eq!(v["two"], r#"{"model":{"in":[],"out":["a","b"]}}"#);
+    assert_eq!(v["twoCount"], 2, "two chips");
+    assert_eq!(v["oneLeft"], r#"{"model":{"in":[],"out":["a"]}}"#);
+    assert_eq!(v["cleared"], "{}", "clear empties the chips");
+    assert_eq!(v["clearedCount"], 0);
+}
+
+#[test]
+fn x61_unknown_keys_are_dropped() {
+    let v = run_ls_script(&format!(
+        "const s={X61_SPEC};\n\
+         const z=make();\n\
+         const st=z.lparse('foo=1&-foo=2&model=a&-dur=3&dur=1..2&sort=-at&q=&cols=',s);\n\
+         console.log(JSON.stringify({{facets:Object.keys(st.f),ranges:Object.keys(st.r),fmt:z.lformat(st,s),q:st.q,sort:st.sort,cols:st.cols}}));"
+    ));
+    assert_eq!(
+        v["facets"],
+        serde_json::json!(["model"]),
+        "an unknown key and its exclude form are dropped"
+    );
+    assert_eq!(
+        v["ranges"],
+        serde_json::json!(["dur"]),
+        "the range include stays; an exclude on a range key is dropped"
+    );
+    assert_eq!(
+        v["fmt"], "model=a&dur=1..2",
+        "defaults are not written back: the sort matches the spec, q and cols are empty"
+    );
+    assert_eq!(v["q"], "");
+    assert_eq!(v["sort"], "-at");
+    assert_eq!(v["cols"], serde_json::json!([]));
+}
+
+#[test]
+fn x61_server_query_repeats_keys_and_never_joins_values() {
+    let v = run_ls_script(
+        "const s={facets:[['model','Model']],ranges:[['dur','Duration']],sort:'-at'};\n\
+         const z=make();\n\
+         const st=z.lparse('model=a,b&-model=c&dur=30000..&q=glm&sort=-dur',s);\n\
+         const one=z.lparse('model=a%2Cb',s);\n\
+         console.log(JSON.stringify({srv:z.lserver(st),one:z.lserver(one),n:z.lcount(st)}));",
+    );
+    assert_eq!(
+        v["srv"], "model=a&model=b&-model=c&dur=30000..&q=glm&sort=-dur",
+        "one key=value pair per value, ranges, q and sort as they are"
+    );
+    assert_eq!(
+        v["one"], "model=a%2Cb",
+        "a comma inside a value stays one pair the server never splits"
+    );
+    assert_eq!(v["n"], 4, "three value chips plus the range chip");
+}
+
+#[test]
+fn x61_a_range_end_is_optional() {
+    let v = run_ls_script(
+        "const s={facets:[],ranges:[['dur','Duration']],sort:'-at'};\n\
+         const z=make();\n\
+         const open=z.lparse('dur=30000..',s);\n\
+         const upto=z.lparse('dur=..500',s);\n\
+         const both=z.lparse('dur=1..9',s);\n\
+         const zero=z.lparse('dur=0..',s);\n\
+         console.log(JSON.stringify({open:z.lformat(open,s),openR:open.r.dur,\
+           upto:z.lformat(upto,s),uptoR:upto.r.dur,both:z.lformat(both,s),zero:z.lformat(zero,s)}));",
+    );
+    assert_eq!(v["openR"], serde_json::json!([30000, null]));
+    assert_eq!(v["open"], "dur=30000..");
+    assert_eq!(v["uptoR"], serde_json::json!([null, 500]));
+    assert_eq!(v["upto"], "dur=..500");
+    assert_eq!(v["both"], "dur=1..9");
+    assert_eq!(v["zero"], "dur=0..", "a zero low end is kept");
+}
+
+#[test]
+fn x61_list_js_is_joined_after_core_js() {
+    let ls = PAGE
+        .find("/* ls:start */")
+        .expect("list.js is joined into the page");
+    let core_end = PAGE
+        .find("function laneOfModel")
+        .expect("core.js content, whose last helper is laneOfModel");
+    let pages = PAGE
+        .find("/* needs you:")
+        .expect("the page files follow list.js");
+    assert!(ls > core_end, "list.js joins right after core.js");
+    assert!(ls < pages, "list.js joins before the page files");
+    assert!(PAGE.contains("function lparse"), "the codec is in the page");
 }
