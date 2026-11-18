@@ -1060,3 +1060,59 @@ async fn x59_no_facets_param_means_no_facets_key() {
     let blank = json(&rig, "view=search&range=24h&facets=").await;
     assert!(blank.get("facets").is_none());
 }
+
+#[tokio::test]
+async fn x60_by_agent_answers_and_narrows_by_sessions() {
+    let rig = rig_seeded(|db| {
+        let t = now();
+        let mut main = row(t - MIN, "glm-5.3", "zai", 200);
+        main.session = Some("s1".into());
+        main.tokens_in = Some(5);
+        let mut sub = main.clone();
+        sub.agent = Some("s1:a7".into());
+        let mut other = main.clone();
+        other.session = Some("s2".into());
+        History::open(db)
+            .expect("open")
+            .insert(&[main.clone(), main, sub, other])
+            .expect("insert");
+    })
+    .await;
+    let v = json(&rig, "view=totals&by=agent&range=24h").await;
+    assert_eq!(v["by"], "agent");
+    let rows = v["totals"].as_array().expect("totals");
+    let n = |key: &str| {
+        rows.iter()
+            .find(|r| r["key"] == key)
+            .unwrap_or_else(|| panic!("no {key} in {v}"))["n"]
+            .clone()
+    };
+    assert_eq!(n("s1:main"), 2);
+    assert_eq!(n("s1:a7"), 1);
+    assert_eq!(n("s2:main"), 1);
+    let one = json(&rig, "view=totals&by=agent&range=24h&sessions=s2").await;
+    let keys: Vec<&str> = one["totals"]
+        .as_array()
+        .expect("totals")
+        .iter()
+        .filter_map(|r| r["key"].as_str())
+        .collect();
+    assert_eq!(keys, ["s2:main"]);
+}
+
+#[tokio::test]
+async fn x60_bad_by_lists_every_valid_value() {
+    let rig = rig(true).await;
+    let (status, body) = get(
+        rig.port,
+        "/huddle-router/history?view=totals&by=colour",
+        "127.0.0.1",
+    )
+    .await;
+    assert!(status.contains("400"), "{status}");
+    for value in [
+        "session", "project", "model", "lane", "reason", "agent", "day",
+    ] {
+        assert!(body.contains(value), "{value} missing from {body}");
+    }
+}

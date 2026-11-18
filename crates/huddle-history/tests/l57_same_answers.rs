@@ -66,6 +66,7 @@ fn answers(history: &History, range: Range) -> String {
             GroupBy::Model,
             GroupBy::Lane,
             GroupBy::Reason,
+            GroupBy::Agent,
             GroupBy::Day,
         ] {
             let t: Vec<Total> = history.totals_in(range, by, tz).expect("totals");
@@ -111,6 +112,10 @@ fn sql_groups(conn: &Connection, by: GroupBy, offset_ms: i64) -> BTreeMap<String
         GroupBy::Model => "model".to_string(),
         GroupBy::Lane => "lane".to_string(),
         GroupBy::Reason => "lane || '|' || status || '|' || COALESCE(reason, '')".to_string(),
+        GroupBy::Agent => "CASE WHEN COALESCE(agent, '') <> '' THEN agent
+                           WHEN COALESCE(session, '') <> '' THEN session || ':main'
+                           ELSE '' END"
+            .to_string(),
         GroupBy::Day => format!(
             "strftime('%Y-%m-%d', ((at_ms + ({offset_ms})) / 86400000) * 86400, 'unixepoch')"
         ),
@@ -152,6 +157,7 @@ fn l57_keys_built_in_rust_match_the_sql_key_expressions() {
             GroupBy::Model,
             GroupBy::Lane,
             GroupBy::Reason,
+            GroupBy::Agent,
             GroupBy::Day,
         ] {
             let ours: BTreeMap<String, [i64; 4]> = history
@@ -300,6 +306,10 @@ fn plain_groups(conn: &Connection, by: GroupBy, offset_ms: i64) -> BTreeMap<Stri
         GroupBy::Model => "model".to_string(),
         GroupBy::Lane => "lane".to_string(),
         GroupBy::Reason => "lane || '|' || status || '|' || COALESCE(reason, '')".to_string(),
+        GroupBy::Agent => "CASE WHEN COALESCE(agent, '') <> '' THEN agent
+                           WHEN COALESCE(session, '') <> '' THEN session || ':main'
+                           ELSE '' END"
+            .to_string(),
         GroupBy::Day => format!(
             "strftime('%Y-%m-%d', ((at_ms + ({offset_ms})) / 86400000) * 86400, 'unixepoch')"
         ),
@@ -401,6 +411,7 @@ fn l71_same_answers_for_non_ascii_and_broken_text() {
             GroupBy::Model,
             GroupBy::Lane,
             GroupBy::Reason,
+            GroupBy::Agent,
             GroupBy::Day,
         ],
     );
@@ -422,6 +433,7 @@ fn l71_same_answers_for_non_ascii_and_broken_text() {
             GroupBy::Model,
             GroupBy::Lane,
             GroupBy::Reason,
+            GroupBy::Agent,
             GroupBy::Day,
         ],
     );

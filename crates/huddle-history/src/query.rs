@@ -47,6 +47,8 @@ pub enum GroupBy {
     Lane,
     /// Provider, status and failure reason, as `lane|status|reason` (an empty reason when none).
     Reason,
+    /// An agent: its stored id, else `<session>:main` for a row with a session and no agent.
+    Agent,
     /// A calendar day of the zone the query names (UTC by default), `YYYY-MM-DD`.
     Day,
 }
@@ -63,6 +65,7 @@ impl GroupBy {
             GroupBy::Model => "model, ",
             GroupBy::Lane => "lane, ",
             GroupBy::Reason => "lane, reason, ",
+            GroupBy::Agent => "session, agent, ",
             GroupBy::Day => "",
         }
     }
@@ -70,7 +73,7 @@ impl GroupBy {
     /// How many columns `key_columns` names.
     fn key_width(self) -> usize {
         match self {
-            GroupBy::Reason => 2,
+            GroupBy::Reason | GroupBy::Agent => 2,
             GroupBy::Day => 0,
             _ => 1,
         }
@@ -95,6 +98,15 @@ impl GroupBy {
                 push_text(r, model_at + 2, key)?;
                 key.push('|');
                 push_text(r, 1, key)?;
+            }
+            GroupBy::Agent => {
+                push_text(r, 1, key)?;
+                if key.is_empty() {
+                    push_text(r, 0, key)?;
+                    if !key.is_empty() {
+                        key.push_str(":main");
+                    }
+                }
             }
             GroupBy::Day => {
                 let at: i64 = r.get(model_at + 1)?;

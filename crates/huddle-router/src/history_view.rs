@@ -220,7 +220,7 @@ fn window_of(
 fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Narrow {
     let mut narrow = Narrow::default();
     match by {
-        GroupBy::Session => {
+        GroupBy::Session | GroupBy::Agent => {
             narrow.sessions.extend(get("session").map(str::to_owned));
             narrow.sessions.extend(
                 get("sessions")
@@ -427,8 +427,13 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
                 Some("model") => GroupBy::Model,
                 Some("lane") => GroupBy::Lane,
                 Some("reason") => GroupBy::Reason,
+                Some("agent") => GroupBy::Agent,
                 Some("day") => GroupBy::Day,
-                Some(_) => return Err(bad("by must be session, project, model, lane or day")),
+                Some(_) => {
+                    return Err(bad(
+                        "by must be session, project, model, lane, reason, agent or day",
+                    ));
+                }
             };
             let shape = TotalsShape {
                 models: get("models") != Some("0"),
@@ -735,6 +740,7 @@ fn group_name(by: GroupBy) -> &'static str {
         GroupBy::Model => "model",
         GroupBy::Lane => "lane",
         GroupBy::Reason => "reason",
+        GroupBy::Agent => "agent",
         GroupBy::Day => "day",
     }
 }
