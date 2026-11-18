@@ -10,15 +10,15 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::accept::{self, AcceptError};
 use huddle_jobs::cancel::{self, CancelError};
-use huddle_jobs::checks;
+use huddle_jobs::checks::{self, Checks};
 use huddle_jobs::checks_render;
-use huddle_jobs::driver::{self, SubmitInput};
+use huddle_jobs::driver;
 use huddle_jobs::git;
-use huddle_jobs::id::{new_job_id, now_ms};
+use huddle_jobs::id::now_ms;
+use huddle_jobs::launch::{LaunchRequest, Launched, launch};
 use huddle_jobs::liveness;
 use huddle_jobs::model::{Access, Job};
 use huddle_jobs::overview;
-use huddle_jobs::preflight;
 use huddle_jobs::render;
 use huddle_jobs::return_job;
 use huddle_jobs::review::review_view;
@@ -157,22 +157,16 @@ pub fn run(ctx: &Context, input: RunInput) -> Result<RunOutput, ToolError> {
     }
     let folder = folder_of(ctx, dir.as_deref())?;
     let paths = paths_of(&ctx.env)?;
-    preflight::check_run(&paths, &ctx.env, &harness, "write").map_err(|e| e.to_string())?;
-    let input = SubmitInput {
-        id: new_job_id(now_ms()).map_err(|e| e.to_string())?,
+    let request = LaunchRequest {
         harness,
         task,
         access: Access::Write,
         effort: None,
         dir: folder,
+        checks: Checks::default(),
     };
-    let (store, job) = driver::submit(&paths, &input).map_err(|e| e.to_string())?;
-    driver::spawn_driver(&ctx.exe, &store.job_dir(&job.id), &ctx.env).map_err(|error| {
-        format!(
-            "job {} is queued, but its driver could not start: {error:?}",
-            job.id
-        )
-    })?;
+    let Launched { store, job } =
+        launch(&paths, &ctx.env, &ctx.exe, request, |_| {}).map_err(|e| e.to_string())?;
     if background {
         return Ok(run_output(&job, None));
     }

@@ -347,7 +347,7 @@ huddle-daemon          the router's run loop: one parent per user that holds the
 huddle-router          the proxy: lanes, the key swap, the Anthropic default,
                        the dashboard page and its live state.
 huddle-setup           the install, the settings patch and its undo.
-huddle-jobs            the job model and its records.
+huddle-jobs            the job model, its records and the one launch path.
 huddle-history         the request history in `huddle.db`.
 huddle-mcp             the MCP tool registry, served over stdio by `huddle mcp` and over HTTP by the router.
 huddle-harness         the harness table and its runners.

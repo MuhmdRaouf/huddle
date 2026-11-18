@@ -10,11 +10,12 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::checks::{self, Checks};
 use huddle_jobs::checks_render;
-use huddle_jobs::driver::{self, DriveError, SubmitInput};
-use huddle_jobs::id::{new_job_id, now_ms};
+use huddle_jobs::driver::{self, DriveError};
+use huddle_jobs::id::now_ms;
+use huddle_jobs::launch::{LaunchError, LaunchRequest, access_word, launch};
 use huddle_jobs::liveness;
 use huddle_jobs::model::{Access, JobState};
-use huddle_jobs::preflight::{self, PreflightError};
+use huddle_jobs::preflight::PreflightError;
 use huddle_jobs::render;
 use huddle_jobs::review;
 use huddle_jobs::store::JobStore;
@@ -84,21 +85,6 @@ pub fn run(args: &[String], env: &Env) -> i32 {
             return 1;
         }
     };
-    if let Err(error) = preflight::check_run(&paths, env, &id, access_word(access)) {
-        let _ = writeln!(std::io::stderr(), "huddle: {error}");
-        return match error {
-            PreflightError::Table(_) => 1,
-            PreflightError::Unknown(_) | PreflightError::Access { .. } => 2,
-            PreflightError::NotReady { .. } => 6,
-        };
-    }
-    let job_id = match new_job_id(now_ms()) {
-        Ok(job_id) => job_id,
-        Err(error) => {
-            let _ = writeln!(std::io::stderr(), "huddle: {error}");
-            return 1;
-        }
-    };
     let dir = match parsed.value("dir") {
         Some(dir) => PathBuf::from(dir),
         None => match std::env::current_dir() {
@@ -109,48 +95,43 @@ pub fn run(args: &[String], env: &Env) -> i32 {
             }
         },
     };
-    let input = SubmitInput {
-        id: job_id,
-        harness: id,
-        task,
-        access,
-        effort: parsed.value("effort").map(str::to_string),
-        dir,
-    };
-    let (store, job) = match driver::submit(&paths, &input) {
-        Ok(pair) => pair,
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "huddle: {error}");
             return 1;
         }
     };
-    let job_checks = Checks {
-        setup: parsed.all("setup"),
-        gates: parsed.all("gate"),
-        scope: parsed.all("scope"),
-        forbid: parsed.all("forbid"),
+    let request = LaunchRequest {
+        harness: id,
+        task,
+        access,
+        effort: parsed.value("effort").map(str::to_string),
+        dir,
+        checks: Checks {
+            setup: parsed.all("setup"),
+            gates: parsed.all("gate"),
+            scope: parsed.all("scope"),
+            forbid: parsed.all("forbid"),
+        },
     };
-    if !job_checks.is_empty()
-        && let Err(error) = checks::write_checks(&store.job_dir(&job.id), &job_checks)
-    {
-        let _ = writeln!(std::io::stderr(), "huddle: {error}");
-        return 1;
-    }
-    let _ = writeln!(
-        std::io::stdout(),
-        "huddle job {} started: {} ({}, {})",
-        job.id,
-        job.title,
-        job.harness,
-        access_word(job.access)
-    );
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => return cannot_start(&job.id, &error.to_string()),
+    let launched = match launch(&paths, env, &exe, request, |job| {
+        let _ = writeln!(
+            std::io::stdout(),
+            "huddle job {} started: {} ({}, {})",
+            job.id,
+            job.title,
+            job.harness,
+            access_word(job.access)
+        );
+    }) {
+        Ok(launched) => launched,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "huddle: {error}");
+            return launch_exit_code(&error);
+        }
     };
-    if let Err(error) = driver::spawn_driver(&exe, &store.job_dir(&job.id), env) {
-        return cannot_start(&job.id, &format!("{error:?}"));
-    }
+    let (store, job) = (launched.store, launched.job);
     if parsed.has("background") {
         let _ = writeln!(
             std::io::stdout(),
@@ -313,20 +294,11 @@ pub(crate) fn parse_args(
     Ok(parsed)
 }
 
-/// The access in words, as the started line and the messages read it.
-fn access_word(access: Access) -> &'static str {
-    match access {
-        Access::Readonly => "readonly",
-        Access::Exec => "exec",
-        Access::Write => "write",
+/// The exit code a launch failure maps to: a usage error or an unready harness has its own.
+fn launch_exit_code(error: &LaunchError) -> i32 {
+    match error {
+        LaunchError::Preflight(PreflightError::Unknown(_) | PreflightError::Access { .. }) => 2,
+        LaunchError::Preflight(PreflightError::NotReady { .. }) => 6,
+        _ => 1,
     }
-}
-
-/// The one line a queued job whose driver never started gets.
-fn cannot_start(id: &str, error: &str) -> i32 {
-    let _ = writeln!(
-        std::io::stderr(),
-        "huddle: job {id} is queued, but its driver could not start: {error}"
-    );
-    1
 }

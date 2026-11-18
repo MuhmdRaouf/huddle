@@ -7,6 +7,7 @@ pub mod files;
 pub mod git;
 pub mod glob;
 pub mod id;
+pub mod launch;
 pub mod liveness;
 pub mod model;
 pub mod overview;
