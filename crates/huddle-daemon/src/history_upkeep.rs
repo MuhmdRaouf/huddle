@@ -13,19 +13,46 @@ use huddle_sessions::UsageReader;
 /// Rows are kept this many days when `config.toml` does not say.
 pub const DEFAULT_KEEP_DAYS: u64 = 90;
 
-/// How far back the first fill after a start looks up rows with unknown usage in the session logs.
-pub const FIRST_FILL_WINDOW_MS: u64 = 30 * 86_400_000;
+/// How far back a wide fill looks up rows with unknown usage in the session logs.
+pub const WIDE_FILL_WINDOW_MS: u64 = 30 * 86_400_000;
 
-/// How far back every later fill looks. A log changes right after its request, so a day is
-/// enough, and rows no log will ever credit (other providers') stay cheap to skip.
+/// How often a wide fill runs. The fills between it look one day back, so a wide fill is what
+/// re-reads logs a state has already passed and re-asks ids past their give-up time.
+pub const WIDE_FILL_EVERY_MS: u64 = 6 * 3_600_000;
+
+/// How far back the fills between wide fills look. A log changes right after its request, so a
+/// day is enough, and rows no log will ever credit (other providers') stay cheap to skip.
 pub const FILL_WINDOW_MS: u64 = 86_400_000;
 
 /// How long a fill keeps asking the logs for one id. A row no log credits (another provider's,
 /// a request the client dropped) is left alone after this.
 pub const GIVE_UP_MS: u64 = 3_600_000;
 
+/// Which window the next fill uses, and whether it starts from a fresh [`FillState`].
+pub struct FillPlan {
+    pub window_ms: u64,
+    pub wide: bool,
+}
+
+/// Wide when no wide fill has run yet or the last one is `WIDE_FILL_EVERY_MS` old; the wide
+/// fill reads the `WIDE_FILL_WINDOW_MS` window, the rest read one day back.
+pub fn plan_fill(last_wide_ms: Option<u64>, now_ms: u64) -> FillPlan {
+    let wide = match last_wide_ms {
+        None => true,
+        Some(last) => now_ms.saturating_sub(last) >= WIDE_FILL_EVERY_MS,
+    };
+    FillPlan {
+        window_ms: if wide {
+            WIDE_FILL_WINDOW_MS
+        } else {
+            FILL_WINDOW_MS
+        },
+        wide,
+    }
+}
+
 /// What a fill thread carries from one tick to the next: how far each log was read, and when
-/// each id was first asked for. A restart starts it empty.
+/// each id was first asked for. A restart and every wide fill start it empty.
 #[derive(Default)]
 pub struct FillState {
     reader: UsageReader,
@@ -477,5 +504,78 @@ mod tests {
             assert!(Instant::now() < deadline, "the gate reopens after the fill");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn x97_the_first_wide_fill_and_every_sixth_hour_are_wide() {
+        let first = plan_fill(None, NOW);
+        assert!(first.wide, "the fill after a start is wide");
+        assert_eq!(first.window_ms, WIDE_FILL_WINDOW_MS);
+
+        let recent = plan_fill(Some(NOW - WIDE_FILL_EVERY_MS + 1), NOW);
+        assert!(
+            !recent.wide,
+            "a wide fill one ms short of six hours ago keeps the day window"
+        );
+        assert_eq!(recent.window_ms, FILL_WINDOW_MS);
+
+        let due = plan_fill(Some(NOW - WIDE_FILL_EVERY_MS), NOW);
+        assert!(due.wide, "six hours on, the fill is wide again");
+        assert_eq!(due.window_ms, WIDE_FILL_WINDOW_MS);
+    }
+
+    #[test]
+    fn x97_a_fresh_state_credits_a_row_three_days_old() {
+        let home = TempHome::new();
+        let log = home.root().join("projects/-w-huddle/s1.jsonl");
+        std::fs::create_dir_all(log.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &log,
+            "{\"type\":\"assistant\",\"requestId\":\"req_1\",\"cwd\":\"/w/huddle\",\"message\":{\"model\":\"m\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3,\"output_tokens\":11}}}\n",
+        )
+        .expect("write log");
+        std::fs::File::options()
+            .write(true)
+            .open(&log)
+            .and_then(|file| {
+                file.set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW - 3_600_000),
+                )
+            })
+            .expect("set mtime");
+        let mut history = History::open(&home.root().join("huddle.db")).expect("open");
+        history
+            .insert(&[
+                row(NOW - 3 * DAY, Some("req_1")),
+                row(NOW - DAY / 2, Some("req_2")),
+            ])
+            .expect("insert");
+        let mut state = FillState::default();
+
+        let narrow =
+            fill_missing(&mut history, &mut state, home.root(), NOW, FILL_WINDOW_MS).expect("fill");
+        assert_eq!(
+            narrow, 0,
+            "the day window does not reach the three-day-old row"
+        );
+        assert!(state.bytes_read() > 0, "the state has read the log once");
+
+        let plan = plan_fill(None, NOW);
+        assert!(plan.wide, "the fill that follows is wide");
+        // A wide fill starts from a fresh state, the way serve.rs's work closure does.
+        state = FillState::default();
+        let wide =
+            fill_missing(&mut history, &mut state, home.root(), NOW, plan.window_ms).expect("fill");
+
+        assert_eq!(
+            wide, 1,
+            "the fresh state re-reads the log and credits the row"
+        );
+        let filled = rows_of(&history)
+            .into_iter()
+            .find(|r| r.upstream_id.as_deref() == Some("req_1"))
+            .expect("filled row");
+        assert_eq!(filled.tokens_out, Some(11));
+        assert_eq!(filled.tokens_in, Some(15));
     }
 }

@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, watch};
 use crate::dashboard_inputs;
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
-use crate::history_upkeep::{self, FILL_WINDOW_MS, FIRST_FILL_WINDOW_MS};
+use crate::history_upkeep::{self, FillPlan, FillState};
 use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
@@ -586,7 +586,7 @@ async fn engine(
 
     let mut stop = stop;
     let mut fill_timer = tokio::time::interval(FILL_EVERY);
-    let mut first_fill = true;
+    let mut last_wide: Option<u64> = None;
     let fill_gate = history_upkeep::FillGate::default();
     let mut rss_watch = RssWatch::new(ceiling_of(&cleaned), rss_interval);
     let outcome;
@@ -673,9 +673,12 @@ async fn engine(
                 schedule.run_due(&mut jobs).await;
             }
             _ = fill_timer.tick() => {
-                let window = if first_fill { FIRST_FILL_WINDOW_MS } else { FILL_WINDOW_MS };
-                first_fill = false;
-                fill_history(&fill_gate, &paths, window, &log);
+                let now = now_ms();
+                let plan = history_upkeep::plan_fill(last_wide, now);
+                let wide = plan.wide;
+                if fill_history(&fill_gate, &paths, plan, &log) && wide {
+                    last_wide = Some(now);
+                }
             }
         }
     }
@@ -904,17 +907,29 @@ pub(crate) fn write_record(
 }
 
 /// Starts one fill of the history database's missing usage from the session logs, on its own
-/// thread, unless the last one still runs. The caller never waits for it. A failure is one log line.
-fn fill_history(gate: &history_upkeep::FillGate, paths: &Paths, window_ms: u64, log: &Logger) {
+/// thread, unless the last one still runs. The caller never waits for it. A wide fill re-reads
+/// every log from its start on a fresh state, so a row the narrow fills gave up on gets a new
+/// hour. A failure is one log line. Returns whether a fill started; false when the last one
+/// still runs.
+fn fill_history(
+    gate: &history_upkeep::FillGate,
+    paths: &Paths,
+    plan: FillPlan,
+    log: &Logger,
+) -> bool {
     let db = paths.state_dir.join(HISTORY_FILE);
     let claude_dir = paths.claude_dir.clone();
     let now = now_ms();
     let log = Arc::clone(log);
     gate.start(move |state| {
-        if let Err(error) = history_upkeep::fill_with(state, &db, &claude_dir, now, window_ms) {
+        if plan.wide {
+            *state = FillState::default();
+        }
+        if let Err(error) = history_upkeep::fill_with(state, &db, &claude_dir, now, plan.window_ms)
+        {
             log(format!("huddle-router: history fill: {error}"));
         }
-    });
+    })
 }
 
 /// The daemon's periodic jobs with what each needs.
