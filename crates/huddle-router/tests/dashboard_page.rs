@@ -1804,7 +1804,7 @@ fn d12_worktrees_filter_stale() {
     for chip in ["['stale',", "['dirty',"] {
         assert!(WORKTREES_JS.contains(chip), "a filter chip {chip}");
     }
-    assert!(WORKTREES_JS.contains("Stale"));
+    assert!(WORKTREES_JS.contains("Unused"));
     assert!(WORKTREES_JS.contains("Uncommitted"));
     assert!(
         WORKTREES_JS.contains("worktree remove"),
@@ -1814,16 +1814,16 @@ fn d12_worktrees_filter_stale() {
     assert!(WORKTREES_JS.contains("w.repo"), "grouped on the repo key");
     assert!(
         CORE_JS.contains("5*DAY"),
-        "stale means no session and five days old"
+        "unused means no session, no uncommitted changes and five days old"
     );
     let trees = fixture()["worktrees"].clone();
-    let stale = trees
+    let unused = trees
         .as_array()
         .expect("worktrees")
         .iter()
         .filter(|w| w["kind"] == "agent" && w["used_by"].is_null())
         .count();
-    assert!(stale >= 1, "the fixture has a stale worktree");
+    assert!(unused >= 1, "the fixture has an unused worktree");
 }
 
 #[test]

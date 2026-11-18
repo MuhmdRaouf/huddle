@@ -178,7 +178,7 @@ function build(s){
  const jr=arr(SNAP.jobs).map(j=>({id:j.id||'',h:j.harness||'',task:j.title||'',repo:j.repo||'',state:j.state||'',started:num(j.started_ms),end:num(j.ended_ms),files:num(j.files),add:num(j.add),del:num(j.del),why:j.why||null}));
  JOBS=jr.filter(j=>!JOB_ENDED.includes(j.state));JOBS_DONE=jr.filter(j=>JOB_ENDED.includes(j.state));
  WT=arr(SNAP.worktrees).map(w=>({path:w.path||'',project:w.project||'',repo:w.repo||'',branch:w.branch||'',head:w.head||'',kind:w.kind||'checkout',by:w.used_by||null,changes:num(w.changes),commit:num(w.last_commit_ms)}));
- WT.forEach(w=>{w.stale=w.kind==='agent'&&!w.by&&w.commit!=null&&NOW-w.commit>=5*DAY});
+ WT.forEach(w=>{w.stale=w.kind==='agent'&&!w.by&&w.commit!=null&&NOW-w.commit>=5*DAY&&!(w.changes>0)});
  const pg=SNAP.plugins&&typeof SNAP.plugins==='object'?SNAP.plugins:{};
  PL={state:pg.state==='ready'?'ready':'checking',rows:arr(pg.rows),checks:arr(pg.checks)};
  const hs=SNAP.harnesses&&typeof SNAP.harnesses==='object'?SNAP.harnesses:{};
