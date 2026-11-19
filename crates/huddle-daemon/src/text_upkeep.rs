@@ -13,8 +13,8 @@ const DAY_MS: u64 = 86_400_000;
 const MB: u64 = 1024 * 1024;
 
 /// One prune of the store at `path` under `settings`, at `now_ms`. None when the file does not
-/// exist, also when it goes away during the call: a prune never creates it. Otherwise the log
-/// line to write, which holds counts only.
+/// exist, when it goes away during the call (a prune never creates it), or when the prune
+/// removed nothing. The line holds counts only.
 pub fn prune_once(
     path: &Path,
     settings: CaptureSettings,
@@ -28,8 +28,10 @@ pub fn prune_once(
         Err(error) => return Err(error),
     };
     let report = store.prune(i64::try_from(cutoff).unwrap_or(i64::MAX), max_bytes)?;
-    Ok(Some(format!(
+    let line = format!(
         "huddle-router: text prune: texts {}, parts {}, bytes freed {}",
         report.texts, report.parts, report.bytes_freed
-    )))
+    );
+    let silent = report.texts == 0 && report.parts == 0 && report.bytes_freed == 0;
+    Ok((!silent).then_some(line))
 }

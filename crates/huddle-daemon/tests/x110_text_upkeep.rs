@@ -73,3 +73,21 @@ fn x110_the_log_line_holds_numbers_only() {
     assert!(!line.contains("CANARY"), "{line}");
     assert!(line.contains("texts 1"), "{line}");
 }
+
+#[test]
+fn x158_a_text_prune_that_removed_nothing_logs_nothing() {
+    let home = TempHome::new();
+    let path = text_path(home.root());
+    let now = 100 * DAY_MS;
+    {
+        let mut store = TextStore::open(&path).expect("open");
+        store
+            .put(&text(1, now - DAY_MS, 1, b"recent"))
+            .expect("recent");
+    }
+    let pruned = prune_once(&path, settings(), now).expect("prune");
+    assert!(
+        pruned.is_none(),
+        "a prune that removed nothing logs a line: {pruned:?}"
+    );
+}
