@@ -627,6 +627,9 @@ async fn engine(
             });
         }
     };
+    // The first sample lands before the first accept, so the first health answer has numbers.
+    let fds = router.fd_gauge();
+    sample_fds(&fds).await;
     let connections = router.connections();
     let admin = admin_handler(&router, dashboard, &cleaned, &paths);
     let mut serve_task = tokio::spawn(serve_tracked(
@@ -641,7 +644,6 @@ async fn engine(
 
     // The reload, the RSS check, the open-file sample and the prune share one schedule: the
     // loop awaits each due job before it waits again, so one blocking read runs at a time.
-    let fds = router.fd_gauge();
     let rss_interval = interval_of(&cleaned);
     let mut schedule = Schedule::new(
         Instant::now(),

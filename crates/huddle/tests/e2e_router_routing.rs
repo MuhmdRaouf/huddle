@@ -29,16 +29,54 @@ fn header<'a>(req: &'a Recorded, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+fn health_json(port: u16) -> serde_json::Value {
+    let reply = request(port, "GET", "/huddle-router/health", &[], b"");
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("content-type"), Some("application/json"));
+    serde_json::from_str(&reply.body).expect("health is json")
+}
+
 #[test]
 fn health_names_the_router_and_its_providers() {
     let (_a, _z, daemon) = fixture();
-    let reply = request(daemon.port, "GET", "/huddle-router/health", &[], b"");
-    assert_eq!(reply.status, 200);
+    let health = health_json(daemon.port);
+    let keys: Vec<&str> = health
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
-        reply.body,
-        "{\"ok\":true,\"name\":\"huddle-router\",\"providers\":[\"zai\"],\"components\":[]}"
+        keys,
+        [
+            "ok",
+            "name",
+            "providers",
+            "components",
+            "open_files_limit",
+            "open_files"
+        ]
     );
-    assert_eq!(reply.header("content-type"), Some("application/json"));
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["name"], "huddle-router");
+    assert_eq!(health["providers"], serde_json::json!(["zai"]));
+    assert_eq!(health["components"], serde_json::json!([]));
+    assert!(
+        health["open_files_limit"]
+            .as_u64()
+            .is_some_and(|n| n >= 256)
+    );
+    assert!(health["open_files"].as_u64().is_some_and(|n| n > 0));
+}
+
+#[test]
+fn x161_health_shows_the_open_file_limit_and_count() {
+    let (_a, _z, daemon) = fixture();
+    let health = health_json(daemon.port);
+    let limit = health["open_files_limit"].as_u64();
+    let open = health["open_files"].as_u64();
+    assert!(limit.is_some_and(|n| n >= 256), "limit: {health}");
+    assert!(open.is_some_and(|n| n > 0), "open: {health}");
 }
 
 #[test]
