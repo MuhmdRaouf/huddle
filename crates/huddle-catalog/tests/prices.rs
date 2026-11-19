@@ -15,6 +15,7 @@ fn the_cost_sums_every_rate_per_million() {
         output: 100,
         cache_read: 9000,
         cache_write: 0,
+        cache_write_1h: 0,
     };
     let cost = cost_usd("glm-5.3", &tokens);
     assert!((cost - 0.00418).abs() < 1e-9, "{cost}");
@@ -69,6 +70,7 @@ fn t7_cost_of_a_claude_request() {
         output: 2000,
         cache_read: 100_000,
         cache_write: 10_000,
+        cache_write_1h: 0,
     };
     // 0.004 + 0.04 + 0.02 + 0.05
     let cost = cost_usd("claude-opus-5-5[1m]", &tokens);

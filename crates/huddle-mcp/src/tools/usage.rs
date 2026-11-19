@@ -131,6 +131,7 @@ fn group_of(total: &Total) -> UsageGroup {
                 output: usage.tok_out,
                 cache_read: usage.cache_read,
                 cache_write: usage.cache_write,
+                cache_write_1h: usage.cache_write_1h,
             };
             cost_usd(&usage.model, &counts)
         })
@@ -242,5 +243,38 @@ mod tests {
     fn bad_windows_are_refused() {
         assert!(range_of(&args(Some("2w"), None, None), 1_000).is_err());
         assert!(range_of(&args(None, Some(9), Some(5)), 1_000).is_err());
+    }
+
+    #[test]
+    fn x130_a_one_hour_split_costs_the_split_price() {
+        let usage = huddle_history::ModelUsage {
+            model: "claude-fable-5-2".into(),
+            n: 1,
+            tok_in: 0,
+            cache_read: 0,
+            cache_write: 300,
+            cache_write_1h: 200,
+            unsplit_n: 0,
+            tok_out: 0,
+        };
+        let total = Total {
+            key: "claude-fable-5-2".into(),
+            n: 1,
+            err: 0,
+            tok_in: 0,
+            cache_read: 0,
+            cache_write: 300,
+            cache_write_1h: 200,
+            unsplit_n: 0,
+            tok_out: 0,
+            n_unknown: 0,
+            first_ms: 0,
+            last_ms: 0,
+            ttft_p50: None,
+            ttft_p95: None,
+            models: vec![usage],
+        };
+        let want = (100.0 * 10.0 + 200.0 * 16.0) / 1e6;
+        assert!((group_of(&total).cost_usd - want).abs() < 1e-12);
     }
 }

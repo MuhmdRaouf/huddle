@@ -880,7 +880,10 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   column for the one-hour part.
 - **Guard:** crates/huddle-router/src/sse.rs:x129_the_split_is_read_from_a_stream_and_from_a_json_answer,
   crates/huddle-history/tests/x129_cache_write_1h.rs:x129_the_upgrade_adds_the_column_as_null,
-  crates/huddle-router/tests/x129_cache_split_row.rs:x129_an_answer_with_the_split_stores_the_one_hour_part
+  crates/huddle-router/tests/x129_cache_split_row.rs:x129_an_answer_with_the_split_stores_the_one_hour_part,
+  crates/huddle-catalog/tests/x130_cache_write_rates.rs:x130_both_parts_are_priced_at_their_own_rate,
+  crates/huddle-router/tests/x130_split_cost.rs:x130_a_group_mixing_both_is_not_exact
 - **Rule:** the row keeps the one-hour part in `cache_write_1h`, empty when the answer gives no
   split. A price counts that part at the one-hour rate and the rest of `cache_write` at the
-  five-minute rate, and never prices an unknown split as if it were known.
+  five-minute rate. A row with cache writes and no split is priced at the five-minute rate, and
+  every cost that includes one carries `cost_exact: false`.

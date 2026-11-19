@@ -11,8 +11,8 @@ use huddle_catalog::prices::{
 };
 use huddle_config::clock::now_ms;
 use huddle_history::{
-    Bounds, Cursor, Facet, FacetCounts, Filter, GroupBy, History, HistoryError, Narrow, Page,
-    Range, Row, Sort, SortKey, StatusClass, Total, Values,
+    Bounds, Bucket, Cursor, Facet, FacetCounts, Filter, GroupBy, History, HistoryError, ModelUsage,
+    Narrow, Page, Range, Row, Sort, SortKey, StatusClass, Total, Values,
 };
 use serde_json::{Value, json};
 
@@ -499,22 +499,53 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
     }
 }
 
-fn price(model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64) -> f64 {
-    cost_usd(
-        model,
-        &TokenCounts {
-            input,
-            output,
-            cache_read,
-            cache_write,
-        },
-    )
+/// Token sums as stored: the input total holds the cache reads and writes, and `cache_write_1h`
+/// is the one-hour part of `cache_write`.
+#[derive(Clone, Copy)]
+struct Sums {
+    tok_in: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cache_write_1h: u64,
+    out: u64,
 }
 
-/// Token counts as stored: the input total holds the cache reads and writes.
-fn cost_of_sums(model: &str, tok_in: u64, cache_read: u64, cache_write: u64, out: u64) -> f64 {
-    let fresh = tok_in.saturating_sub(cache_read + cache_write);
-    price(model, fresh, out, cache_read, cache_write)
+impl Sums {
+    fn cost(&self, model: &str) -> f64 {
+        let fresh = self
+            .tok_in
+            .saturating_sub(self.cache_read + self.cache_write);
+        cost_usd(
+            model,
+            &TokenCounts {
+                input: fresh,
+                output: self.out,
+                cache_read: self.cache_read,
+                cache_write: self.cache_write,
+                cache_write_1h: self.cache_write_1h,
+            },
+        )
+    }
+}
+
+fn bucket_sums(b: &Bucket) -> Sums {
+    Sums {
+        tok_in: b.tok_in,
+        cache_read: b.cache_read,
+        cache_write: b.cache_write,
+        cache_write_1h: b.cache_write_1h,
+        out: b.tok_out,
+    }
+}
+
+fn usage_sums(m: &ModelUsage) -> Sums {
+    Sums {
+        tok_in: m.tok_in,
+        cache_read: m.cache_read,
+        cache_write: m.cache_write,
+        cache_write_1h: m.cache_write_1h,
+        out: m.tok_out,
+    }
 }
 
 /// What the cache reads saved: the same tokens at the full input rate minus what they cost.
@@ -529,13 +560,16 @@ fn row_cost(row: &Row) -> Option<f64> {
     price_of(&row.model)?;
     let total = row.tokens_in?;
     let out = row.tokens_out?;
-    Some(cost_of_sums(
-        &row.model,
-        total,
-        row.cache_read.unwrap_or(0),
-        row.cache_write.unwrap_or(0),
-        out,
-    ))
+    Some(
+        Sums {
+            tok_in: total,
+            cache_read: row.cache_read.unwrap_or(0),
+            cache_write: row.cache_write.unwrap_or(0),
+            cache_write_1h: row.cache_write_1h.unwrap_or(0),
+            out,
+        }
+        .cost(&row.model),
+    )
 }
 
 fn envelope(view: &str, window: Window) -> serde_json::Map<String, Value> {
@@ -584,7 +618,9 @@ pub fn answer(
                         "tok_in": b.tok_in, "cache_read": b.cache_read,
                         "cache_write": b.cache_write, "tok_out": b.tok_out,
                         "ttft_p50": b.ttft_p50, "ttft_p95": b.ttft_p95,
-                        "cost_usd": cost_of_sums(&b.model, b.tok_in, b.cache_read, b.cache_write, b.tok_out),
+                        "cache_write_1h": b.cache_write_1h,
+                        "cost_usd": bucket_sums(b).cost(&b.model),
+                        "cost_exact": b.unsplit_n == 0,
                     })
                 })
                 .collect();
@@ -610,15 +646,13 @@ pub fn answer(
             let rows: Vec<Value> = totals
                 .iter()
                 .map(|t| {
-                    let cost: f64 = t
-                        .models
-                        .iter()
-                        .map(|m| cost_of_sums(&m.model, m.tok_in, m.cache_read, m.cache_write, m.tok_out))
-                        .sum();
+                    let cost: f64 = t.models.iter().map(|m| usage_sums(m).cost(&m.model)).sum();
                     let unpriced = t.models.iter().filter(|m| price_of(&m.model).is_none());
                     let mut row = json!({
                         "key": t.key, "n": t.n, "err": t.err, "tok_in": t.tok_in,
                         "cache_read": t.cache_read, "cache_write": t.cache_write,
+                        "cache_write_1h": t.cache_write_1h,
+                        "cost_exact": t.unsplit_n == 0,
                         "tok_out": t.tok_out, "n_unknown": t.n_unknown,
                         "first_ms": t.first_ms, "last_ms": t.last_ms,
                         "ttft_p50": t.ttft_p50, "ttft_p95": t.ttft_p95,
@@ -641,8 +675,10 @@ pub fn answer(
                                 json!({
                                     "model": m.model, "n": m.n, "tok_in": m.tok_in,
                                     "cache_read": m.cache_read, "cache_write": m.cache_write,
+                                    "cache_write_1h": m.cache_write_1h,
+                                    "cost_exact": m.unsplit_n == 0,
                                     "tok_out": m.tok_out,
-                                    "cost_usd": cost_of_sums(&m.model, m.tok_in, m.cache_read, m.cache_write, m.tok_out),
+                                    "cost_usd": usage_sums(m).cost(&m.model),
                                     "priced": price_of(&m.model).is_some(),
                                     "cache_saved_usd": cache_saved(&m.model, m.cache_read),
                                 })
@@ -770,6 +806,7 @@ fn row_json(row: &Row, now_ms: u64) -> Value {
         "capture": row.capture,
         "cache_write_1h": row.cache_write_1h,
         "cost_usd": row_cost(row),
+        "cost_exact": !(row.cache_write.unwrap_or(0) > 0 && row.cache_write_1h.is_none()),
     })
 }
 

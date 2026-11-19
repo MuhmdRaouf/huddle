@@ -34,6 +34,10 @@ pub struct Bucket {
     pub tok_in: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The one-hour part of `cache_write`, over the rows that recorded the split.
+    pub cache_write_1h: u64,
+    /// Rows with cache writes and no recorded split.
+    pub unsplit_n: u64,
     pub tok_out: u64,
     pub ttft_p50: Option<u64>,
     pub ttft_p95: Option<u64>,
@@ -164,6 +168,8 @@ pub struct ModelUsage {
     pub tok_in: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    pub cache_write_1h: u64,
+    pub unsplit_n: u64,
     pub tok_out: u64,
 }
 
@@ -178,6 +184,8 @@ pub struct Total {
     pub tok_in: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    pub cache_write_1h: u64,
+    pub unsplit_n: u64,
     pub tok_out: u64,
     /// Of `n`, the rows whose tokens are unknown: their columns add nothing to the sums.
     pub n_unknown: u64,
@@ -196,6 +204,8 @@ impl Total {
         self.tok_in += other.tok_in;
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
+        self.cache_write_1h += other.cache_write_1h;
+        self.unsplit_n += other.unsplit_n;
         self.tok_out += other.tok_out;
         self.n_unknown += other.n_unknown;
         self.first_ms = self.first_ms.min(other.first_ms);
@@ -210,6 +220,8 @@ impl Total {
                     m.tok_in += usage.tok_in;
                     m.cache_read += usage.cache_read;
                     m.cache_write += usage.cache_write;
+                    m.cache_write_1h += usage.cache_write_1h;
+                    m.unsplit_n += usage.unsplit_n;
                     m.tok_out += usage.tok_out;
                 }
                 None => self.models.push(usage),
@@ -496,7 +508,8 @@ impl History {
             }
         }
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out, ttft_ms
+            "SELECT model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out, ttft_ms,
+                    cache_write_1h
              FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{narrow}",
             table = self.scanned(range)?
         ))?;
@@ -509,7 +522,7 @@ impl History {
             let (sums, ttft) = cells
                 .entry((bucket_start(at, width_ms, offset_ms), model))
                 .or_default();
-            sums.add(at, is_error(r, 2)?, r, 3)?;
+            sums.add(at, is_error(r, 2)?, r, 3, 8)?;
             if let Some(ms) = opt_count(r, 7)? {
                 ttft.push(ms);
             }
@@ -526,6 +539,8 @@ impl History {
                     tok_in: sums.tok_in,
                     cache_read: sums.cache_read,
                     cache_write: sums.cache_write,
+                    cache_write_1h: sums.cache_write_1h,
+                    unsplit_n: sums.unsplit_n,
                     tok_out: sums.tok_out,
                     ttft_p50: nearest_rank(&ttft, 50),
                     ttft_p95: nearest_rank(&ttft, 95),
@@ -597,6 +612,8 @@ impl History {
                     tok_in: 0,
                     cache_read: 0,
                     cache_write: 0,
+                    cache_write_1h: 0,
+                    unsplit_n: 0,
                     tok_out: 0,
                     n_unknown: 0,
                     first_ms: u64::MAX,
@@ -609,6 +626,8 @@ impl History {
                     total.tok_in += sums.tok_in;
                     total.cache_read += sums.cache_read;
                     total.cache_write += sums.cache_write;
+                    total.cache_write_1h += sums.cache_write_1h;
+                    total.unsplit_n += sums.unsplit_n;
                     total.tok_out += sums.tok_out;
                     total.n_unknown += sums.n_unknown;
                     total.first_ms = total.first_ms.min(sums.first_ms);
@@ -619,6 +638,8 @@ impl History {
                         tok_in: sums.tok_in,
                         cache_read: sums.cache_read,
                         cache_write: sums.cache_write,
+                        cache_write_1h: sums.cache_write_1h,
+                        unsplit_n: sums.unsplit_n,
                         tok_out: sums.tok_out,
                     });
                 }
@@ -642,7 +663,7 @@ impl History {
         args.extend(extra);
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {key}model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out,
-                    ttft_ms
+                    ttft_ms, cache_write_1h
              FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{kept}",
             key = by.key_columns(),
             table = self.scanned(range)?
@@ -664,6 +685,7 @@ impl History {
                 is_error(r, model_at + 2)?,
                 r,
                 model_at + 3,
+                model_at + 8,
             )?;
             if let Some(ms) = opt_count(r, model_at + 7)? {
                 times.entry(key).or_default().push(ms);

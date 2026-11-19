@@ -69,7 +69,11 @@ pub(crate) struct Sums {
     pub(crate) tok_in: u64,
     pub(crate) cache_read: u64,
     pub(crate) cache_write: u64,
+    /// The one-hour part of `cache_write`, over the rows that recorded the split.
+    pub(crate) cache_write_1h: u64,
     pub(crate) tok_out: u64,
+    /// Rows with cache writes and no recorded split: their writes count at the five-minute rate.
+    pub(crate) unsplit_n: u64,
     /// Rows whose tokens are still unknown: their columns hold no counts for the sums.
     pub(crate) n_unknown: u64,
     pub(crate) first_ms: u64,
@@ -84,7 +88,9 @@ impl Default for Sums {
             tok_in: 0,
             cache_read: 0,
             cache_write: 0,
+            cache_write_1h: 0,
             tok_out: 0,
+            unsplit_n: 0,
             n_unknown: 0,
             first_ms: u64::MAX,
             last_ms: 0,
@@ -95,19 +101,25 @@ impl Default for Sums {
 impl Sums {
     /// Adds a row at `at` whose four token columns, from `first` on, are tokens_in, cache_read,
     /// cache_write and tokens_out. A row with no token counts joins the sums as zeros and
-    /// counts in `n_unknown`, so a reader can tell an empty group from an unknown one.
+    /// counts in `n_unknown`, so a reader can tell an empty group from an unknown one. Column
+    /// `one_hour_at` holds the row's cache_write_1h.
     pub(crate) fn add(
         &mut self,
         at: u64,
         err: bool,
         r: &SqlRow<'_>,
         first: usize,
+        one_hour_at: usize,
     ) -> rusqlite::Result<()> {
         self.n += 1;
         self.err += u64::from(err);
         self.tok_in += opt_count(r, first)?.unwrap_or(0);
         self.cache_read += opt_count(r, first + 1)?.unwrap_or(0);
-        self.cache_write += opt_count(r, first + 2)?.unwrap_or(0);
+        let cache_write = opt_count(r, first + 2)?.unwrap_or(0);
+        let one_hour = opt_count(r, one_hour_at)?;
+        self.cache_write += cache_write;
+        self.cache_write_1h += one_hour.unwrap_or(0);
+        self.unsplit_n += u64::from(cache_write > 0 && one_hour.is_none());
         self.tok_out += opt_count(r, first + 3)?.unwrap_or(0);
         self.n_unknown += u64::from(opt_count(r, first)?.is_none());
         self.first_ms = self.first_ms.min(at);
@@ -124,6 +136,8 @@ impl Sums {
         self.tok_in += other.tok_in;
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
+        self.cache_write_1h += other.cache_write_1h;
+        self.unsplit_n += other.unsplit_n;
         self.tok_out += other.tok_out;
         self.n_unknown += other.n_unknown;
         self.first_ms = self.first_ms.min(other.first_ms);

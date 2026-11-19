@@ -113,3 +113,30 @@ fn t5_a_request_with_unknown_tokens_counts_as_a_request_and_costs_nothing() {
         "{text}"
     );
 }
+
+#[test]
+fn x130_a_one_hour_split_costs_the_split_price() {
+    let home = TempHome::new();
+    let at = now();
+    store(
+        &home,
+        &[Row {
+            at_ms: at,
+            model: "claude-fable-5-2".into(),
+            lane: "zai".into(),
+            status: 200,
+            dur_ms: 1,
+            tokens_in: Some(300),
+            cache_read: Some(0),
+            cache_write: Some(300),
+            cache_write_1h: Some(200),
+            tokens_out: Some(0),
+            ..Row::default()
+        }],
+    );
+    let text = usage(&home, "zai");
+    assert!(
+        text.contains("Est. cost: today $0.0042 \u{b7} 7 days $0.0042 \u{b7} 30 days $0.0042"),
+        "{text}"
+    );
+}

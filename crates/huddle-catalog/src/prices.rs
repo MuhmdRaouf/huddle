@@ -2,7 +2,8 @@
 //! per million tokens. Claude models carry the API list rates: a Claude plan is flat-rate, so those
 //! prices say what the traffic would cost on the API (`is_api_equivalent`). A provider model with
 //! no cache write rate bills cache writes at zero, and no request conditions (tier, peak, fast
-//! mode, Haiku's over-100k-token rates) are read off this table.
+//! mode, Haiku's over-100k-token rates) are read off this table. A cache write is priced at the
+//! five-minute rate, and its one-hour part at the one-hour rate.
 
 /// The day the price pages were read, as the estimate line names it.
 pub const PRICES_RETRIEVED: &str = "2026-10-08";
@@ -18,6 +19,8 @@ pub struct Price {
     pub output: f64,
     pub cache_read: f64,
     pub cache_write: f64,
+    /// The rate for cache writes kept one hour; a model with one cache write rate repeats it.
+    pub cache_write_1h: f64,
     pub verified: bool,
 }
 
@@ -28,9 +31,14 @@ pub struct TokenCounts {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The part of `cache_write` kept one hour; the rest is kept five minutes.
+    pub cache_write_1h: u64,
 }
 
-/// Every priced model, by its catalog id.
+/// Every priced model, by its catalog id. The Claude rows, 5 minute and 1 hour cache writes
+/// included, are the list rates read on 2026-11-19 from
+/// https://platform.claude.com/docs/en/about-claude/pricing (Haiku 5.5: prompts up to 100k tokens).
+/// A provider model with one cache write rate repeats it as its 1 hour rate.
 static PRICES: [(&str, Price); 18] = [
     (
         "glm-5.3",
@@ -39,6 +47,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 4.4,
             cache_read: 0.26,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -49,6 +58,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 0.5,
             cache_read: 0.03,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -59,6 +69,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 1.25,
             cache_read: 0.075,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -69,6 +80,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 15.0,
             cache_read: 0.3,
             cache_write: 3.0,
+            cache_write_1h: 3.0,
             verified: true,
         },
     ),
@@ -79,6 +91,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 4.0,
             cache_read: 0.16,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -89,6 +102,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 1.2,
             cache_read: 0.006,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -99,6 +113,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 3.96,
             cache_read: 0.044,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -109,6 +124,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 1.2,
             cache_read: 0.06,
             cache_write: 0.0,
+            cache_write_1h: 0.0,
             verified: true,
         },
     ),
@@ -119,6 +135,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 1.2,
             cache_read: 0.06,
             cache_write: 0.375,
+            cache_write_1h: 0.375,
             verified: true,
         },
     ),
@@ -129,6 +146,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 2.4,
             cache_read: 0.06,
             cache_write: 0.375,
+            cache_write_1h: 0.375,
             verified: true,
         },
     ),
@@ -139,6 +157,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 6.0,
             cache_read: 0.2,
             cache_write: 2.5,
+            cache_write_1h: 2.5,
             verified: false,
         },
     ),
@@ -149,6 +168,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 0.47,
             cache_read: 0.015,
             cache_write: 0.19,
+            cache_write_1h: 0.19,
             verified: false,
         },
     ),
@@ -159,6 +179,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 40.0,
             cache_read: 0.2,
             cache_write: 10.0,
+            cache_write_1h: 16.0,
             verified: true,
         },
     ),
@@ -169,6 +190,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 50.0,
             cache_read: 0.25,
             cache_write: 12.5,
+            cache_write_1h: 20.0,
             verified: true,
         },
     ),
@@ -179,6 +201,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 20.0,
             cache_read: 0.2,
             cache_write: 5.0,
+            cache_write_1h: 8.0,
             verified: true,
         },
     ),
@@ -189,6 +212,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 10.0,
             cache_read: 0.1,
             cache_write: 2.5,
+            cache_write_1h: 4.0,
             verified: true,
         },
     ),
@@ -199,6 +223,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 0.5,
             cache_read: 0.01,
             cache_write: 0.125,
+            cache_write_1h: 0.2,
             verified: true,
         },
     ),
@@ -209,6 +234,7 @@ static PRICES: [(&str, Price); 18] = [
             output: 5.0,
             cache_read: 0.1,
             cache_write: 1.25,
+            cache_write_1h: 2.0,
             verified: true,
         },
     ),
@@ -251,7 +277,14 @@ pub fn cost_usd(model: &str, tokens: &TokenCounts) -> f64 {
     per_million(tokens.input, price.input)
         + per_million(tokens.output, price.output)
         + per_million(tokens.cache_read, price.cache_read)
-        + per_million(tokens.cache_write, price.cache_write)
+        + per_million(
+            tokens.cache_write.saturating_sub(tokens.cache_write_1h),
+            price.cache_write,
+        )
+        + per_million(
+            tokens.cache_write_1h.min(tokens.cache_write),
+            price.cache_write_1h,
+        )
 }
 
 /// One token count at its per-million rate.

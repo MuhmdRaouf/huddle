@@ -105,6 +105,7 @@ fn row_of(usage: &ModelUsage) -> Row {
             output: usage.tok_out,
             cache_read: usage.cache_read,
             cache_write: usage.cache_write,
+            cache_write_1h: usage.cache_write_1h,
         },
     }
 }

@@ -162,6 +162,7 @@ fn opus_cost() -> f64 {
             output: 100_000,
             cache_read: 1_000_000,
             cache_write: 0,
+            cache_write_1h: 0,
         },
     )
 }
