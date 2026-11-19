@@ -2,6 +2,8 @@
 
 pub mod budget;
 pub mod ids;
+pub mod parse;
+pub mod recorder;
 pub mod tap;
 
 use hyper::body::Bytes;

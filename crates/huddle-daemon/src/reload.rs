@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use huddle_config::capture::{self, CaptureSettings};
@@ -187,6 +187,8 @@ impl CaptureWatch {
 pub struct CaptureState {
     enabled: AtomicBool,
     settings: RwLock<CaptureSettings>,
+    /// The router's own flag, once the router exists; every poll's answer reaches it.
+    router_flag: OnceLock<Arc<AtomicBool>>,
 }
 
 impl CaptureState {
@@ -200,10 +202,20 @@ impl CaptureState {
         *self.settings.read().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Connects the router's capture flag: it takes the current answer now and every later one.
+    /// The first call wins.
+    pub fn bind(&self, flag: Arc<AtomicBool>) {
+        flag.store(self.enabled(), Ordering::Relaxed);
+        let _ = self.router_flag.set(flag);
+    }
+
     /// Stores a poll's settings; answers the flag it replaced.
     pub fn apply(&self, settings: CaptureSettings) -> bool {
         // A poisoned lock still holds a whole value.
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings;
+        if let Some(flag) = self.router_flag.get() {
+            flag.store(settings.enabled, Ordering::Relaxed);
+        }
         self.enabled.swap(settings.enabled, Ordering::Relaxed)
     }
 }
@@ -498,5 +510,33 @@ mod tests {
         assert_eq!(lines.borrow().len(), 1, "one line per distinct error");
         write_config(&path, "[capture]\nenabled = true\n");
         assert!(watch.tick(&log).enabled);
+    }
+
+    #[test]
+    fn x106_applying_capture_settings_moves_the_routers_flag_both_ways() {
+        let state = CaptureState::default();
+        state.apply(CaptureSettings {
+            enabled: true,
+            ..CaptureSettings::default()
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        state.bind(Arc::clone(&flag));
+        assert!(
+            flag.load(Ordering::Relaxed),
+            "binding takes the current answer"
+        );
+        state.apply(CaptureSettings::default());
+        assert!(
+            !flag.load(Ordering::Relaxed),
+            "turning capture off needs no restart"
+        );
+        state.apply(CaptureSettings {
+            enabled: true,
+            ..CaptureSettings::default()
+        });
+        assert!(
+            flag.load(Ordering::Relaxed),
+            "turning capture on needs no restart"
+        );
     }
 }

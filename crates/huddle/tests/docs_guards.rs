@@ -186,3 +186,36 @@ fn x96_d12_names_every_column() {
         }
     }
 }
+
+#[test]
+fn x106_the_docs_say_where_text_lives() {
+    let decisions = doc("docs/DECISIONS.md");
+    let d12 = decisions
+        .split("\n## ")
+        .find(|section| section.starts_with("D12"))
+        .expect("DECISIONS has a D12 section");
+    for (name, text) in [
+        ("docs/DECISIONS.md D12", d12.to_string()),
+        ("AGENTS.md", doc("AGENTS.md")),
+        ("docs/USAGE.md", doc("docs/USAGE.md")),
+        ("README.md", doc("README.md")),
+    ] {
+        assert!(text.contains("text.db"), "{name} does not name text.db");
+    }
+    for name in [
+        "AGENTS.md",
+        "docs/DECISIONS.md",
+        "docs/USAGE.md",
+        "README.md",
+    ] {
+        for line in doc(name)
+            .lines()
+            .filter(|line| line.to_lowercase().contains("no prompt"))
+        {
+            assert!(
+                line.contains("text.db"),
+                "{name}: a line says no prompt without naming text.db: {line}"
+            );
+        }
+    }
+}

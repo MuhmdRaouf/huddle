@@ -76,7 +76,8 @@ Inside Claude Code the plugin's commands run the words for you. The launcher ans
 | `~/.local/bin/huddle` | `setup --install`: a link to `~/.local/share/huddle/bin/huddle`; it never replaces a file that is not its own link | Your terminal's `PATH`; `uninstall` removes it |
 | `~/.local/share/huddle/ca/` | `setup --install`, or the daemon's first start: `huddle-ca.pem` and `huddle-ca-key.pem`, the local CA | Claude Code through `NODE_EXTRA_CA_CERTS`, the daemon's leaf signer |
 | `~/.cache/huddle/` | The launcher: the download in flight and `build.log` of a local build | You, when a build fails |
-| `~/.local/state/huddle/huddle.db` | The daemon: one row per finished request (no prompt, key or header value), pruned past `keep_days` | `provider <p> usage`, the dashboard's history views |
+| `~/.local/state/huddle/huddle.db` | The daemon: one row per finished request (no prompt, key or header value; text is in `text.db` below), pruned past `keep_days` | `provider <p> usage`, the dashboard's history views |
+| `~/.local/state/huddle/text/text.db` | The daemon, only with capture on (off by default): each captured request's system prompt, tools, messages and answer, each distinct message once (file 0600, folder 0700), pruned past `[capture] keep_days` (7) or `max_mb` (2048) | `GET /huddle-router/text`, the request drawer |
 | `~/.local/state/huddle/router.log` | The daemon: every line, rolled at 4 MB, five older files (`.1` to `.5`) | `router log --requests`, you when the router misbehaves |
 | `~/.local/state/huddle/router-events.log` | The daemon, the stop word and the hooks: event lines only, rolled at 1 MB, five older files | `router log` |
 | `$XDG_RUNTIME_DIR/huddle/` (else `~/.local/state/huddle/run/`) | The daemon: `router.toml` (pid, port, version, binary, start time), `router.lock`, `handover.sock` | `router start`, `status`, `stop` |

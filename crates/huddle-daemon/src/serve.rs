@@ -26,6 +26,7 @@ use huddle_history::History;
 use huddle_mcp::Machine;
 use huddle_procs::fds;
 use huddle_procs::live::start_token;
+use huddle_router::capture::recorder::RecorderSink;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
 use huddle_router::health::FdGauge;
@@ -530,6 +531,10 @@ async fn engine(
         log(format!("huddle-router: capture ids off: {error}"));
         None
     });
+    let recorder = Arc::new(RecorderSink::new(
+        huddle_history::text_path(&paths.state_dir),
+        Arc::clone(&log),
+    ));
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
@@ -537,7 +542,7 @@ async fn engine(
             port,
             anthropic_url,
             log: Arc::clone(&log),
-            history: Some(history.clone()),
+            history: Some(recorder.tee(Some(history.clone()))),
             dashboard_hosts: Arc::clone(&dashboard.hosts),
             mcp: Some(mcp_mount(
                 &version,
@@ -557,6 +562,8 @@ async fn engine(
     if let Some(boot) = boot {
         router.set_capture_boot(boot);
     }
+    router.set_capture_sink(recorder);
+    capture_now.bind(router.capture_flag());
     // The lines logged before the router existed join the dashboard's recent events, and the
     // lines after them reach it through the router's own log.
     for line in took_over.iter().chain([&start_line]) {

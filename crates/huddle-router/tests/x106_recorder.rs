@@ -1,0 +1,360 @@
+//! X106: with capture on, a finished request's system prompt, tools, messages and answer are in
+//! `text.db`, each distinct message once. With capture off the folder is never created.
+
+use huddle_config::{env::Env, paths::Paths};
+use huddle_history::{FetchedText, Row, TextStore, text_path};
+use huddle_router::{
+    capture::{
+        CaptureMsg, CaptureSink,
+        recorder::{Limits, RecorderSink},
+    },
+    dispatch::{Router, RouterConfig},
+    live::HistorySink,
+    server::{ServerLimits, bind, serve},
+};
+use huddle_testkit::{
+    fake_upstream::{FakeUpstream, Step},
+    temp_home::TempHome,
+};
+use hyper::{Uri, body::Bytes};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::watch,
+};
+
+const STEP: Duration = Duration::from_secs(10);
+const KEY: &str = "test-key-test-key-1234";
+
+#[derive(Default)]
+struct Rows(Mutex<Vec<Row>>);
+
+impl HistorySink for Rows {
+    fn finished(&self, row: Row) {
+        self.0.lock().unwrap().push(row);
+    }
+
+    fn credited(&self, _credits: Vec<huddle_history::Credit>) {}
+}
+
+struct Rig {
+    port: u16,
+    rows: Arc<Rows>,
+    sink: Arc<RecorderSink>,
+    text: PathBuf,
+    state: PathBuf,
+    _stop: watch::Sender<bool>,
+    _home: TempHome,
+}
+
+async fn rig(capture: bool, limits: Limits, anthropic: FakeUpstream, zai: FakeUpstream) -> Rig {
+    let home = TempHome::new();
+    let root = home.root().to_str().expect("utf8").to_string();
+    let zai_url = zai.url();
+    let env = Env::with(&[
+        ("HOME", root.as_str()),
+        ("ZAI_ROUTER_URL", zai_url.as_str()),
+        ("ZAI_API_KEY", KEY),
+    ]);
+    let paths = Paths::from_env(&env).expect("paths");
+    let text = text_path(&paths.state_dir);
+    let state = paths.state_dir.clone();
+    let sink = Arc::new(RecorderSink::with_limits(
+        text.clone(),
+        Arc::new(|_| {}),
+        limits,
+    ));
+    let rows = Arc::new(Rows::default());
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let router = Router::new(
+        RouterConfig {
+            env,
+            paths,
+            port,
+            anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
+            log: Arc::new(|_| {}),
+            history: Some(sink.tee(Some(rows.clone()))),
+            dashboard_hosts: Arc::new(Vec::new),
+            mcp: None,
+        },
+        &["zai".to_string()],
+    );
+    router
+        .capture_flag()
+        .store(capture, std::sync::atomic::Ordering::Relaxed);
+    router.set_capture_boot(1);
+    router.set_capture_sink(sink.clone());
+    let (stop, rx) = watch::channel(false);
+    let handler = router.handler(None);
+    tokio::spawn(async move {
+        serve(listener, handler, ServerLimits::default(), rx)
+            .await
+            .expect("serve")
+    });
+    std::mem::forget(anthropic);
+    std::mem::forget(zai);
+    Rig {
+        port,
+        rows,
+        sink,
+        text,
+        state,
+        _stop: stop,
+        _home: home,
+    }
+}
+
+fn idle() -> impl std::future::Future<Output = FakeUpstream> {
+    FakeUpstream::start(|_, _| Step::answer(200, "x"))
+}
+
+async fn post(rig: &Rig, body: &str) {
+    tokio::time::timeout(STEP, async {
+        let mut stream = TcpStream::connect(("127.0.0.1", rig.port))
+            .await
+            .expect("connect");
+        let head = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            rig.port,
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.expect("write");
+        let mut out = Vec::new();
+        let _ = stream.read_to_end(&mut out).await;
+    })
+    .await
+    .expect("the request finished in time");
+}
+
+async fn row(rig: &Rig, index: usize) -> Row {
+    let deadline = Instant::now() + STEP;
+    loop {
+        if let Some(row) = rig.rows.0.lock().unwrap().get(index).cloned() {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "no history row {index}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The stored text of a row's capture, once it is there.
+async fn stored(rig: &Rig, row: &Row) -> FetchedText {
+    let capture = row.capture.expect("the row has a capture id");
+    let deadline = Instant::now() + STEP;
+    loop {
+        if let Ok(store) = TextStore::open_read(&rig.text)
+            && let Ok(Some(text)) = store.get(capture)
+        {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "no text stored for {capture}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn json_of(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).expect("a JSON element")
+}
+
+fn turn(messages: Vec<Value>) -> String {
+    json!({
+        "model": "glm-5.3",
+        "system": [{"type": "text", "text": "be brief"}],
+        "tools": [{"name": "read", "input_schema": {"type": "object"}}],
+        "messages": messages,
+    })
+    .to_string()
+}
+
+fn user(text: &str) -> Value {
+    json!({"role": "user", "content": [{"type": "text", "text": text}]})
+}
+
+#[tokio::test]
+async fn x106_a_request_and_its_answer_land_in_text_db() {
+    let zai =
+        FakeUpstream::start(|_, _| Step::answer(200, r#"{"type":"message","content":[]}"#)).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    post(&r, &turn(vec![user("hello"), user("again")])).await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    assert_eq!(text.system.len(), 1);
+    assert_eq!(json_of(&text.system[0])["text"], "be brief");
+    assert_eq!(text.tools.len(), 1);
+    assert_eq!(json_of(&text.tools[0])["name"], "read");
+    assert_eq!(text.messages.len(), 2);
+    assert_eq!(json_of(&text.messages[1]), user("again"));
+    assert_eq!(
+        text.answer,
+        vec![br#"{"type":"message","content":[]}"#.to_vec()]
+    );
+    assert_eq!(text.flags, 0);
+    assert_eq!(text.at_ms, row.at_ms, "the text carries its row's own time");
+}
+
+#[tokio::test]
+async fn x106_a_message_in_the_next_turn_is_stored_once() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    let first = user("the first message");
+    post(&r, &turn(vec![first.clone()])).await;
+    let one = row(&r, 0).await;
+    stored(&r, &one).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // The next turn resends the first message with a cache mark on it and adds one.
+    let mut marked = first.clone();
+    marked["content"][0]["cache_control"] = json!({"type": "ephemeral"});
+    post(&r, &turn(vec![marked, user("the second message")])).await;
+    let two = row(&r, 1).await;
+    let second = stored(&r, &two).await;
+    assert_eq!(
+        json_of(&second.messages[0]),
+        first,
+        "the mark is not stored"
+    );
+    // Dropping the first text leaves its system, tools and first message in use by the second:
+    // only its own answer part goes, so the shared parts were stored once.
+    let mut store = TextStore::open(&r.text).expect("open");
+    let report = store
+        .prune(i64::try_from(two.at_ms).expect("ms"), u64::MAX)
+        .expect("prune");
+    assert_eq!(
+        (report.texts, report.parts),
+        (1, 0),
+        "answers are identical here: one part"
+    );
+}
+
+#[tokio::test]
+async fn x106_a_non_json_body_is_stored_raw_with_its_flag() {
+    let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), anthropic, idle().await).await;
+    post(&r, "this is not json").await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    assert_eq!(text.flags & 8, 8);
+    assert_eq!(text.messages, vec![b"this is not json".to_vec()]);
+    assert!(text.system.is_empty() && text.tools.is_empty());
+}
+
+#[tokio::test]
+async fn x106_a_dropped_capture_says_so_and_keeps_what_arrived() {
+    // The budget fits the request and not the answer, so the capture is dropped at the answer.
+    let body = turn(vec![user("hello")]);
+    let answer = "a".repeat(4096);
+    let zai = FakeUpstream::start(move |_, _| Step::answer(200, answer.clone())).await;
+    let limits = Limits {
+        budget: body.len() as u64 + 100,
+        ..Limits::default()
+    };
+    let r = rig(true, limits, idle().await, zai).await;
+    post(&r, &body).await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    assert_eq!(text.flags & 1, 1, "the record says it is incomplete");
+    assert_eq!(json_of(&text.messages[0]), user("hello"));
+    assert!(text.answer.is_empty());
+}
+
+#[tokio::test]
+async fn x106_the_budget_is_released_after_each_text() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    for _ in 0..3 {
+        post(&r, &turn(vec![user("hello")])).await;
+    }
+    let last = row(&r, 2).await;
+    stored(&r, &last).await;
+    let deadline = Instant::now() + STEP;
+    while r.sink.budget().used() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the budget holds {}",
+            r.sink.budget().used()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn x106_off_never_creates_the_text_folder() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(false, Limits::default(), idle().await, zai).await;
+    post(&r, &turn(vec![user("hello")])).await;
+    row(&r, 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !r.state.join("text").exists(),
+        "capture off created the text folder"
+    );
+}
+
+#[tokio::test]
+async fn x106_a_pending_capture_with_no_end_is_cleaned_up() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let limits = Limits {
+        end_wait: Duration::from_millis(200),
+        row_wait: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let r = rig(false, limits, idle().await, zai).await;
+    // A request that never gets an answer: its bytes come back and no text is stored for it.
+    assert!(r.sink.budget().take(11));
+    r.sink.send(CaptureMsg::Request {
+        capture: 5,
+        data: Bytes::from_static(b"hello world"),
+    });
+    // The same, with its history row in: the record is closed as incomplete.
+    assert!(r.sink.budget().take(2));
+    r.sink.send(CaptureMsg::Request {
+        capture: 6,
+        data: Bytes::from_static(b"{}"),
+    });
+    r.sink.tee(None).finished(Row {
+        at_ms: 1_000,
+        capture: Some(6),
+        ..Row::default()
+    });
+    let deadline = Instant::now() + STEP;
+    while r.sink.budget().used() != 0 {
+        assert!(Instant::now() < deadline, "the bytes were never released");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let store = TextStore::open_read(&r.text).expect("open");
+    assert!(store.get(5).expect("get").is_none(), "no row, no text");
+    let closed = store
+        .get(6)
+        .expect("get")
+        .expect("the row's capture is stored");
+    assert_eq!(closed.flags & 1, 1);
+    assert_eq!(closed.at_ms, 1_000);
+}
+
+#[tokio::test]
+async fn x106_a_lane_error_that_is_not_captured_leaves_no_key_in_text_db() {
+    let mut big = format!("bad key {KEY} in request ");
+    big.extend((0..200_000u32).map(|n| char::from(b'a' + (n % 26) as u8)));
+    let zai = FakeUpstream::start(move |_, _| Step::answer(500, big.clone())).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    post(&r, &turn(vec![user("hello")])).await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    let all: Vec<&Vec<u8>> = [&text.system, &text.tools, &text.messages, &text.answer]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(
+        all.iter()
+            .all(|part| !part.windows(KEY.len()).any(|w| w == KEY.as_bytes())),
+        "the key reached text.db"
+    );
+    assert!(text.answer.is_empty());
+    assert_eq!(text.flags & 1, 1);
+}
