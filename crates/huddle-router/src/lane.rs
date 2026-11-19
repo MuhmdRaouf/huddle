@@ -86,6 +86,11 @@ impl Lane {
     }
 
     /// The provider this lane serves.
+    /// The lane's key when one is kept, without a lookup.
+    pub fn held_key(&self) -> Option<String> {
+        self.keys.held().map(|key| key.expose().to_owned())
+    }
+
     pub fn provider(&self) -> &'static Provider {
         self.provider
     }

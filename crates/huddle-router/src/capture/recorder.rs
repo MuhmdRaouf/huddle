@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::budget::Budget;
 use super::parse::split_value;
+use super::redact::redact;
 use super::shape::shape_of;
 use super::zip::pack;
 use super::{CaptureMsg, CaptureSink, TOTAL_BYTES};
@@ -98,9 +99,13 @@ impl Msg {
     }
 }
 
+/// The keys the router holds right now; the recorder redacts each of them from a stored text.
+pub type HeldKeys = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// What the sink and its thread share.
 struct Shared {
     budget: Budget,
+    keys: HeldKeys,
     /// Captures that lost a message to a full or closed queue.
     lost: Mutex<Lost>,
     log: Logger,
@@ -173,14 +178,20 @@ pub struct RecorderSink {
 }
 
 impl RecorderSink {
-    pub fn new(path: PathBuf, log: Logger) -> RecorderSink {
-        RecorderSink::with_limits(path, log, Limits::default())
+    pub fn new(path: PathBuf, log: Logger, keys: HeldKeys) -> RecorderSink {
+        RecorderSink::with_keys(path, log, Limits::default(), keys)
     }
 
+    /// A sink that holds no key to redact: for tests of the queue and its limits.
     pub fn with_limits(path: PathBuf, log: Logger, limits: Limits) -> RecorderSink {
+        RecorderSink::with_keys(path, log, limits, Arc::new(Vec::new))
+    }
+
+    fn with_keys(path: PathBuf, log: Logger, limits: Limits, keys: HeldKeys) -> RecorderSink {
         RecorderSink {
             shared: Arc::new(Shared {
                 budget: Budget::new(limits.budget),
+                keys,
                 lost: Mutex::default(),
                 log,
             }),
@@ -482,12 +493,13 @@ impl Recorder {
             let shape = parsed
                 .as_ref()
                 .map(|value| shape_of(value, if incomplete { &[] } else { &answer }));
+            let keys = (self.shared.keys)();
             let body = Body {
                 request,
                 answer,
                 parsed,
             };
-            let text = build(capture, at_ms, &record, incomplete, body);
+            let text = build(capture, at_ms, &record, incomplete, body, &keys);
             self.put(&text);
             if let Some(shape) = shape {
                 self.keep_shape(capture, shape);
@@ -593,9 +605,16 @@ struct Body {
     parsed: Option<Value>,
 }
 
-/// The record as the store keeps it: each element hashed with SHA-256 on its plain bytes, each
-/// distinct body packed and stored once.
-fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool, body: Body) -> StoredText {
+/// The record as the store keeps it: each element redacted, then hashed with SHA-256 on its
+/// redacted plain bytes, each distinct body packed and stored once.
+fn build(
+    capture: u64,
+    at_ms: u64,
+    record: &Record,
+    incomplete: bool,
+    body: Body,
+    keys: &[String],
+) -> StoredText {
     let mut text = StoredText {
         capture,
         at_ms,
@@ -604,7 +623,8 @@ fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool, body: Body
             | (if record.encoded { FLAG_ENCODED } else { 0 }),
         ..StoredText::default()
     };
-    let add = |parts: &mut Vec<(Hash, StoredPart)>, list: &mut Vec<Hash>, plain: Vec<u8>| {
+    let add = |parts: &mut Vec<(Hash, StoredPart)>, list: &mut Vec<Hash>, body: Vec<u8>| {
+        let plain = redact(&body, keys);
         let hash = hash_of(&plain);
         if !parts.iter().any(|(known, _)| *known == hash) {
             let (body, z) = pack(&plain);
@@ -661,6 +681,7 @@ mod tests {
         let log: Logger = Arc::new(move |line| sink.lock().unwrap().push(line));
         let shared = Arc::new(Shared {
             budget: Budget::new(limit),
+            keys: Arc::new(Vec::new),
             lost: Mutex::default(),
             log,
         });

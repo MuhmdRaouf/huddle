@@ -599,6 +599,16 @@ impl Router {
             .collect()
     }
 
+    /// The keys the enabled lanes keep. Nothing here starts a key lookup.
+    pub fn held_keys(&self) -> Vec<String> {
+        self.lanes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|lane| lane.held_key())
+            .collect()
+    }
+
     /// Swaps the lanes for the given enabled providers. An empty list changes nothing: the old
     /// lanes keep serving. A lane that stays enabled keeps its state, so its key cache
     /// survives; only lanes for newly enabled providers are built. A request already routed

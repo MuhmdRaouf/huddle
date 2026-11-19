@@ -1,0 +1,301 @@
+//! The seatbelt on stored text: known secret shapes and the router's own keys become
+//! `[redacted]` before a part is hashed and kept. It cannot catch a password with no prefix,
+//! personal data, or a secret split by JSON escapes.
+
+const MASK: &[u8] = b"[redacted]";
+
+/// The fewest characters a run after a prefix needs to count, so ordinary words do not match.
+const MIN_RUN: usize = 8;
+
+const BEGIN: &[u8] = b"-----BEGIN ";
+const KEY_TAIL: &[u8] = b"PRIVATE KEY-----";
+const END: &[u8] = b"-----END ";
+const DASHES: &[u8] = b"-----";
+
+/// The most bytes between `-----BEGIN ` and the `-----` that closes the header line.
+const HEADER_WINDOW: usize = 64;
+
+/// The most bytes searched after a header for its `-----END `.
+const BLOCK_WINDOW: usize = 16 * 1024;
+
+/// Prefixes whose token is the run `[A-Za-z0-9._-]` after them.
+const PREFIXES: [&[u8]; 13] = [
+    b"sk-ant-",
+    b"sk-",
+    b"ghp_",
+    b"gho_",
+    b"github_pat_",
+    b"glpat-",
+    b"AKIA",
+    b"ASIA",
+    b"xoxa-",
+    b"xoxb-",
+    b"xoxp-",
+    b"xoxr-",
+    b"AIza",
+];
+
+const BEARER: &[u8] = b"Bearer ";
+const JWT: &[u8] = b"eyJ";
+
+/// `part` with every occurrence of a key in `keys` and every known secret shape replaced.
+pub fn redact(part: &[u8], keys: &[String]) -> Vec<u8> {
+    let mut bytes = part.to_vec();
+    for key in keys.iter().filter(|key| !key.is_empty()) {
+        bytes = replace_all(&bytes, key.as_bytes());
+    }
+    shapes(&bytes)
+}
+
+fn replace_all(body: &[u8], needle: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = find(rest, needle) {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(MASK);
+        rest = &rest[at + needle.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let last_start = haystack.len().checked_sub(needle.len())?;
+    (0..=last_start).find(|&at| haystack[at] == first && haystack[at..].starts_with(needle))
+}
+
+/// One pass: at each position the first shape that matches ends at `end`, and the whole span
+/// becomes the mask.
+fn shapes(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut at = 0;
+    let mut scan = EndScan::default();
+    while at < body.len() {
+        match shape_end(body, at, &mut scan) {
+            Some(end) => {
+                out.extend_from_slice(MASK);
+                at = end;
+            }
+            None => {
+                out.push(body[at]);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
+    let rest = &body[at..];
+    if rest.starts_with(BEGIN) {
+        return key_block_end(body, at, scan);
+    }
+    // A shape starts at a word edge: `task-runner-config` holds `sk-` and is not a key.
+    let before = at.checked_sub(1).map(|prev| body[prev]);
+    if before.is_some_and(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if rest.starts_with(JWT) {
+        // A `-` or `_` before `eyJ` is inside a base64url run, whose scan already failed.
+        if matches!(before, Some(b'-' | b'_')) {
+            return None;
+        }
+        return jwt_end(rest).map(|len| at + len);
+    }
+    if rest.starts_with(BEARER) {
+        return run_end(rest, BEARER.len(), is_base64ish).map(|len| at + len);
+    }
+    PREFIXES
+        .iter()
+        .find(|prefix| rest.starts_with(prefix))
+        .and_then(|prefix| run_end(rest, prefix.len(), is_token))
+        .map(|len| at + len)
+}
+
+fn is_token(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+fn is_base64ish(byte: u8) -> bool {
+    is_token(byte) || matches!(byte, b'+' | b'/' | b'=' | b'~')
+}
+
+/// The length of `rest` through its run after `skip` bytes, when the run holds `MIN_RUN`.
+fn run_end(rest: &[u8], skip: usize, member: fn(u8) -> bool) -> Option<usize> {
+    let run = rest[skip..]
+        .iter()
+        .take_while(|&&byte| member(byte))
+        .count();
+    (run >= MIN_RUN).then_some(skip + run)
+}
+
+/// `eyJ<run>.<run>.<run>`: three non-empty runs of base64url, at least `MIN_RUN` bytes in all.
+fn jwt_end(rest: &[u8]) -> Option<usize> {
+    let member = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    let mut end = 0;
+    for part in 0..3 {
+        if part > 0 {
+            if rest.get(end) != Some(&b'.') {
+                return None;
+            }
+            end += 1;
+        }
+        let run = rest[end..].iter().take_while(|&&byte| member(byte)).count();
+        if run == 0 {
+            return None;
+        }
+        end += run;
+    }
+    (end >= MIN_RUN).then_some(end)
+}
+
+/// Where the search for a block's end has already looked, so headers that follow one another
+/// never search the same bytes twice.
+#[derive(Default)]
+struct EndScan {
+    /// No `-----END ` starts before this offset of the body.
+    no_end_before: usize,
+}
+
+/// The end offset of a key block at `at`: its header, `-----BEGIN ... PRIVATE KEY-----` on one
+/// line, through the `-----END ...-----` within `BLOCK_WINDOW`. A header with no end in the window
+/// is masked alone; text that only starts like a header (a certificate) is none.
+fn key_block_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
+    let start = at + BEGIN.len();
+    let window = &body[start..body.len().min(start + HEADER_WINDOW)];
+    let line = window
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .or_else(|| find(window, b"\\n"))
+        .map_or(window, |stop| &window[..stop]);
+    let dashes = find(line, DASHES)?;
+    if !line[..dashes].ends_with(&KEY_TAIL[..KEY_TAIL.len() - DASHES.len()]) {
+        return None;
+    }
+    let header = start + dashes + DASHES.len();
+    let from = header.max(scan.no_end_before);
+    let limit = body.len().min(header + BLOCK_WINDOW);
+    let Some(end) = body.get(from..limit).and_then(|span| find(span, END)) else {
+        scan.no_end_before = scan.no_end_before.max(limit);
+        return Some(header);
+    };
+    let closing = from + end + END.len();
+    let tail = &body[closing..body.len().min(closing + HEADER_WINDOW)];
+    Some(find(tail, DASHES).map_or(header, |close| closing + close + DASHES.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Split so this file holds no literal key header.
+    const KIND: &str = concat!("PRIVATE", " KEY");
+    const OPEN: &str = concat!("-----", "BEGIN ");
+    const CLOSE: &str = concat!("-----", "END ");
+    const TAIL: &str = "AbCdEfGhIjKlMnOpQrSt";
+
+    fn run(text: &str, keys: &[String]) -> String {
+        String::from_utf8(redact(text.as_bytes(), keys)).expect("utf8")
+    }
+
+    #[test]
+    fn x108_each_prefix_is_redacted() {
+        for prefix in [
+            "sk-ant-",
+            "sk-",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "glpat-",
+            "AKIA",
+            "ASIA",
+            "xoxa-",
+            "xoxb-",
+            "xoxp-",
+            "xoxr-",
+            "AIza",
+            "Bearer ",
+        ] {
+            let text = format!("before {prefix}{TAIL} after");
+            assert_eq!(run(&text, &[]), "before [redacted] after", "{prefix}");
+        }
+        let jwt = format!("token eyJ{TAIL}.{TAIL}.{TAIL} end");
+        assert_eq!(run(&jwt, &[]), "token [redacted] end");
+    }
+
+    #[test]
+    fn x108_a_short_run_is_left_alone() {
+        for text in ["sk-x", "AKIA", "see sk-abc", "Bearer short", "eyJ.a.b"] {
+            assert_eq!(run(text, &[]), text);
+        }
+    }
+
+    #[test]
+    fn x108_a_word_that_contains_a_prefix_is_left_alone() {
+        let text = "the risk-assessment-framework and task-runner-config";
+        assert_eq!(run(text, &[]), text);
+    }
+
+    #[test]
+    fn x108_a_private_key_block_is_redacted_whole() {
+        let block = format!("{OPEN}RSA {KIND}-----\nMIIEowIBAAKCAQEA\nabc\n{CLOSE}RSA {KIND}-----");
+        assert_eq!(run(&format!("a {block} b"), &[]), "a [redacted] b");
+        let escaped = block.replace('\n', "\\n");
+        assert_eq!(run(&format!("\"{escaped}\""), &[]), "\"[redacted]\"");
+    }
+
+    #[test]
+    fn x108_a_private_key_header_without_its_end_loses_the_header_only() {
+        let text = format!("{OPEN}{KIND}----- then text");
+        assert_eq!(run(&text, &[]), "[redacted] then text");
+    }
+
+    #[test]
+    fn x108_the_held_key_is_redacted_everywhere_it_appears() {
+        let key = "plain-key-without-a-prefix".to_string();
+        let text = format!("{key} and {key}, once more {key}");
+        assert_eq!(
+            run(&text, &[key, String::new()]),
+            "[redacted] and [redacted], once more [redacted]"
+        );
+    }
+
+    #[test]
+    fn x108_ordinary_text_is_unchanged() {
+        let text = "fn main() {\n    let sk = 3; // task-queue: key=value, Bearer of news\n    println!(\"AKIA is a prefix, eyJ too\");\n}\nProse with ünïcode — and -----dashes-----.\n";
+        assert_eq!(redact(text.as_bytes(), &[]), text.as_bytes());
+    }
+
+    #[test]
+    fn x108_a_certificate_before_a_key_is_kept() {
+        let text = format!(
+            "{OPEN}CERTIFICATE-----\nMIIC\n{CLOSE}CERTIFICATE-----\n{OPEN}{KIND}-----\nabc\n{CLOSE}{KIND}-----"
+        );
+        assert_eq!(
+            run(&text, &[]),
+            format!("{OPEN}CERTIFICATE-----\nMIIC\n{CLOSE}CERTIFICATE-----\n[redacted]")
+        );
+    }
+
+    fn within_ten_seconds(body: &[u8]) {
+        let started = std::time::Instant::now();
+        let _ = redact(body, &[]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn x108_many_begin_headers_stay_linear() {
+        let header = format!("{OPEN}{KIND}-----");
+        within_ten_seconds(header.repeat(2 * 1024 * 1024 / header.len()).as_bytes());
+        let bare = format!("{OPEN}RSA ");
+        within_ten_seconds(bare.repeat(2 * 1024 * 1024 / bare.len()).as_bytes());
+    }
+
+    #[test]
+    fn x108_a_near_match_jwt_body_stays_linear() {
+        within_ten_seconds("eyJ-".repeat(512 * 1024).as_bytes());
+        within_ten_seconds("eyJ_".repeat(512 * 1024).as_bytes());
+        within_ten_seconds("eyJ.a.".repeat(350 * 1024).as_bytes());
+    }
+}

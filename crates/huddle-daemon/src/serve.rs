@@ -8,7 +8,7 @@ use std::io;
 use std::net::TcpListener;
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use huddle_catalog::providers::provider_ids;
@@ -536,10 +536,23 @@ async fn engine(
         log(format!("huddle-router: capture ids off: {error}"));
         None
     });
+    // The recorder asks the router for its held keys; the router is built after the recorder, so
+    // the link is a weak one filled in below.
+    let key_source: Arc<OnceLock<Weak<Router>>> = Arc::new(OnceLock::new());
+    let held_keys = {
+        let key_source = Arc::clone(&key_source);
+        Arc::new(move || {
+            key_source
+                .get()
+                .and_then(Weak::upgrade)
+                .map_or_else(Vec::new, |router| router.held_keys())
+        })
+    };
     let recorder = Arc::new(
         RecorderSink::new(
             huddle_history::text_path(&paths.state_dir),
             Arc::clone(&log),
+            held_keys,
         )
         .write_shapes_to(history_db.clone()),
     );
@@ -570,6 +583,7 @@ async fn engine(
     if let Some(boot) = boot {
         router.set_capture_boot(boot);
     }
+    let _ = key_source.set(Arc::downgrade(&router));
     router.set_capture_sink(recorder);
     capture_now.bind(router.capture_flag());
     // The lines logged before the router existed join the dashboard's recent events, and the

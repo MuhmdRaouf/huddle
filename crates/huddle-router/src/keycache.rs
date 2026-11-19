@@ -113,6 +113,14 @@ impl KeyCache {
         }
     }
 
+    /// The kept key, or none. It never starts or joins a lookup.
+    pub fn held(&self) -> Option<Arc<SecretString>> {
+        match &lock(&self.state).held {
+            Some(KeyAnswer::Found(key)) => Some(Arc::clone(key)),
+            _ => None,
+        }
+    }
+
     /// Forgets a kept key. A lookup in flight keeps its place.
     pub fn clear(&self) {
         lock(&self.state).held = None;
@@ -286,6 +294,29 @@ mod tests {
         for _ in 0..3 {
             assert!(matches!(cache.get(KEY_BUDGET).await, KeyAnswer::Found(_)));
         }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn x108_held_key_never_starts_a_lookup() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cache = KeyCache::new(
+            sources(
+                None,
+                None,
+                counted(Arc::clone(&calls), Some("kept-key-kept-key")),
+            ),
+            STORE_SHARE,
+        );
+        assert!(cache.held().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(matches!(cache.get(KEY_BUDGET).await, KeyAnswer::Found(_)));
+        assert_eq!(
+            cache.held().map(|k| k.expose().to_owned()).as_deref(),
+            Some("kept-key-kept-key")
+        );
+        cache.clear();
+        assert!(cache.held().is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
