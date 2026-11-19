@@ -136,6 +136,14 @@ fn stream_answer(text: &str) -> Vec<String> {
                 r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{text}"}}}}"#
             ),
         ),
+        // A second delta long enough that the joined text is stored packed.
+        event(
+            "content_block_delta",
+            format!(
+                r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{}"}}}}"#,
+                " the router joins the deltas of one block.".repeat(10)
+            ),
+        ),
         event(
             "content_block_stop",
             r#"{"type":"content_block_stop","index":0}"#.to_string(),
@@ -638,4 +646,108 @@ fn x115_the_canary_is_found_in_text_db_after_unpacking_and_nowhere_else() {
         })
         .collect();
     assert!(elsewhere.is_empty(), "the canary reached {elsewhere:?}");
+}
+
+/// A fake zai that streams `frames` as an event stream.
+fn streaming_zai(frames: Vec<String>) -> FakeUpstream {
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(FakeUpstream::start(move |_, _| {
+            Step::sse(frames.clone(), Duration::from_millis(5))
+        }))
+}
+
+#[test]
+fn x146_a_canary_split_over_frames_never_reaches_text_db() {
+    // A made-up `sk-ant-` shape: a fixed front, then repeated letters unique to this run.
+    let tail = format!("{}QQQQRRRRSSSS", std::process::id());
+    let pieces = [
+        "sk-ant-api03-".to_string(),
+        tail[..8].to_string(),
+        tail[8..].to_string(),
+    ];
+    let key = pieces.concat();
+    let event = |name: &str, data: String| format!("event: {name}\ndata: {data}\n\n");
+    let mut frames = vec![event(
+        "content_block_start",
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#
+            .to_string(),
+    )];
+    frames.extend(pieces.iter().map(|piece| {
+        event(
+            "content_block_delta",
+            format!(
+                r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{piece}"}}}}"#
+            ),
+        )
+    }));
+    frames.push(event(
+        "message_delta",
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#.to_string(),
+    ));
+    let zai = streaming_zai(frames);
+    let daemon = Daemon::start(
+        &["zai"],
+        &[
+            ("ZAI_BASE_URL", zai.url()),
+            ("ZAI_API_KEY", "abcdefghijklmnop".to_string()),
+        ],
+    );
+    fs::write(
+        daemon.config_dir.join("config.toml"),
+        "[capture]\nenabled = true\n",
+    )
+    .expect("turn capture on");
+    let state = daemon.home.root().join(".local/state/huddle");
+    let json = ("content-type", "application/json");
+    let body = br#"{"model":"glm-5.3","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"say it back"}]}"#;
+    // The router reads the setting on its next poll: send until a request leaves a stored text.
+    let deadline = Instant::now() + WAIT;
+    let text = loop {
+        let reply = request(daemon.port, "POST", "/v1/messages", &[json], body);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        std::thread::sleep(Duration::from_millis(300));
+        let capture = History::open(&state.join("huddle.db"))
+            .and_then(|history| {
+                history.search(
+                    Filter::new(Range {
+                        from_ms: 0,
+                        to_ms: u64::MAX / 2,
+                    }),
+                    Page {
+                        limit: 100,
+                        offset: 0,
+                    },
+                )
+            })
+            .ok()
+            .and_then(|found| found.rows.iter().find_map(|row| row.capture));
+        let stored = capture.and_then(|capture| {
+            TextStore::open_read(&text_path(&state))
+                .ok()
+                .and_then(|store| store.get(capture).ok().flatten())
+        });
+        if let Some(text) = stored {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "no text was stored in 10 s");
+    };
+
+    assert!(
+        contains(&text.answer, "text\n[redacted]"),
+        "the streamed answer is stored blanked"
+    );
+    let mut fragments = pieces.to_vec();
+    fragments.push(pieces[..2].concat());
+    fragments.push(pieces[1..].concat());
+    fragments.push(key);
+    for fragment in fragments.iter().skip(1) {
+        assert!(!contains(&text.answer, fragment), "{fragment} is stored");
+        let found = scan_home_for(daemon.home.root(), fragment);
+        assert!(found.is_empty(), "{fragment} is on disk: {found:?}");
+    }
+    assert!(
+        !contains(&text.answer, &pieces[0]),
+        "the key's front is stored"
+    );
 }

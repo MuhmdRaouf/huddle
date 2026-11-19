@@ -13,6 +13,7 @@ use hyper::body::Bytes;
 use ring::digest::{SHA256, digest};
 use serde_json::Value;
 
+use super::blocks::reassemble;
 use super::budget::Budget;
 use super::parse::split_value;
 use super::redact::redact;
@@ -32,6 +33,9 @@ pub const FLAG_SSE: u8 = 2;
 pub const FLAG_ENCODED: u8 = 4;
 /// `StoredText::flags`: the request body was not a JSON object; it is one raw part in `messages`.
 pub const FLAG_RAW: u8 = 8;
+/// `StoredText::flags`: the streamed answer is stored as its text joined per content block, not
+/// as raw frames. Bit 16 is the reader's mark for a part that does not unpack.
+pub const FLAG_REASSEMBLED: u8 = 32;
 
 /// The capture ids whose messages a full queue lost, at most this many at once; past it the
 /// oldest id is forgotten.
@@ -663,6 +667,22 @@ fn build(
             }
         }
     }
+    // A streamed answer is joined per block before it is blanked, so a secret sent in pieces is
+    // whole when `redact` reads it. The raw frames are never stored.
+    let answer = if record.sse && !answer.is_empty() {
+        match reassemble(&answer) {
+            Some(joined) => {
+                text.flags |= FLAG_REASSEMBLED | if joined.skipped { FLAG_DROPPED } else { 0 };
+                joined.text
+            }
+            None => {
+                text.flags |= FLAG_DROPPED;
+                Vec::new()
+            }
+        }
+    } else {
+        answer
+    };
     if !answer.is_empty() {
         add(&mut text.parts, &mut text.answer, answer);
     }
