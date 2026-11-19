@@ -1,6 +1,6 @@
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_daemon::checks::harnesses::reader;
+use huddle_dashboard::feed::checks::harnesses::reader;
 use huddle_testkit::script::write_executable;
 use huddle_testkit::temp_home::TempHome;
 use std::fs;

@@ -412,10 +412,11 @@ crates/huddle          the one binary: one file per word (setup, run, status,
      ▼
 huddle-daemon          the router's run loop: one parent per user that holds the
                        port and restarts its worker, handover, start and stop,
-                       the providers.toml and dashboard-hosts watchers, the
-                       dashboard's readers and checks, and the `/mcp` mount.
+                       the providers.toml and dashboard-hosts watchers and the
+                       `/mcp` mount.
 huddle-dashboard       the dashboard page and every answer it reads: state, live
-                       feed, history views, quota.
+                       feed, history views, quota, and the feed's readers and
+                       checks (wiring, keys, jobs, plugins, harnesses).
 huddle-router          the proxy: lanes, the key swap, the Anthropic default,
                        and the live state the requests fill.
 huddle-setup           the install, the settings patch and its undo.
@@ -541,8 +542,8 @@ huddle/
 │   │   ├── src/words/          #   one file per word
 │   │   └── tests/              #   one e2e file per area
 │   ├── huddle-router/          # the proxy, its lanes and the live state
-│   ├── huddle-dashboard/       # the dashboard page, its build and its answers
-│   ├── huddle-daemon/          # the run loop, singleton, handover, start, stop, watchers, `/mcp` mount, dashboard checks
+│   ├── huddle-dashboard/       # the dashboard page, its build, its answers and its feed
+│   ├── huddle-daemon/          # the run loop, singleton, handover, start, stop, watchers, `/mcp` mount
 │   ├── huddle-setup/           # the install, the settings patch and its undo
 │   ├── huddle-jobs/            # the job model and records
 │   ├── huddle-harness/         # the harness table and runners

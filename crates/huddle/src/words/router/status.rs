@@ -6,10 +6,10 @@ use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
-use huddle_daemon::dashboard_inputs::read_wiring;
 use huddle_daemon::start::{
     HEALTH_WAIT, HealthAnswer, RouterRecord, health, log_path, read_record,
 };
+use huddle_dashboard::feed::read_wiring;
 use huddle_dashboard::live_view::Wiring;
 use huddle_procs::live::is_alive;
 use serde::Serialize;

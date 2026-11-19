@@ -21,6 +21,7 @@ use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_history::History;
 use huddle_mcp::Machine;
@@ -35,7 +36,6 @@ use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 
 use crate::capture_boot;
-use crate::dashboard_inputs;
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
 use crate::history_upkeep::{self, FillPlan, FillState};
@@ -46,7 +46,7 @@ use crate::reload::{
     CaptureState, CaptureWatch, DashboardHostsWatch, POLL, ProvidersWatch, ReloadAction,
 };
 use crate::router_settings;
-use crate::rss::{RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
+use crate::rss::{CpuWatch, RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
 use crate::start::{RouterRecord, read_record, spawn_serve};
 use crate::text_upkeep;
@@ -484,8 +484,13 @@ async fn engine(
     let reload_watches = Arc::new(Mutex::new((providers_watch, hosts_watch, capture_watch)));
 
     let executable = executable_resolved();
-    let mut dashboard =
-        dashboard_inputs::start(version.clone(), cleaned.clone(), paths.clone(), port);
+    let mut dashboard = feed::start(
+        version.clone(),
+        cleaned.clone(),
+        paths.clone(),
+        port,
+        feed_sources(),
+    );
     dashboard.hosts = {
         let hosts = Arc::clone(&dashboard_hosts_now);
         // The guard is never held across an await; a poisoned lock still holds a whole list.
@@ -933,6 +938,24 @@ fn mcp_mount(
             },
         )
     })
+}
+
+/// What the dashboard's feed reads from this process: its CPU and memory, the days of finished
+/// jobs to list and the router's record.
+fn feed_sources() -> FeedSources {
+    let watch = CpuWatch::new();
+    FeedSources {
+        process: Arc::new(move || watch.read(std::process::id()).unwrap_or_default()),
+        keep_days: history_upkeep::DEFAULT_KEEP_DAYS,
+        router_record: Arc::new(|paths| {
+            read_record(paths).map(|record| FeedRecord {
+                pid: record.pid,
+                worker: record.worker,
+                restarts: record.restarts,
+                last_restart: record.last_restart,
+            })
+        }),
+    }
 }
 
 fn executable_resolved() -> Option<PathBuf> {

@@ -3,6 +3,7 @@
 //! fetcher and the text endpoint.
 
 pub mod dashboard;
+pub mod feed;
 pub mod history_cache;
 pub mod history_view;
 pub mod join;

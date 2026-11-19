@@ -600,7 +600,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   `huddle_run` disagreed with the user's own shell.
 - **Cause:** every harness lookup read `PATH` from the process that started it.
 - **Guard:** crates/huddle-harness/tests/x22_search_path.rs:x22_the_real_binary_wins_over_a_wrapper_with_the_same_name,
-  crates/huddle-daemon/tests/x22_login_path_once.rs:x22_the_daemon_reads_the_login_shell_once
+  crates/huddle-dashboard/tests/x22_login_path_once.rs:x22_the_daemon_reads_the_login_shell_once
 - **Rule:** harness lookup never trusts the starter's PATH alone: the login shell's folders come first,
   read once at start with a 3 s limit, and the wrapper folders are skipped.
 

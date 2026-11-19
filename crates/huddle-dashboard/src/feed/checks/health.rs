@@ -166,8 +166,8 @@ fn config_file(facts: &Facts) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checks::Level;
-    use huddle_dashboard::live_view::Wiring;
+    use crate::feed::checks::Level;
+    use crate::live_view::Wiring;
     use std::collections::HashMap;
 
     const HUDDLE_CURRENT: &str = r#"{"plugins":{"huddle@muhmdraouf":[{"version":"0.0.3"}]}}"#;

@@ -9,7 +9,10 @@ publish.workspace = true
 [dependencies]
 huddle-catalog.workspace = true
 huddle-config.workspace = true
+huddle-harness.workspace = true
 huddle-history.workspace = true
+huddle-jobs.workspace = true
+huddle-keystore.workspace = true
 huddle-router.workspace = true
 huddle-sessions.workspace = true
 tokio.workspace = true
@@ -23,7 +26,6 @@ flate2.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-huddle-keystore.workspace = true
 huddle-testkit.workspace = true
 libc.workspace = true
 rustls.workspace = true

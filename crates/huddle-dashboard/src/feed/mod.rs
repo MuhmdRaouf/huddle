@@ -9,24 +9,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::dashboard::DashboardInputs;
+use crate::live_view::{JobRow, ProcessUsage, SessionsReading, Supervision, Wiring, WiringState};
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_dashboard::dashboard::DashboardInputs;
-use huddle_dashboard::live_view::{JobRow, SessionsReading, Supervision, Wiring, WiringState};
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
 use huddle_sessions::{Limits, SessionScanner, worktrees};
 use tokio::runtime::Handle;
 
-use crate::checks::harnesses::{self};
-use crate::checks::plugins::{self, PluginsReport};
-use crate::history_upkeep;
-use crate::key_presence::{self, KeyPresence};
-use crate::read_cache::{Cache, Read};
-use crate::rss::CpuWatch;
-use crate::start::read_record;
+use self::checks::harnesses::{self};
+use self::checks::plugins::{self, PluginsReport};
+use self::key_presence::KeyPresence;
+use self::read_cache::{Cache, Read};
+
+pub mod checks;
+mod key_presence;
+mod read_cache;
 
 /// How long the wiring and job reading is kept.
 const WINDOW: Duration = Duration::from_secs(10);
@@ -40,6 +41,28 @@ const PLUGINS_WINDOW: Duration = Duration::from_secs(30);
 const HARNESSES_WINDOW: Duration = Duration::from_secs(600);
 /// The longest a harness check may be while the Harnesses page is open and asks for a fresh one.
 const HARNESSES_FRESH: Duration = Duration::from_secs(60);
+
+/// The part of the router's record the feed reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterRecord {
+    pub pid: u32,
+    pub worker: u32,
+    pub restarts: u32,
+    pub last_restart: String,
+}
+
+/// Reads the router's record under a state folder.
+pub type RecordReader = Arc<dyn Fn(&Paths) -> Option<RouterRecord> + Send + Sync>;
+
+/// What the feed reads from the process that runs it.
+pub struct FeedSources {
+    /// The router process's CPU and memory, read off the async task.
+    pub process: Arc<dyn Fn() -> ProcessUsage + Send + Sync>,
+    /// How many days of finished jobs the page lists.
+    pub keep_days: u64,
+    /// The router's record, `None` when there is none.
+    pub router_record: RecordReader,
+}
 
 /// The state a finished wiring read shows.
 fn wiring_state_of(wiring: Wiring) -> WiringState {
@@ -61,7 +84,18 @@ struct Reading {
 
 /// The dashboard's inputs. Until the first read lands, the wiring is off and checking, no lane
 /// has a key answer and no job, session or check shows. Called inside the runtime.
-pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInputs {
+pub fn start(
+    version: String,
+    env: Env,
+    paths: Paths,
+    port: u16,
+    sources: FeedSources,
+) -> DashboardInputs {
+    let FeedSources {
+        process: read_process,
+        keep_days,
+        router_record,
+    } = sources;
     let runtime = Handle::current();
     // The key reading and the plugin checks share one answer per 60 s.
     let presence = Arc::new(KeyPresence::new(
@@ -74,7 +108,7 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
     ));
     let reading: Read<Reading> = {
         let (paths, presence) = (paths.clone(), Arc::clone(&presence));
-        Arc::new(move || read_all(&paths, port, &presence))
+        Arc::new(move || read_all(&paths, port, &presence, keep_days))
     };
     let cache = Cache::new(reading, WINDOW, runtime.clone());
     let sessions = Cache::new(
@@ -90,12 +124,7 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         SESSIONS_WINDOW,
         runtime.clone(),
     );
-    let cpu_watch = Arc::new(CpuWatch::new());
-    let process = Cache::new(
-        Arc::new(move || cpu_watch.read(std::process::id()).unwrap_or_default()),
-        PROCESS_WINDOW,
-        runtime.clone(),
-    );
+    let process = Cache::new(read_process, PROCESS_WINDOW, runtime.clone());
     let plugin_checks = Cache::new(
         Arc::new({
             let (paths, version) = (paths.clone(), version.clone());
@@ -129,7 +158,7 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         // The router counts its own connections.
         connections: Arc::new(|| 0),
         process: Arc::new(move || *process.latest()),
-        supervision: Arc::new(move || read_supervision(&record_paths)),
+        supervision: Arc::new(move || read_supervision(&*router_record, &record_paths)),
         sessions: Arc::new(move || sessions.latest()),
         plugins: Arc::new(move || json_of(&*plugin_checks.latest())),
         harnesses: Arc::new(move |fresh| {
@@ -144,13 +173,16 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         // The daemon points this at the text database once it knows the state folder.
         text_db: std::path::PathBuf::new(),
         // The daemon points this at the config file once it knows the config folder.
-        keep_days: Arc::new(|| history_upkeep::DEFAULT_KEEP_DAYS),
-        ping_every: huddle_dashboard::dashboard::PING_EVERY,
+        keep_days: Arc::new(move || keep_days),
+        ping_every: crate::dashboard::PING_EVERY,
     }
 }
 
 /// The parent and worker the record names, `None` for a router with no worker.
-fn read_supervision(paths: &Paths) -> Option<Supervision> {
+fn read_supervision(
+    read_record: &(dyn Fn(&Paths) -> Option<RouterRecord> + Send + Sync),
+    paths: &Paths,
+) -> Option<Supervision> {
     let record = read_record(paths).filter(|record| record.worker > 0)?;
     Some(Supervision {
         parent_pid: record.pid,
@@ -166,13 +198,13 @@ fn json_of<T: serde::Serialize>(report: &T) -> serde_json::Value {
     serde_json::to_value(report).unwrap_or_default()
 }
 
-fn read_all(paths: &Paths, port: u16, presence: &KeyPresence) -> Reading {
+fn read_all(paths: &Paths, port: u16, presence: &KeyPresence, keep_days: u64) -> Reading {
     let wiring = read_wiring(paths, port);
     Reading {
         wiring_state: wiring_state_of(wiring),
         wiring,
         keys: presence.get(),
-        jobs: jobs_overview(paths, now_ms())
+        jobs: jobs_overview(paths, now_ms(), keep_days)
             .into_iter()
             .map(|row| JobRow {
                 id: row.id,
@@ -192,8 +224,8 @@ fn read_all(paths: &Paths, port: u16, presence: &KeyPresence) -> Reading {
 }
 
 /// The live jobs, then the finished ones the history window still covers.
-fn jobs_overview(paths: &Paths, now: u64) -> Vec<huddle_jobs::overview::JobRow> {
-    let window = history_upkeep::DEFAULT_KEEP_DAYS * 86_400_000;
+fn jobs_overview(paths: &Paths, now: u64, keep_days: u64) -> Vec<huddle_jobs::overview::JobRow> {
+    let window = keep_days * 86_400_000;
     let mut rows = overview(paths, now);
     rows.extend(finished(paths, now.saturating_sub(window)));
     rows

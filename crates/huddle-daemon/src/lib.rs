@@ -1,15 +1,11 @@
 pub mod capture_boot;
-pub mod checks;
-pub mod dashboard_inputs;
 pub mod handover;
 pub mod history_sink;
 pub mod history_upkeep;
-pub mod key_presence;
 pub mod mcp_http;
 pub mod nochain;
 pub mod output;
 pub mod periodic;
-pub mod read_cache;
 pub mod reload;
 pub mod router_settings;
 pub mod rss;
