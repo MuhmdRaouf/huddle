@@ -25,7 +25,16 @@ pub fn start(paths: &Paths, db: &Path, log: &dyn Fn(String)) -> Option<u32> {
 }
 
 /// How long a start waits for another start's read-increase-write to finish.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether the lock waits on after `error`: a busy or interrupted attempt is retried until
+/// the deadline, any other error ends the wait.
+pub fn waits_on(error: &std::io::Error, now: Instant, deadline: Instant) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    ) && now < deadline
+}
 
 /// The counter plus one, written before it is returned. A missing or unreadable file starts from
 /// the highest boot any stored capture id holds, so a deleted file never reuses a boot. The
@@ -94,7 +103,7 @@ fn lock(file: &Path) -> std::io::Result<fs::File> {
             return Ok(lock);
         }
         let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+        if !waits_on(&error, Instant::now(), deadline) {
             return Err(error);
         }
         std::thread::sleep(Duration::from_millis(5));

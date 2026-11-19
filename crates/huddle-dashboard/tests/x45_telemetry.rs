@@ -124,15 +124,29 @@ async fn rows(rig: &Rig, want: usize) -> Vec<Value> {
     }
 }
 
+/// The `POST /v1/messages` lines once their count is stable across one poll, read with a 5 s
+/// deadline: a fixed wait reads the log before the request's line is written under load.
 async fn request_lines(rig: &Rig) -> Vec<String> {
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    rig.lines
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|l| l.contains("POST /v1/messages"))
-        .cloned()
-        .collect()
+    let read = || {
+        rig.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains("POST /v1/messages"))
+            .cloned()
+            .collect::<Vec<String>>()
+    };
+    let mut lines = read();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let next = read();
+        if !next.is_empty() && next.len() == lines.len() {
+            return next;
+        }
+        lines = next;
+    }
+    lines
 }
 
 #[tokio::test]
@@ -194,7 +208,9 @@ async fn x45_the_line_holds_no_query_header_or_body_text() {
     let r = rig(&anthropic.url()).await;
     send(&r, &post_of(r.port, 0)).await;
     send(&r, &post_of(r.port, 300 * 1024)).await;
-    for line in request_lines(&r).await {
+    let lines = request_lines(&r).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in lines {
         for secret in ["secret=q", "sk-header-secret", "xxxx", "\"pad\""] {
             assert!(!line.contains(secret), "{secret} in {line}");
         }

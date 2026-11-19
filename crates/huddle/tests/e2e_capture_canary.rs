@@ -219,6 +219,16 @@ impl Canaries {
     }
 }
 
+/// The capture store and its sqlite companions: the only files a canary may reach. Any other
+/// `text.db*` name, in any folder, is a leak like every other file.
+fn is_text_db(state: &Path, path: &Path) -> bool {
+    path.parent() == Some(state.join("text").as_path())
+        && matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("text.db" | "text.db-wal" | "text.db-shm")
+        )
+}
+
 struct Run {
     daemon: Daemon,
     canaries: Canaries,
@@ -232,12 +242,7 @@ impl Run {
     }
 
     fn is_text_db(&self, path: &Path) -> bool {
-        let text_dir = self.state().join("text");
-        path.parent() == Some(text_dir.as_path())
-            && matches!(
-                path.file_name().and_then(|n| n.to_str()),
-                Some("text.db" | "text.db-wal" | "text.db-shm")
-            )
+        is_text_db(&self.state(), path)
     }
 
     /// Files of the home holding `needle`, `text.db` and its companions left out.
@@ -262,6 +267,22 @@ fn run_huddle(daemon: &Daemon, args: &[&str], input: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn huddle");
+    // The pipes are drained while the child runs: a child that fills a pipe over the wait loop
+    // would otherwise block on a reader this test only starts after it exits.
+    let stdout_pipe = child.stdout.take().expect("stdout");
+    let stderr_pipe = child.stderr.take().expect("stderr");
+    let read_stdout = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut pipe = stdout_pipe;
+        let _ = pipe.read_to_end(&mut out);
+        out
+    });
+    let read_stderr = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let mut pipe = stderr_pipe;
+        let _ = pipe.read_to_end(&mut err);
+        err
+    });
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input.as_bytes());
     }
@@ -276,7 +297,11 @@ fn run_huddle(daemon: &Daemon, args: &[&str], input: &str) -> Output {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let output = child.wait_with_output().expect("collect output");
+    let output = Output {
+        status: child.wait().expect("wait"),
+        stdout: read_stdout.join().expect("stdout reader"),
+        stderr: read_stderr.join().expect("stderr reader"),
+    };
     assert!(
         exited,
         "huddle {args:?} did not exit within 10 s: {output:?}"
@@ -306,7 +331,22 @@ fn mcp_answers(daemon: &Daemon) -> String {
     .join("\n")
         + "\n";
     let output = run_huddle(daemon, &["mcp"], &input);
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "huddle mcp exited badly: {output:?}"
+    );
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    // Each tool call is answered, so the canary scan below reads answers, not an empty server.
+    for id in [2u64, 3, 4] {
+        let answered = text.lines().any(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .is_some_and(|answer| answer["id"].as_u64() == Some(id))
+        });
+        assert!(answered, "no answer to tool call {id}: {text}");
+    }
+    text
 }
 
 fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
@@ -491,6 +531,36 @@ fn x107_a_canary_reaches_only_text_db_when_capture_is_on() {
         let found = scan_home_for(run.daemon.home.root(), &needle);
         assert!(found.is_empty(), "{needle} found on disk: {found:?}");
     }
+    // The router did forward them: the header canary and the credential reached Anthropic and
+    // the lane key reached zai in its auth header. Their absence on disk is then a stripped
+    // secret, not one that never left the client.
+    let saw_header = |upstream: &FakeUpstream, name: &str, value: &str| {
+        upstream.requests().iter().any(|seen| {
+            seen.headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case(name) && v == value)
+        })
+    };
+    assert!(
+        saw_header(&run._anthropic, "x-canary-header", &c.header.full),
+        "the header canary never reached Anthropic"
+    );
+    assert!(
+        saw_header(
+            &run._anthropic,
+            "authorization",
+            &format!("Bearer {}", c.credential.full)
+        ),
+        "the credential never reached Anthropic"
+    );
+    assert!(
+        saw_header(
+            &run._zai,
+            "authorization",
+            &format!("Bearer {}", c.lane_key.full)
+        ),
+        "the lane key never reached zai"
+    );
 
     let places = [
         (
@@ -638,12 +708,7 @@ fn x115_the_canary_is_found_in_text_db_after_unpacking_and_nowhere_else() {
 
     let elsewhere: Vec<_> = scan_home_for(daemon.home.root(), &canary)
         .into_iter()
-        .filter(|path| {
-            !path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("text.db"))
-        })
+        .filter(|path| !is_text_db(&state, path))
         .collect();
     assert!(elsewhere.is_empty(), "the canary reached {elsewhere:?}");
 }

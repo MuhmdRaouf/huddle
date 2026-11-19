@@ -213,10 +213,35 @@ async fn x3_a_client_that_leaves_during_the_key_wait_leaves_no_entry() {
     let path = CString::new(fifo.to_str().expect("utf8")).expect("cstring");
     // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "mkfifo");
-    let _free_the_key_read = FreeFifo(fifo);
+    let _free_the_key_read = FreeFifo(fifo.clone());
     let client = start_request(r.port).await;
+    // The lane's key read holds the pipe once an open for write succeeds: from then on the key
+    // wait is running, and this end held open keeps it running while the client leaves, inside
+    // the key budget instead of whenever the in-flight poll gets there.
+    let held_write = key_read_started(&fifo).await;
     leave_and_expect_one_499(&r, client).await;
+    drop(held_write);
     let _ = r.stop.send(true);
+}
+
+/// Opens the pipe for writing the moment the lane's key read has it open for reading, and
+/// answers the write end: held open, it keeps the key read waiting instead of ending it with
+/// an end of file.
+async fn key_read_started(fifo: &std::path::Path) -> std::fs::File {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo)
+        {
+            Ok(end) => return end,
+            Err(_) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("the key read never opened the pipe: {error}"),
+        }
+    }
 }
 
 /// A server that answers `400` with a declared 4096-byte body, writes a partial body, tells

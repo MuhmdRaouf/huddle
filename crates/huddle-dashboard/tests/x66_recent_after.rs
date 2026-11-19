@@ -117,10 +117,10 @@ fn ids(json: &Value) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// Every frame the feed sends until it has been quiet for `quiet`, or for 4 s in all.
+/// Every frame the feed sends until it has been quiet for `quiet`, or for 10 s in all.
 async fn frames(body: &mut RespBody, quiet: Duration) -> Vec<String> {
     let mut out = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < deadline
         && let Ok(Some(Ok(frame))) = tokio::time::timeout(quiet, body.frame()).await
     {

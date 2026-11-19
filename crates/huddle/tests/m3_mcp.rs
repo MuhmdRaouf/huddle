@@ -71,6 +71,7 @@ impl Session {
             Ok(line) => line,
             Err(_) => {
                 let _ = self.child.kill();
+                let _ = self.child.wait();
                 panic!("no answer to {method} within {WAIT:?}");
             }
         };
@@ -91,6 +92,7 @@ impl Session {
         while self.child.try_wait().unwrap().is_none() {
             if start.elapsed() > WAIT {
                 let _ = self.child.kill();
+                let _ = self.child.wait();
                 panic!("the mcp server did not exit within {WAIT:?}");
             }
             std::thread::sleep(Duration::from_millis(20));

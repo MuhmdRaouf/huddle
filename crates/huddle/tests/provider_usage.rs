@@ -30,6 +30,7 @@ fn usage(home: &TempHome, provider: &str) -> String {
         }
         if start.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
+            let _ = child.wait();
             panic!("`huddle provider {provider} usage` did not finish within 10 s");
         }
         std::thread::sleep(Duration::from_millis(20));

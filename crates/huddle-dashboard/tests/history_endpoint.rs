@@ -784,11 +784,16 @@ async fn x56_repeated_keys_include_and_dash_keys_exclude() {
 async fn x56_more_than_50_values_is_a_400() {
     let rig = rig(true).await;
     for key in ["model", "-model", "status"] {
+        // The status case repeats one valid value, so the 400 names the count, not a bad value.
         let values: Vec<String> = (0..51)
             .map(|i| {
                 format!(
                     "{key}={}",
-                    if key == "status" { "ok" } else { "m" }.to_owned() + &i.to_string()
+                    if key == "status" {
+                        "ok".to_owned()
+                    } else {
+                        format!("m{i}")
+                    }
                 )
             })
             .collect();
@@ -1010,6 +1015,16 @@ async fn x59_facets_ride_on_the_search_answer() {
     assert_eq!(none["facets_cut"], json!([]));
 }
 
+/// Sets `stop` when the test scope ends, a failed assert included: the writer thread must not
+/// keep inserting into a home the test no longer holds.
+struct StopWriter(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopWriter {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 #[tokio::test]
 async fn x133_the_endpoint_answers_from_one_snapshot() {
     let mut db = None;
@@ -1040,6 +1055,7 @@ async fn x133_the_endpoint_answers_from_one_snapshot() {
             }
         })
     };
+    let _stop_writing = StopWriter(stop.clone());
     for _ in 0..40 {
         let answer = json(&rig, "view=search&range=24h&limit=1&facets=lane,model").await;
         let total = answer["total"].as_u64().expect("total");
@@ -1053,7 +1069,8 @@ async fn x133_the_endpoint_answers_from_one_snapshot() {
             assert_eq!(sum, total, "{facet} facet disagrees with the total");
         }
     }
-    stop.store(true, Ordering::SeqCst);
+    // The guard stops the writer before the join waits for it.
+    drop(_stop_writing);
     writer.join().expect("writer");
 }
 
