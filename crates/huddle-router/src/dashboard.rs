@@ -35,7 +35,7 @@ use crate::server::{
     HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
     full_body, json_answer,
 };
-use crate::text_answer;
+use crate::text_answer::{self, TextReads};
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
 use huddle_history::{GroupBy, History};
@@ -237,6 +237,8 @@ impl Default for DashboardInputs {
 pub struct Dashboard {
     live: Arc<LiveState>,
     inputs: DashboardInputs,
+    /// The text reads running now: two at most.
+    text_reads: TextReads,
     /// The provider ids with a lane now.
     enabled: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Asks each set-up provider for its quota while a page is open.
@@ -327,6 +329,7 @@ impl Dashboard {
         Dashboard {
             live,
             inputs,
+            text_reads: TextReads::default(),
             enabled,
             quota: None,
             drain: None,
@@ -462,8 +465,12 @@ impl Dashboard {
             LIVE_PATH => self.live_for_query(req.uri().query()),
             HISTORY_PATH => self.history_answer(req.uri().query().unwrap_or("")).await,
             TEXT_PATH => {
-                text_answer::answer(self.inputs.text_db.clone(), req.uri().query().unwrap_or(""))
-                    .await
+                text_answer::answer(
+                    self.inputs.text_db.clone(),
+                    req.uri().query().unwrap_or(""),
+                    &self.text_reads,
+                )
+                .await
             }
             _ => no_such_path(),
         }

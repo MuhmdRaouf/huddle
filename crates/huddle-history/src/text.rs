@@ -70,6 +70,41 @@ pub struct FetchedText {
     pub flags: u8,
 }
 
+/// One part cut to a read's budget: the bytes kept and the part's full length in bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoundedPart {
+    pub bytes: Vec<u8>,
+    pub len: u64,
+}
+
+impl BoundedPart {
+    /// True when the part is longer than the bytes kept.
+    pub fn cut(&self) -> bool {
+        (self.bytes.len() as u64) < self.len
+    }
+}
+
+/// One request's text read within a byte budget (`TextStore::get_bounded`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoundedText {
+    pub at_ms: u64,
+    pub system: Vec<BoundedPart>,
+    pub tools: Vec<BoundedPart>,
+    pub messages: Vec<BoundedPart>,
+    pub answer: Vec<BoundedPart>,
+    pub flags: u8,
+}
+
+/// The hash lists of one `texts` row, as stored.
+struct TextRow {
+    at_ms: i64,
+    system: Vec<u8>,
+    tools: Vec<u8>,
+    messages: Vec<u8>,
+    answer: Vec<u8>,
+    flags: i64,
+}
+
 /// What one prune removed. `bytes_freed` is how much the file shrank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PruneReport {
@@ -171,24 +206,7 @@ impl TextStore {
     /// One request's text with its parts resolved, or None when nothing is stored for it. A hash
     /// whose part is gone is an error.
     pub fn get(&self, capture: u64) -> Result<Option<FetchedText>, HistoryError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT at_ms, system, tools, messages, answer, flags FROM texts WHERE capture = ?1",
-                [to_db(capture)],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, Vec<u8>>(1)?,
-                        r.get::<_, Vec<u8>>(2)?,
-                        r.get::<_, Vec<u8>>(3)?,
-                        r.get::<_, Vec<u8>>(4)?,
-                        r.get::<_, i64>(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((at_ms, system, tools, messages, answer, flags)) = row else {
+        let Some(row) = self.text_row(capture)? else {
             return Ok(None);
         };
         let mut body = self
@@ -202,13 +220,80 @@ impl TextStore {
                 .collect()
         };
         Ok(Some(FetchedText {
-            at_ms: from_db(at_ms),
-            system: resolve(&system)?,
-            tools: resolve(&tools)?,
-            messages: resolve(&messages)?,
-            answer: resolve(&answer)?,
-            flags: u8::try_from(flags).unwrap_or(0),
+            at_ms: from_db(row.at_ms),
+            system: resolve(&row.system)?,
+            tools: resolve(&row.tools)?,
+            messages: resolve(&row.messages)?,
+            answer: resolve(&row.answer)?,
+            flags: u8::try_from(row.flags).unwrap_or(0),
         }))
+    }
+
+    /// Like `get`, but Rust never holds more than `per_part` bytes of one part or `total` bytes of
+    /// the whole text: SQL returns each part's `length` and `substr` up to what the budget still
+    /// allows, parts are taken in the order system, tools, messages, answer, and a part past the
+    /// budget is returned empty with its full length. A cut part ends on a UTF-8 boundary.
+    pub fn get_bounded(
+        &self,
+        capture: u64,
+        per_part: usize,
+        total: usize,
+    ) -> Result<Option<BoundedText>, HistoryError> {
+        let Some(row) = self.text_row(capture)? else {
+            return Ok(None);
+        };
+        let mut body = self
+            .conn
+            .prepare("SELECT length(body), substr(body, 1, ?2) FROM parts WHERE hash = ?1")?;
+        let mut left = total;
+        let mut resolve = |blob: &[u8]| -> Result<Vec<BoundedPart>, HistoryError> {
+            blob.as_chunks::<HASH_LEN>()
+                .0
+                .iter()
+                .map(|hash| {
+                    let take = per_part.min(left);
+                    let (len, mut bytes) = body
+                        .query_row(params![hash.as_slice(), to_db(take as u64)], |r| {
+                            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+                        })?;
+                    let len = from_db(len);
+                    if (bytes.len() as u64) < len {
+                        trim_to_char_boundary(&mut bytes);
+                    }
+                    left = left.saturating_sub(bytes.len());
+                    Ok(BoundedPart { bytes, len })
+                })
+                .collect()
+        };
+        Ok(Some(BoundedText {
+            at_ms: from_db(row.at_ms),
+            system: resolve(&row.system)?,
+            tools: resolve(&row.tools)?,
+            messages: resolve(&row.messages)?,
+            answer: resolve(&row.answer)?,
+            flags: u8::try_from(row.flags).unwrap_or(0),
+        }))
+    }
+
+    /// The `texts` row of one request: its time, flags and the four hash lists.
+    fn text_row(&self, capture: u64) -> Result<Option<TextRow>, HistoryError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT at_ms, system, tools, messages, answer, flags FROM texts WHERE capture = ?1",
+                [to_db(capture)],
+                |r| {
+                    Ok(TextRow {
+                        at_ms: r.get(0)?,
+                        system: r.get(1)?,
+                        tools: r.get(2)?,
+                        messages: r.get(3)?,
+                        answer: r.get(4)?,
+                        flags: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Deletes the texts older than `cutoff_ms`, then every part no remaining text references,
@@ -299,6 +384,16 @@ impl TextStore {
         }
         tx.commit()?;
         Ok(orphans.len())
+    }
+}
+
+/// Drops a trailing, incomplete UTF-8 sequence left by a cut. Bytes that are not UTF-8 anywhere
+/// else stay as they are.
+fn trim_to_char_boundary(bytes: &mut Vec<u8>) {
+    if let Err(e) = std::str::from_utf8(bytes)
+        && e.error_len().is_none()
+    {
+        bytes.truncate(e.valid_up_to());
     }
 }
 

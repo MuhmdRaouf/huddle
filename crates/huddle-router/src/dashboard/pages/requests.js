@@ -31,7 +31,7 @@ const REQ_COLS=[
 ];
 /* the kept history row shape, shared with Errors */
 const hrow=(x,i)=>{const cr=num(x.cache_read),cw=num(x.cache_write),ti=num(x.tokens_in);
- return {h:1,id:'h'+(x.upstream_id||x.at_ms+'-'+i),t:num(x.at_ms),status:num(x.status),reason:x.reason||null,m:x.model||'',lane:x.lane||'',ttft:num(x.ttft_ms),dur:num(x.dur_ms),rt:x.router_us==null?null:x.router_us/1000,st:x.stream,cn:x.conn===0?'fresh':x.conn===1?'reused':null,dl:x.dial_ms,qb:x.req_bytes,ab:x.resp_bytes,at:x.attempts,tn:x.tokens_note||null,
+ return {h:1,id:'h'+(x.upstream_id||x.at_ms+'-'+i),t:num(x.at_ms),capture:num(x.capture),status:num(x.status),reason:x.reason||null,m:x.model||'',lane:x.lane||'',ttft:num(x.ttft_ms),dur:num(x.dur_ms),rt:x.router_us==null?null:x.router_us/1000,st:x.stream,cn:x.conn===0?'fresh':x.conn===1?'reused':null,dl:x.dial_ms,qb:x.req_bytes,ab:x.resp_bytes,at:x.attempts,tn:x.tokens_note||null,
   in:ti==null||cr==null||cw==null?null:Math.max(0,ti-cr-cw),cr,cw,out:num(x.tokens_out),stop:x.stop||null,up:x.upstream_id||null,agentId:x.agent||null,cost:num(x.cost_usd),
   s:x.session?{id:x.session,sid:x.session,name:x.session,project:x.project||''}:null,a:x.agent?{type:x.agent,desc:''}:null}};
 /* ---------- Requests: one server-filtered table over live and history ---------- */
@@ -101,6 +101,6 @@ function reqPanel(){const st=reqSt(),d=HS.data;
    why:`No requests in ${rangeText()}. Start a Claude Code session through the router.`})+clampNote(d)+pricesLine(d)}
 PAGES.requests={title:'Requests',after:()=>{if(reqSt().view==='cause'){loadProviders();loadErrors()}},
  body:()=>{const st=reqStart();
- return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`,seg('view',RSPEC.views,st.view||''))+
+ return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text is shown only in a request's drawer, and only when capture is on.`,seg('view',RSPEC.views,st.view||''))+
   lbar('requests',st,null)+
   (st.view==='cause'?errCauseBody():`<div class="card t">${reg('req',reqPanel)}</div>`)}};

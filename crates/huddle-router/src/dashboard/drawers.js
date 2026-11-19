@@ -4,6 +4,47 @@ const closeBtn=()=>`<button class="x" data-close aria-label="Close">${ic('x')}</
 /* a drawer value that is a filter key carries + and -; the pick goes through list.js's data-lo and
    data-lx and the click closes the drawer, so they render only where the page keeps a list */
 const fvBtn=(k,v)=>LV[page]?`<span class="fvb"><button type="button" class="lvb" data-lo="${esc(k+':'+v)}" title="Show only ${esc(v)}" aria-label="Show only ${esc(v)}">+</button><button type="button" class="lvb" data-lx="${esc(k+':'+v)}" title="Exclude ${esc(v)}" aria-label="Exclude ${esc(v)}">-</button></span>`:'';
+/* text:start */
+/* A captured request's text, read when its drawer opens. The page puts it in a <pre> with textContent
+   only: nothing the model or a tool wrote is ever read as markup. */
+const TEXT_URL='/huddle-router/text',TEXT_CAP=2e4,TEXTS={},TEXT_ALL=new Set();let TEXT_GEN=0;
+/* closing the drawer drops every stored text from page memory; a read still in flight is ignored */
+function clearTexts(){TEXT_GEN++;for(const k in TEXTS)delete TEXTS[k];TEXT_ALL.clear()}
+const textMiB=b=>(b/1048576).toFixed(1)+' MiB';
+function loadText(r){const id=r&&r.capture;if(id==null||(TEXTS[id]&&TEXTS[id].state!=='error'))return;
+ TEXTS[id]={state:'loading'};const gen=TEXT_GEN;
+ fetch(TEXT_URL+'?capture='+id,{cache:'no-store'}).then(x=>x.status===404?{state:'none'}:x.ok?x.json().then(d=>({state:'ok',data:d})):{state:'error'}).catch(()=>({state:'error'})).then(v=>{if(gen!==TEXT_GEN)return;TEXTS[id]=v;renderDrawer(true)})}
+const textNote=t=>`<div class="cs faint">${t}</div>`;
+const textBlock=(title,body)=>`<div><h4>${title}</h4>${body}</div>`;
+/* one part: an empty <pre> that fillTexts fills, and a note when the router cut it */
+function textPre(d,key,i,id){const cut=arr(d.cuts).find(c=>c.in===key&&c.index===i),all=TEXT_ALL.has(id+':'+key+':'+i);
+ return `<pre class="text" data-tx="${esc(key+':'+i)}"></pre>${cut?textNote('Cut by the router: the full part is '+esc(textMiB(n0(cut.bytes)))+'.'):''}`+
+  (all?'':`<button type="button" class="cmd" data-textall="${esc(key+':'+i)}" hidden>Show all</button>`)}
+function textBlocks(r){const id=r.capture,T=id==null?null:TEXTS[id];
+ const state=w=>textBlock('Input',textNote(w))+textBlock('Output',textNote(w));
+ if(id===undefined)return state(r.status==null?'Text is readable once the request finishes.':'Open this request from the Requests page to read its text.');
+ if(id===null)return state('Not recorded: capture was off for this request. Turn it on with <code>huddle capture on</code>.');
+ if(!T||T.state==='loading')return state('Loading…');
+ if(T.state==='none')return state('Not recorded: the text was pruned or <code>huddle capture forget</code> removed it.');
+ if(T.state==='error')return state('Not readable: the text could not be loaded.');
+ const d=T.data;if(num(d.at_ms)!==r.t)return state('Text not available.');
+ const parts=(k)=>arr(d[k]).map((_,i)=>textPre(d,k,i,id)).join('');
+ const tools=arr(d.tools).map(t=>{try{return JSON.parse(t).name}catch(e){return null}}).map(n=>n?esc(n):'<span class="faint">unnamed</span>').join(', ');
+ const flags=n0(d.flags),inp=(arr(d.system).length?`<h5>System</h5>${parts('system')}`:'')+(tools?`<h5>Tools</h5><div class="cs">${tools}</div>`:'')+(arr(d.messages).length?`<h5>Messages</h5>${parts('messages')}`:'');
+ const out=flags&4?textNote('Not readable: the answer arrived compressed.'):parts('answer')||textNote('No answer text.');
+ return textBlock('Input <button type="button" class="cmd" data-textcopy="in">Copy</button>',inp||textNote('No input text.'))+
+  textBlock('Output <button type="button" class="cmd" data-textcopy="out">Copy</button>',out+(flags&1?textNote('Some of the text was dropped while it was being kept.'):''))}
+/* fill each <pre> of the open drawer with its part; a part past TEXT_CAP characters shows its start */
+function fillTexts(root,r){const T=r&&r.capture!=null&&TEXTS[r.capture];if(!T||T.state!=='ok'||num(T.data.at_ms)!==r.t)return;
+ root.querySelectorAll('[data-tx]').forEach(n=>{const[k,i]=n.dataset.tx.split(':'),t=String(arr(T.data[k])[+i]||''),all=TEXT_ALL.has(r.capture+':'+n.dataset.tx);
+  n.textContent=all?t:t.slice(0,TEXT_CAP);
+  const b=n.parentNode&&n.parentNode.querySelector(`[data-textall="${n.dataset.tx}"]`);if(b)b.hidden=all||t.length<=TEXT_CAP})}
+/* text:end */
+document.addEventListener('click',e=>{const a=e.target.closest('[data-textall]'),c=e.target.closest('[data-textcopy]');if(!DR||DR.k!=='request'||!(a||c))return;
+ const r=reqRow(DR.id),T=r&&r.capture!=null&&TEXTS[r.capture];if(!T||T.state!=='ok')return;
+ if(a){TEXT_ALL.add(r.capture+':'+a.dataset.textall);renderDrawer(true);return}
+ const ks=c.dataset.textcopy==='in'?['system','messages']:['answer'];copy(ks.flatMap(k=>arr(T.data[k])).join('\n\n'))});
+const reqRow=id=>REQS.find(x=>x.id===id)||HS.rows.find(x=>x.id===id)||EG.rows.find(x=>x.id===id);
 const DRAWERS={
  session(id){const s=SESS.find(x=>x.id===id);if(!s)return '';const rs=sReq(s),sc=sCount(s),cl=cacheLeft(s),c=s.ctx==null?null:Math.round(s.ctx);const t0=NOW-15*MIN;
   const lane=a=>aReq(a).filter(r=>r.t>=t0);
@@ -30,7 +71,7 @@ const DRAWERS={
    <div><h4>Recent requests</h4><div class="card t">${table('d-req',REQ_COLS.filter(c=>['time','status','model','ttft','in','out'].includes(c.k)).concat([{k:'reason',label:'Reason',v:r=>r.reason||'',h:r=>r.reason?`<span class="muted">${esc(r.reason)}</span>`:isErr(r)?`<span class="muted">${esc(errDef(r.status)[0])}</span>`:NA}]),rs.slice().reverse(),{row:r=>'request:'+r.id,limit:12,empty:'No requests kept for this session'})}</div></div>
    <div class="notebox">${ic('info')}<span>Read from Claude Code's session log for ${esc(s.sid)}. Prompt text and tool output are never read into this page.</span></div>
   </div>`},
- request(id){const r=REQS.find(x=>x.id===id)||HS.rows.find(x=>x.id===id)||EG.rows.find(x=>x.id===id);if(!r)return '';
+ request(id){const r=reqRow(id);if(!r)return '';
   const total=r.dur!=null?r.dur:r.status==null?NOW-r.t:null,L=LANES.find(l=>l.id===r.lane);
   /* every row shows the connection sentence and the router time; a history row adds the facts
      only the history answer stores, and an unknown one reads not recorded */
@@ -50,7 +91,8 @@ const DRAWERS={
    <div><h4>Route</h4><dl class="kv"><dt>Session</dt><dd>${r.s?r.h?`<span class="mono">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:`<button class="cid" data-open="session:${esc(r.s.id)}">${esc(r.s.name)}</button> <span class="mono faint">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:'—'}</dd><dt>Agent</dt><dd>${r.a?(r.a.type==='main'?'main':`<span class="mono">${esc(r.a.type)}</span> · ${esc(r.a.desc)}`):'—'}</dd>
     <dt>Lane</dt><dd>${L?`${esc(L.name)} <span class="mono faint">${esc(L.match)} → ${esc(L.id)}</span>`:esc(r.lane||'—')}${r.lane?fvBtn('lane',r.lane):''}</dd><dt>Upstream id</dt><dd>${cid(r.up)}</dd>
     ${r.status&&r.status!==200?`<dt>Cause</dt><dd>${esc(errDef(r.status,r.reason)[2])}</dd>`:''}</dl></div>
-   <div class="notebox">${ic('info')}<span>The router keeps the model, timings, token counts and status. It never keeps the prompt, the answer or header values.</span></div>
+   ${textBlocks(r)}
+   <div class="notebox">${ic('info')}<span>The router keeps the model, timings, token counts and status. Prompt and answer text is kept only while capture is on, in a private file on this machine.</span></div>
   </div>`},
  provider(id){const x=provRows().find(p=>p.id===id);if(!x)return '';
   const chips=x.built?'':`<div><h4>Commands</h4><div class="chips">${cmd(`/huddle:${x.id}:setup`)}${cmd(`/huddle:${x.id}:remove`)}</div></div>`;
@@ -79,10 +121,10 @@ const DRAWERS={
   </div>`}
 };
 let DRBACK=null;
-function openDrawer(key){const[k,id]=key.split(/:(.*)/s);if(!DRAWERS[k])return;if(!DR)DRBACK=document.activeElement;DR={k,id,key};renderDrawer(false);$('#drawer').classList.add('on');$('#scrim').classList.add('on');refresh();$('#drawer').focus({preventScroll:true});loadTotals();needRecent()}
-function closeDrawer(){const key=DR&&DR.key;DR=null;$('#drawer').classList.remove('on');if(!$('#sb').classList.contains('on'))$('#scrim').classList.remove('on');refresh();
+function openDrawer(key){const[k,id]=key.split(/:(.*)/s);if(!DRAWERS[k])return;clearTexts();if(!DR)DRBACK=document.activeElement;DR={k,id,key};renderDrawer(false);$('#drawer').classList.add('on');$('#scrim').classList.add('on');refresh();$('#drawer').focus({preventScroll:true});loadTotals();needRecent();if(k==='request')loadText(reqRow(id))}
+function closeDrawer(){const key=DR&&DR.key;DR=null;clearTexts();$('#drawer').classList.remove('on');if(!$('#sb').classList.contains('on'))$('#scrim').classList.remove('on');refresh();
  const row=key&&document.querySelector(`[data-open="${CSS.escape(key)}"]`),back=row||(DRBACK&&DRBACK.isConnected?DRBACK:null);DRBACK=null;if(back)back.focus({preventScroll:true})}
-function renderDrawer(keep){if(!DR)return;const d=$('#drawer'),body=$('#drawer .db'),top=keep&&body?body.scrollTop:0;patch(d,DRAWERS[DR.k](DR.id));const nb=$('#drawer .db');if(nb)nb.scrollTop=top}
+function renderDrawer(keep){if(!DR)return;const d=$('#drawer'),body=$('#drawer .db'),top=keep&&body?body.scrollTop:0;patch(d,DRAWERS[DR.k](DR.id));const nb=$('#drawer .db');if(nb){nb.scrollTop=top;if(DR.k==='request')fillTexts(nb,reqRow(DR.id))}}
 function trapTab(e){const d=$('#drawer'),f=[...d.querySelectorAll('button,a[href],input,select,textarea,[tabindex="0"]')].filter(n=>!n.disabled&&n.offsetParent!==null);
  if(!f.length){e.preventDefault();d.focus();return}
  const first=f[0],last=f[f.length-1],a=document.activeElement;

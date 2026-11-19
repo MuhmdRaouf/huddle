@@ -4622,7 +4622,8 @@ fn run_requests_script(body: &str) -> Value {
     serde_json::from_slice(&out.stdout).expect("json out")
 }
 
-const TICK: &str = "const tick=()=>new Promise(r=>setTimeout(r,0));";
+const TICK: &str = "const arr=v=>Array.isArray(v)?v:[],num=v=>typeof v==='number'&&isFinite(v)?v:null,n0=v=>num(v)||0;\n\
+         const tick=()=>new Promise(r=>setTimeout(r,0));";
 
 #[test]
 fn x63_the_requests_query_carries_the_chips_and_facets() {
@@ -4660,7 +4661,8 @@ fn x63_the_requests_query_carries_the_chips_and_facets() {
 #[test]
 fn x63_the_old_history_link_opens_with_its_filters() {
     let v = run_requests_script(
-        "const tick=()=>new Promise(r=>setTimeout(r,0));\n\
+        "const arr=v=>Array.isArray(v)?v:[],num=v=>typeof v==='number'&&isFinite(v)?v:null,n0=v=>num(v)||0;\n\
+         const tick=()=>new Promise(r=>setTimeout(r,0));\n\
          const m=await make({hash:'#requests?mode=history&status=any&model=x'});\n\
          m.reqStart();await tick();\n\
          const one=JSON.stringify(m.LV.requests.st.f);\n\
@@ -6981,4 +6983,331 @@ fn x72_the_media_query_hides_non_priority_cells() {
     ] {
         assert!(sheet.contains(rule), "missing sheet rule {rule}\n{sheet}");
     }
+}
+
+/// X112: the text section of drawers.js, between its two markers.
+fn text_section() -> &'static str {
+    let start = PAGE.find("/* text:start */").expect("text:start marker");
+    let end = PAGE.find("/* text:end */").expect("text:end marker");
+    &PAGE[start..end]
+}
+
+/// `hrow` from requests.js: the Requests page's row builder.
+fn hrow_source() -> &'static str {
+    let start = PAGE.find("const hrow=").expect("hrow");
+    let end = PAGE[start..]
+        .find("\n/* ---------- Requests")
+        .expect("end of hrow");
+    &PAGE[start..start + end]
+}
+
+/// Runs the text section in bun with the page's `esc`, a stub `fetch` and a drawer that counts its
+/// redraws; `body` sees `loadText`, `textBlocks`, `fillTexts`, `TEXTS` and `calls`.
+fn run_text_script(fetch_stub: &str, body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let section = serde_json::to_string(text_section()).expect("section");
+    let hrow = serde_json::to_string(hrow_source()).expect("hrow");
+    let script = format!(
+        "const SECTION={section};const HROW={hrow};\n\
+         const esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}}[c]));\n\
+         const arr=v=>Array.isArray(v)?v:[],num=v=>typeof v==='number'&&isFinite(v)?v:null,n0=v=>num(v)||0;\n\
+         const calls={{fetch:[],render:0,copied:[]}};\n\
+         globalThis.fetch=(u,o)=>{{calls.fetch.push([u,o]);return ({fetch_stub})(u,o)}};\n\
+         const renderDrawer=()=>{{calls.render++}},copy=t=>calls.copied.push(t),ic=()=>'';\n\
+         const api=new Function('esc','renderDrawer','copy','ic','arr','num','n0',SECTION+';'+HROW+';return {{loadText,textBlocks,fillTexts,TEXTS,clearTexts,hrow}}')(esc,renderDrawer,copy,ic,arr,num,n0);\n\
+         const {{loadText,textBlocks,fillTexts,TEXTS,clearTexts,hrow}}=api;\n\
+         const tick=()=>new Promise(r=>setTimeout(r,5));\n\
+         const fake=html=>[...html.matchAll(/data-tx=\"([^\"]+)\"/g)].map(m=>({{dataset:{{tx:m[1]}},textContent:''}}));\n\
+         const root=nodes=>({{querySelectorAll:()=>nodes}});\n\
+         (async()=>{{{body}}})();"
+    );
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+const OK_ANSWER: &str = "async()=>({ok:true,status:200,json:async()=>({at_ms:5,system:['be brief'],tools:['{\"name\":\"Read\"}'],messages:['<img src=x onerror=alert(1)> <a href=\"http://e.test\">x</a>','second'],answer:['done'],cut:false,cuts:[],flags:0})})";
+
+#[test]
+fn x112_the_drawer_reads_text_only_on_open() {
+    assert_eq!(PAGE.matches("/huddle-router/text").count(), 1);
+    assert!(text_section().contains("/huddle-router/text"));
+    let load = text_section().find("function loadText(").expect("loadText");
+    let url = text_section().find("/huddle-router/text").expect("url");
+    assert!(
+        url > load.saturating_sub(600),
+        "the URL sits beside loadText"
+    );
+    // The fetch runs from openDrawer for a request, never from a poll or a render.
+    let open = PAGE.find("function openDrawer(").expect("openDrawer");
+    let open_body = &PAGE[open..open + PAGE[open..].find("\nfunction closeDrawer").expect("end")];
+    assert!(open_body.contains("loadText("));
+    let render = PAGE.find("function renderDrawer(").expect("renderDrawer");
+    let render_body =
+        &PAGE[render..render + PAGE[render..].find("\nfunction trapTab").expect("end")];
+    assert!(!render_body.contains("loadText("), "a redraw never fetches");
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r={capture:9,t:5};loadText(r);loadText(r);await tick();loadText(r);\n\
+         console.log(JSON.stringify({fetches:calls.fetch.length,url:calls.fetch[0][0],opts:calls.fetch[0][1],render:calls.render,state:TEXTS[9].state}))",
+    );
+    assert_eq!(v["fetches"], 1, "one fetch per request, cached after");
+    assert_eq!(v["url"], "/huddle-router/text?capture=9");
+    assert_eq!(v["opts"]["cache"], "no-store");
+    assert_eq!(v["state"], "ok");
+    assert_eq!(v["render"], 1);
+}
+
+#[test]
+fn x112_text_goes_through_esc() {
+    let section = text_section();
+    assert!(
+        section.contains("esc("),
+        "state words and names go through esc"
+    );
+    assert!(!section.contains("innerHTML"));
+    assert!(
+        section.contains("textContent"),
+        "stored text is set as text"
+    );
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r={capture:9,t:5};loadText(r);await tick();const html=textBlocks(r);\n\
+         console.log(JSON.stringify({html}))",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("<h4>Input") && html.contains("<h4>Output"),
+        "{html}"
+    );
+    assert!(html.contains("Read"), "tools show their names: {html}");
+    assert!(
+        !html.contains("be brief") && !html.contains("done") && !html.contains("second"),
+        "{html}"
+    );
+}
+
+#[test]
+fn x112_an_html_looking_message_is_shown_as_text() {
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r={capture:9,t:5};loadText(r);await tick();const html=textBlocks(r);\n\
+         const nodes=fake(html);fillTexts(root(nodes),r);\n\
+         console.log(JSON.stringify({html,nodes}))",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        !html.contains("<img") && !html.contains("onerror") && !html.contains("<a "),
+        "{html}"
+    );
+    let nodes = v["nodes"].as_array().expect("nodes");
+    let shown: Vec<&str> = nodes
+        .iter()
+        .filter_map(|n| n["textContent"].as_str())
+        .collect();
+    assert!(
+        shown.contains(&"<img src=x onerror=alert(1)> <a href=\"http://e.test\">x</a>"),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&"second") && shown.contains(&"be brief") && shown.contains(&"done"));
+}
+
+#[test]
+fn x112_text_of_another_request_is_not_shown() {
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r={capture:9,t:6};loadText(r);await tick();const html=textBlocks(r);\n\
+         const nodes=fake(html);fillTexts(root(nodes),r);\n\
+         console.log(JSON.stringify({html,nodes}))",
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(html.contains("Text not available"), "{html}");
+    assert!(v["nodes"].as_array().expect("nodes").is_empty());
+}
+
+#[test]
+fn x112_each_not_recorded_state_has_its_words() {
+    let v = run_text_script(
+        "async()=>({ok:false,status:404})",
+        "const off=textBlocks({capture:null,t:5});\n\
+         const gone={capture:3,t:5};loadText(gone);await tick();const none=textBlocks(gone);\n\
+         const live=textBlocks({t:5,status:200});\n\
+         console.log(JSON.stringify({off,none,live}))",
+    );
+    assert!(
+        v["off"].as_str().expect("off").contains(
+            "Not recorded: capture was off for this request. Turn it on with <code>huddle capture on</code>."
+        ),
+        "{}",
+        v["off"]
+    );
+    assert!(
+        v["none"].as_str().expect("none").contains(
+            "Not recorded: the text was pruned or <code>huddle capture forget</code> removed it."
+        ),
+        "{}",
+        v["none"]
+    );
+    assert!(v["live"].as_str().expect("live").contains("Requests page"));
+    let v = run_text_script(
+        "async()=>({ok:true,status:200,json:async()=>({at_ms:5,system:[],tools:[],messages:[],answer:[],cut:false,cuts:[],flags:4})})",
+        "const r={capture:3,t:5};loadText(r);await tick();console.log(JSON.stringify({html:textBlocks(r)}))",
+    );
+    assert!(
+        v["html"]
+            .as_str()
+            .expect("html")
+            .contains("Not readable: the answer arrived compressed."),
+        "{}",
+        v["html"]
+    );
+    let v = run_text_script(
+        "async()=>{throw new Error('down')}",
+        "const r={capture:3,t:5};loadText(r);await tick();console.log(JSON.stringify({html:textBlocks(r)}))",
+    );
+    assert!(
+        v["html"]
+            .as_str()
+            .expect("html")
+            .contains("Not readable: the text could not be loaded."),
+        "{}",
+        v["html"]
+    );
+}
+
+#[test]
+fn x112_the_old_never_keeps_wording_is_gone() {
+    assert!(!PAGE.contains(&["never keeps", " the prompt"].concat()));
+    assert!(!PAGE.contains("never reach this page"));
+    assert!(PAGE.contains(
+        "Prompt and answer text is kept only while capture is on, in a private file on this machine."
+    ));
+    assert!(
+        PAGE.contains(
+            "Prompt text is shown only in a request's drawer, and only when capture is on."
+        )
+    );
+}
+
+#[test]
+fn x112_a_long_message_is_capped_with_show_all() {
+    let v = run_text_script(
+        "async()=>({ok:true,status:200,json:async()=>({at_ms:5,system:[],tools:[],messages:['a'.repeat(30000)],answer:[],cut:true,cuts:[{in:'messages',index:0,bytes:5242880}],flags:0})})",
+        "const r={capture:3,t:5};loadText(r);await tick();const html=textBlocks(r);const nodes=fake(html);fillTexts(root(nodes),r);\n\
+         console.log(JSON.stringify({html,len:nodes[0].textContent.length}))",
+    );
+    assert_eq!(v["len"], 20_000);
+    let html = v["html"].as_str().expect("html");
+    assert!(html.contains("data-textall"), "{html}");
+    assert!(
+        html.contains("5.0 MiB"),
+        "a part the router cut says so: {html}"
+    );
+}
+
+#[test]
+fn x112_the_page_stays_under_the_size_cap() {
+    assert!(
+        SERVED_GZIP.len() <= 72 * 1024,
+        "the served page is {} bytes gzipped",
+        SERVED_GZIP.len()
+    );
+}
+
+#[test]
+fn x112_a_requests_page_row_carries_its_capture_id_into_the_drawer() {
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r=hrow({capture:12,at_ms:5,upstream_id:'u'},0);const off=hrow({capture:null,at_ms:5},1);\n\
+         loadText(r);await tick();const html=textBlocks(r);\n\
+         console.log(JSON.stringify({capture:r.capture,off:off.capture,url:calls.fetch[0][0],html,offHtml:textBlocks(off)}))",
+    );
+    assert_eq!(v["capture"], 12);
+    assert!(v["off"].is_null());
+    assert_eq!(v["url"], "/huddle-router/text?capture=12");
+    assert!(
+        !v["html"]
+            .as_str()
+            .expect("html")
+            .contains("Open this request")
+    );
+    assert!(
+        v["offHtml"]
+            .as_str()
+            .expect("off")
+            .contains("capture was off")
+    );
+}
+
+#[test]
+fn x112_closing_the_drawer_drops_every_stored_text() {
+    assert!(PAGE.contains("function closeDrawer(){const key=DR&&DR.key;DR=null;clearTexts();"));
+    let v = run_text_script(
+        OK_ANSWER,
+        "const r={capture:9,t:5};loadText(r);await tick();const before=Object.keys(TEXTS).length;\n\
+         const late={capture:10,t:5};loadText(late);clearTexts();await tick();\n\
+         console.log(JSON.stringify({before,after:Object.keys(TEXTS).length}))",
+    );
+    assert_eq!(v["before"], 1);
+    assert_eq!(
+        v["after"], 0,
+        "a read that lands after the close is dropped too"
+    );
+}
+
+#[test]
+fn x112_opening_another_request_drops_the_previous_text() {
+    let open = PAGE.find("function openDrawer(").expect("openDrawer");
+    let body = &PAGE[open..open + PAGE[open..].find("\nfunction closeDrawer").expect("end")];
+    let clear = body
+        .find("clearTexts()")
+        .expect("openDrawer clears the texts");
+    assert!(
+        clear < body.find("loadText(").expect("loadText"),
+        "before it loads the next"
+    );
+    let v = run_text_script(
+        OK_ANSWER,
+        "const a={capture:9,t:5};loadText(a);await tick();const had=Object.keys(TEXTS);\n\
+         clearTexts();const b={capture:10,t:5};loadText(b);await tick();\n\
+         console.log(JSON.stringify({had,now:Object.keys(TEXTS)}))",
+    );
+    assert_eq!(v["had"], serde_json::json!(["9"]));
+    assert_eq!(
+        v["now"],
+        serde_json::json!(["10"]),
+        "one request's text at most"
+    );
+}
+
+#[test]
+fn x112_an_in_flight_live_row_says_when_its_text_comes() {
+    let v = run_text_script(
+        OK_ANSWER,
+        "console.log(JSON.stringify({html:textBlocks({t:5,status:null})}))",
+    );
+    assert!(
+        v["html"]
+            .as_str()
+            .expect("html")
+            .contains("Text is readable once the request finishes.")
+    );
 }

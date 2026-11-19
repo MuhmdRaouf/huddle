@@ -287,17 +287,22 @@ async fn x111_a_bad_capture_value_is_400() {
     }
 }
 
+/// A marker that sits only in `text.db`: the text endpoint serves it, and no other dashboard read
+/// may.
 #[tokio::test]
 async fn x111_state_live_and_history_never_hold_the_text() {
     let r = rig(true).await;
-    let _ = get_text(&r, "?capture=7").await;
+    let own = get_text(&r, "?capture=7").await;
+    assert!(own.body.contains(CANARY), "the marker is readable on /text");
     let host = format!("127.0.0.1:{}", r.port);
     for path in [
         "/huddle-router/state",
-        "/huddle-router/history?view=requests",
-        "/huddle-router/history",
+        "/huddle-router/history?view=search",
+        "/huddle-router/history?view=meta",
     ] {
         let a = request(r.port, "GET", path, &host, "").await;
+        assert_eq!(a.status(), 200, "{path}: {}", a.head);
+        assert!(a.body.len() > 2, "{path} answered nothing: {}", a.body);
         assert!(!a.body.contains(CANARY), "{path} holds the text");
     }
     // The live feed streams; read its first frame only.
@@ -313,7 +318,79 @@ async fn x111_state_live_and_history_never_hold_the_text() {
         .await
         .expect("live frame in time")
         .expect("read");
-    assert!(!String::from_utf8_lossy(&chunk[..n]).contains(CANARY));
+    let frame = String::from_utf8_lossy(&chunk[..n]).to_string();
+    assert!(frame.contains("200"), "the live feed answered: {frame}");
+    assert!(!frame.contains(CANARY));
+}
+
+#[tokio::test]
+async fn x112_the_answer_carries_its_time_and_nosniff() {
+    let r = rig(true).await;
+    let a = get_text(&r, "?capture=7").await;
+    assert_eq!(a.json()["at_ms"], 1_000);
+    assert_eq!(a.json()["cut"], false);
+    assert!(
+        a.head
+            .to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "{}",
+        a.head
+    );
+}
+
+#[tokio::test]
+async fn x112_a_huge_message_is_cut_not_loaded() {
+    let r = rig(true).await;
+    let mut store = TextStore::open(&r.text_db).expect("open");
+    let big = vec![b'x'; 5 * 1024 * 1024];
+    store
+        .put(&StoredText {
+            capture: 8,
+            at_ms: 2_000,
+            messages: vec![hash(9), hash(10)],
+            parts: vec![(hash(9), big), (hash(10), b"tail".to_vec())],
+            ..StoredText::default()
+        })
+        .expect("put");
+    let a = get_text(&r, "?capture=8").await;
+    assert_eq!(a.status(), 200, "{}", a.head);
+    let json = a.json();
+    let messages = json["messages"].as_array().expect("messages");
+    assert_eq!(messages[0].as_str().expect("text").len(), 1024 * 1024);
+    assert_eq!(messages[1], "tail");
+    assert_eq!(json["cut"], true);
+    assert_eq!(
+        json["cuts"],
+        serde_json::json!([{"in": "messages", "index": 0, "bytes": 5 * 1024 * 1024}])
+    );
+}
+
+#[tokio::test]
+async fn x112_a_whole_answer_stops_at_eight_mib() {
+    let r = rig(true).await;
+    let mut store = TextStore::open(&r.text_db).expect("open");
+    let parts: Vec<(Hash, Vec<u8>)> = (20u8..30)
+        .map(|b| (hash(b), vec![b'y'; 1024 * 1024]))
+        .collect();
+    store
+        .put(&StoredText {
+            capture: 9,
+            at_ms: 3_000,
+            messages: parts.iter().map(|(h, _)| *h).collect(),
+            parts,
+            ..StoredText::default()
+        })
+        .expect("put");
+    let a = get_text(&r, "?capture=9").await;
+    let json = a.json();
+    let total: usize = json["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .map(|m| m.as_str().expect("text").len())
+        .sum();
+    assert_eq!(total, 8 * 1024 * 1024);
+    assert_eq!(json["cut"], true);
 }
 
 #[tokio::test]
