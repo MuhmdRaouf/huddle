@@ -16,6 +16,7 @@
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::{
+    capture::{CaptureMsg, CaptureSink, TOTAL_BYTES, budget::Budget},
     dispatch::{Router, RouterConfig},
     live::HistorySink,
     server::{ServerLimits, bind, serve},
@@ -135,13 +136,42 @@ struct Rig {
     stop: watch::Sender<bool>,
 }
 
-async fn rig(anthropic: FakeUpstream) -> Rig {
-    rig_with_lane(anthropic, None).await
+// Counts what the tap sends and releases it at once, the way a recorder that keeps up does.
+struct CountSink {
+    budget: Budget,
+    sends: AtomicUsize,
+}
+
+impl CountSink {
+    fn new() -> Arc<CountSink> {
+        Arc::new(CountSink {
+            budget: Budget::new(TOTAL_BYTES),
+            sends: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl CaptureSink for CountSink {
+    fn budget(&self) -> &Budget {
+        &self.budget
+    }
+
+    fn send(&self, msg: CaptureMsg) {
+        self.sends.fetch_add(1, Relaxed);
+        if let CaptureMsg::Request { data, .. } = msg {
+            self.budget.release(data.len() as u64);
+        }
+    }
 }
 
 // `lane` is the url of the zai lane's own fake upstream; `Some` turns the lane on and
 // sets its key, so a lane request forwards instead of answering on the Anthropic path.
-async fn rig_with_lane(anthropic: FakeUpstream, lane: Option<String>) -> Rig {
+// Capture is on when `sink` is given.
+async fn rig_capturing(
+    anthropic: FakeUpstream,
+    lane: Option<String>,
+    sink: Option<Arc<CountSink>>,
+) -> Rig {
     let home = TempHome::new();
     let root = home.root().to_str().expect("utf8").to_string();
     let mut vars = vec![("HOME", root.as_str())];
@@ -166,6 +196,11 @@ async fn rig_with_lane(anthropic: FakeUpstream, lane: Option<String>) -> Rig {
     };
     let lanes: Vec<String> = lane.map(|_| vec!["zai".to_string()]).unwrap_or_default();
     let router = Router::new(config, &lanes);
+    if let Some(sink) = sink {
+        router.capture_flag().store(true, Relaxed);
+        router.set_capture_boot(1);
+        router.set_capture_sink(sink);
+    }
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {
@@ -316,6 +351,15 @@ fn frame_plan(
 // Runs the warm-up and the two phases over `model`; a lane request travels through the
 // zai lane to a second fake upstream. Returns (per request, per frame).
 fn run_allocation_rig(connection: ConnectionLine, model: &str, lane: bool) -> (usize, usize) {
+    run_allocation_rig_with(connection, model, lane, None)
+}
+
+fn run_allocation_rig_with(
+    connection: ConnectionLine,
+    model: &str,
+    lane: bool,
+    sink: Option<Arc<CountSink>>,
+) -> (usize, usize) {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
     let rt = runtime();
@@ -329,7 +373,7 @@ fn run_allocation_rig(connection: ConnectionLine, model: &str, lane: bool) -> (u
         } else {
             None
         };
-        rig_with_lane(anthropic, lane).await
+        rig_capturing(anthropic, lane, sink).await
     });
     let counts = allocation_counts(rig.port, &rig.rows, connection, model);
     let _ = rig.stop.send(true);
@@ -458,11 +502,21 @@ fn x7_allocations_per_answer_frame_stay_in_budget() {
 #[test]
 fn x7_alive_tasks_per_request_stay_in_budget() {
     let _serial = serial();
+    let per_request = held_tasks_per_request(None);
+    println!("alive tasks per held request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
+    assert!(
+        per_request <= BUDGET_TASKS_PER_REQUEST,
+        "alive tasks per request: {per_request} over budget {BUDGET_TASKS_PER_REQUEST}"
+    );
+}
+
+// Holds `HELD` streamed answers open at once and returns the long-lived tasks each keeps.
+fn held_tasks_per_request(sink: Option<Arc<CountSink>>) -> usize {
     let rt = runtime();
     let handle = Handle::clone(rt.handle());
     let rig = rt.block_on(async {
         let upstream = FakeUpstream::start(|_, _| Step::sse_head_then_silence()).await;
-        rig(upstream).await
+        rig_capturing(upstream, None, sink).await
     });
 
     let alive = || handle.metrics().num_alive_tasks();
@@ -531,13 +585,44 @@ fn x7_alive_tasks_per_request_stay_in_budget() {
     }
     let during = last;
     let per_request = during.saturating_sub(before).div_ceil(HELD);
-    println!("alive tasks per held request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
-    assert!(
-        per_request <= BUDGET_TASKS_PER_REQUEST,
-        "alive tasks per request: {per_request} over budget {BUDGET_TASKS_PER_REQUEST}"
-    );
-
     drop(held);
     let _ = rig.stop.send(true);
     rt.shutdown_timeout(Duration::from_secs(3));
+    per_request
+}
+
+// Caps the allocations capture adds to one request: the tap takes the budget, clones the body
+// (a reference count) and sends one message. Measured as the difference between a capture-on
+// run and the capture-off budget above.
+const BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST: usize = 0;
+
+#[test]
+fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
+    let _serial = serial();
+    let sink = CountSink::new();
+    let per_request = held_tasks_per_request(Some(sink.clone()));
+    println!("alive tasks per captured request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
+    assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
+    assert_eq!(
+        sink.sends.load(Relaxed),
+        HELD,
+        "a one-frame body is one send"
+    );
+
+    let counting = CountSink::new();
+    let (captured, _) =
+        run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    println!(
+        "allocations per captured request: {captured} (budget {})",
+        BUDGET_ALLOCATIONS_PER_REQUEST + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
+    );
+    assert!(
+        captured <= BUDGET_ALLOCATIONS_PER_REQUEST + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST,
+        "allocations per captured request: {captured}"
+    );
+    assert_eq!(
+        counting.sends.load(Relaxed),
+        1 + 2 * REQUESTS,
+        "one send per request"
+    );
 }

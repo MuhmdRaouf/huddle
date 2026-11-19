@@ -120,7 +120,8 @@ impl TextStore {
     }
 
     /// Stores one request's text in one transaction: new parts first, then the last-seen time of
-    /// every part it references, then its row.
+    /// every part it references, then its row. A capture id that already has a row is refused and
+    /// nothing is written, so two requests never share a row.
     pub fn put(&mut self, text: &StoredText) -> Result<(), HistoryError> {
         let tx = self.conn.transaction()?;
         {
@@ -150,7 +151,7 @@ impl TextStore {
                 }
             }
             tx.execute(
-                "INSERT OR REPLACE INTO texts (capture, at_ms, system, tools, messages, answer, flags)
+                "INSERT INTO texts (capture, at_ms, system, tools, messages, answer, flags)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     to_db(text.capture),

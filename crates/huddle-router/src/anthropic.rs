@@ -23,8 +23,9 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::mpsc;
 
 use crate::body;
+use crate::capture::tap::RequestTap;
 use crate::connect::{IdleKind, idle_close_line};
-use crate::dispatch::RequestEvents;
+use crate::dispatch::{RequestContext, RequestEvents};
 use crate::lane::{LaneTap, Logger, compressed};
 use crate::server::{
     BodyCut, Handler, HandlerFuture, RespBody, anthropic_error, cut_response, empty_body,
@@ -156,20 +157,27 @@ impl AnthropicPath {
                 req.method().as_str().to_owned(),
                 req.uri().path().to_owned(),
             );
+            let tap = tap_of(req.extensions());
             return match receive_within(req, self.body_limit, self.client.idle()).await {
-                Ok((parts, body)) => (self.whole_route)(parts, body, None).await,
+                Ok((parts, body)) => {
+                    if let Some(mut tap) = tap {
+                        tap.chunk(&body);
+                    }
+                    (self.whole_route)(parts, body, None).await
+                }
                 Err(answer) => self.noted_stall(&method, &path, "-", "-", answer),
             };
         };
         if !safe_path(req.uri().path_and_query().map_or("", |pq| pq.as_str())) {
             return bad_path();
         }
+        let mut tap = tap_of(req.extensions());
         let (parts, mut body) = req.into_parts();
         let stream = StreamedBody::new(len);
         let idle = self.client.idle();
         let method = parts.method.as_str().to_owned();
         let path = parts.uri.path().to_owned();
-        let head = match read_head(&mut body, &stream, idle).await {
+        let head = match read_head(&mut body, &stream, idle, tap.as_mut()).await {
             Ok(head) => head,
             Err(answer) => return self.noted_stall(&method, &path, "-", "-", answer),
         };
@@ -186,7 +194,7 @@ impl AnthropicPath {
             // A head that stopped inside the model name is no decision; the whole route reads
             // the model off the complete body itself.
             let decided = settled.then_some(route);
-            return match fill(body, Arc::clone(&stream), idle).await {
+            return match fill(body, Arc::clone(&stream), idle, tap).await {
                 Ok(()) => {
                     let whole = stream.take_whole();
                     drop(stream);
@@ -208,7 +216,7 @@ impl AnthropicPath {
         // hold keeps the filler at the upstream's pace until the route is done with the body.
         // Once the route and every reader are done, the rest of the upload is read and dropped.
         let _routing = stream.route_hold();
-        tokio::spawn(fill(body, Arc::clone(&stream), idle));
+        tokio::spawn(fill(body, Arc::clone(&stream), idle, tap));
         match route {
             Route::Anthropic => {
                 let events = RequestEvents::from_parts(&parts);
@@ -499,6 +507,13 @@ fn bad_path() -> Response<RespBody> {
     )
 }
 
+/// The tap of the request that carries a capture context, when capture is on for it.
+fn tap_of(extensions: &hyper::http::Extensions) -> Option<RequestTap> {
+    extensions
+        .get::<Arc<RequestContext>>()
+        .and_then(|context| context.request_tap())
+}
+
 /// The client stopped short: the stream never fills, and the conversation ends with no
 /// answer.
 fn cut_client(stream: &StreamedBody) -> Response<RespBody> {
@@ -532,6 +547,7 @@ async fn read_head(
     body: &mut Incoming,
     stream: &StreamedBody,
     idle: Duration,
+    mut tap: Option<&mut RequestTap>,
 ) -> Result<Vec<u8>, Response<RespBody>> {
     let target = stream.len().min(STREAM_HEAD_BYTES as u64);
     let mut head = Vec::with_capacity(STREAM_HEAD_BYTES);
@@ -546,6 +562,9 @@ async fn read_head(
             continue;
         };
         stream.push(data.clone()).await;
+        if let Some(tap) = tap.as_deref_mut() {
+            tap.chunk(data);
+        }
         let room = STREAM_HEAD_BYTES - head.len();
         if room > 0 {
             head.extend_from_slice(&data[..data.len().min(room)]);
@@ -563,6 +582,7 @@ async fn fill<B>(
     mut body: B,
     stream: Arc<StreamedBody>,
     idle: Duration,
+    mut tap: Option<RequestTap>,
 ) -> Result<(), Response<RespBody>>
 where
     B: Body<Data = Bytes> + Unpin,
@@ -578,6 +598,9 @@ where
             continue;
         };
         stream.push(data.clone()).await;
+        if let Some(tap) = tap.as_mut() {
+            tap.chunk(data);
+        }
     }
     Ok(())
 }
@@ -1178,7 +1201,8 @@ mod tests {
         let mut filling = std::pin::pin!(fill(
             ClientBody(frames),
             Arc::clone(&stream),
-            crate::upstream::IDLE_TIMEOUT
+            crate::upstream::IDLE_TIMEOUT,
+            None
         ));
         assert!(poll_once(filling.as_mut()).is_pending());
         assert_eq!(stream.filled(), 3 * KIB64 as u64, "the third push waits");

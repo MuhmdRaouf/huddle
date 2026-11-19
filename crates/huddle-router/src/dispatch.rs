@@ -11,7 +11,9 @@ use crate::anthropic::{
     pass_through_handler,
 };
 use crate::body::model_of;
+use crate::capture::CaptureSink;
 use crate::capture::ids::CaptureIds;
+use crate::capture::tap::RequestTap;
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
@@ -225,6 +227,8 @@ pub struct Router {
     capture: Arc<AtomicBool>,
     /// Set once by the daemon at start; without it no request gets an id.
     capture_ids: OnceLock<CaptureIds>,
+    /// Set once by the daemon at start; without it no request body is tapped.
+    capture_sink: OnceLock<Arc<dyn CaptureSink>>,
 }
 
 impl Router {
@@ -382,6 +386,7 @@ impl Router {
                 fds: Arc::default(),
                 capture: Arc::default(),
                 capture_ids: OnceLock::new(),
+                capture_sink: OnceLock::new(),
             }
         })
     }
@@ -443,6 +448,9 @@ impl Router {
                             parts.uri.path(),
                             &parts.headers,
                         );
+                        if let Some(mut tap) = context.request_tap() {
+                            tap.chunk(&body);
+                        }
                         parts.extensions.insert(context);
                         // Nothing routed this request on a head; the whole route decides once.
                         (router.whole_route)(parts, body, None).await
@@ -515,10 +523,12 @@ impl Router {
         } else {
             None
         };
+        let capture_sink = capture.and_then(|_| self.capture_sink.get().cloned());
         Arc::new(RequestContext {
             received: Some(received),
             live,
             capture,
+            capture_sink,
             ..RequestContext::default()
         })
     }
@@ -560,6 +570,12 @@ impl Router {
     /// The upstream client the router's lanes and the Anthropic path dial through.
     pub fn client(&self) -> Arc<UpstreamClient> {
         Arc::clone(&self.client)
+    }
+
+    /// Gives this process the sink request bodies are tapped into while capture is on. The
+    /// first call wins.
+    pub fn set_capture_sink(&self, sink: Arc<dyn CaptureSink>) {
+        let _ = self.capture_sink.set(sink);
     }
 
     /// The capture flag the request path reads once per request; `true` gives each model
@@ -633,6 +649,8 @@ pub struct RequestContext {
     pub answer_stats: Mutex<AnswerStats>,
     /// The id the request got on arrival while capture was on.
     pub capture: Option<u64>,
+    /// Where this request's body goes; set only with a capture id and a sink.
+    capture_sink: Option<Arc<dyn CaptureSink>>,
     /// Set for a request the dashboard lists.
     live: Option<LiveEntry>,
 }
@@ -645,6 +663,12 @@ struct LiveEntry {
 }
 
 impl RequestContext {
+    /// The tap for this request's body, when capture is on for it and a sink exists.
+    pub(crate) fn request_tap(&self) -> Option<RequestTap> {
+        let (capture, sink) = (self.capture?, self.capture_sink.clone()?);
+        Some(RequestTap::new(capture, sink))
+    }
+
     /// Enters the request in the live state under its lane; a second call does nothing.
     fn track(&self, lane: &str, model: &str) {
         let Some(live) = &self.live else {
