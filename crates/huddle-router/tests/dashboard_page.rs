@@ -696,7 +696,10 @@ fn b4_phone_tables_stack_their_cells() {
         table.contains("data-label=\"${esc(c.lab||c.label)}\""),
         "{table}"
     );
-    assert!(table.contains("opt.stack?' class=\"fold\"':''"), "{table}");
+    assert!(
+        table.contains("opt.stack&&!pri?' class=\"fold\"':''"),
+        "{table}"
+    );
     let harn = page_between("PAGES.harnesses=", "const wirePill");
     assert!(harn.contains("stack:1"), "the Harnesses table stacks");
     let overview = page_between("PAGES.overview=", "PAGES.requests");
@@ -1137,22 +1140,23 @@ fn d9_no_column_clips_at_1440() {
         .filter_map(|c| c.split('\'').next())
         .collect();
     assert!(keys.len() + 2 <= 9, "at most nine columns: {keys:?}");
-    for k in ["state", "title", "model", "ctx"] {
+    for (k, p) in [("state", "p:1"), ("title", "p:2"), ("last", "p:3")] {
         let line = cols
             .lines()
             .find(|l| l.contains(&format!("{{k:'{k}'")))
             .expect(k);
-        assert!(!line.contains(",sm:1"), "{k} stays on a phone");
+        assert!(line.contains(p), "{k} is a phone priority column");
+        assert!(!line.contains(",sm:1"), "{k} needs no hide-sm mark");
     }
-    for k in ["cache", "errors", "last"] {
+    for k in ["model", "ctx", "cache", "errors"] {
         let line = cols
             .lines()
             .find(|l| l.contains(&format!("{{k:'{k}'")))
             .expect(k);
-        assert!(line.contains(",sm:1"), "{k} drops on a phone");
+        assert!(!line.contains(",sm:1"), "{k} hides by the priority rule");
     }
-    for c in ["hideOnPhone(HC[0])", "hideOnPhone(HC[2]"] {
-        assert!(cols.contains(c), "{c}: requests and cost drop on a phone");
+    for c in ["HC[0]", "Object.create(HC[2]"] {
+        assert!(cols.contains(c), "{c}: requests and tokens drop on a phone");
     }
     assert!(!cols.contains("Subagents"), "no wide subagent column");
 }
@@ -6735,4 +6739,246 @@ fn x67_a_state_change_keeps_the_row_elements() {
     );
     assert_eq!(v["loadingNoKeys"], true, "skeleton rows carry no key");
     assert_eq!(v["emptyNoKeys"], true, "empty rows carry no key");
+}
+
+/// Runs all of `list.js` in bun against a stub DOM; `body` sees the list API plus `els` (the stub
+/// elements by id, created on first access), `log` (focus and range notes) and `keys` (the
+/// document's keydown handlers). Stub `querySelector` answers `[data-lsx]` with a `done` element.
+fn run_lbar_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let src = serde_json::to_string(include_str!("../src/dashboard/list.js")).expect("src");
+    let mut script = String::from("const SRC=");
+    script.push_str(&src);
+    script.push_str(
+        r#";
+         const mk=()=>{
+          const els={},log=[],keys=[];
+          const el=id=>{const e=els[id]||(els[id]={id,html:'',hidden:undefined,attrs:{},children:[],focusLog:[],
+           classList:{add(){},remove(){},contains:()=>false,toggle(){}},
+           dataset:{},setAttribute(k,v){e.attrs[k]=v},getAttribute(k){return k in e.attrs?e.attrs[k]:null},
+           appendChild(c){c.parent=e;e.children.push(c)},remove(){},
+           querySelector(s){return s==='[data-lsx]'?el('done'):null},
+           querySelectorAll:()=>[],getBoundingClientRect:()=>({bottom:0,right:0}),
+           focus(){e.focusLog.push(1);log.push('focus '+e.id)},offsetWidth:0});
+           return e};
+          const $=s=>{const m=String(s).match(/^#(.+)$/);return m?el(m[1]):null},$$=()=>[];
+          const document={addEventListener(t,f){if(t==='keydown')keys.push(f)},
+           createElement:()=>el('anon'+log.length+keys.length),getElementById:el,querySelectorAll:()=>[]};
+          const stubs={arr:v=>Array.isArray(v)?v:[],num:v=>typeof v==='number'&&isFinite(v)?v:null,
+           n0:v=>num(v)||0,fmt:v=>String(v),REDUCED:()=>false,CHEVRON:'',ic:()=>'',
+           esc:s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})),
+           patch:(e,h)=>{e.html=h},setHtml:(e,h)=>{e.html=h},$,$$,document,
+           MENUS:{},RANGES:[['15m','15 min','last 15 minutes']],HIST:{range:'15m',from:0,to:0},
+           setRange(){log.push('setRange')},DT:{},applyCustom(){log.push('applyCustom')},
+           location:{hash:'#requests'},history:{replaceState(){}},page:'requests',
+           innerHeight:1000,innerWidth:800};
+          const names=Object.keys(stubs);
+          const api=new Function(...names,SRC+';return {LV,lbar,lcount,lstart,lset,lsheetOpen,lsheetClose,ldrawSheet}')(...names.map(n=>stubs[n]));
+          return Object.assign(api,{els,log,keys})};
+         (async()=>{const m=mk();const {LV,lbar,lcount,lstart,lset,lsheetOpen,lsheetClose,ldrawSheet,els,log,keys}=m;BODY})();"#,
+    );
+    let at = script.find("BODY").expect("body slot");
+    script.replace_range(at..at + 4, body);
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+#[test]
+fn x72_a_column_with_p_gets_the_priority_class_and_others_get_hide_p() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[{k:'a',label:'A',p:1,h:r=>r.a},{k:'b',label:'B',h:r=>r.b},{k:'c',label:'C',p:2,h:r=>r.c},{k:'d',label:'D',num:1,h:r=>r.d}];
+         const h=m.table('t',cols,[{a:'1',b:'2',c:'3',d:'4'}],{row:r=>'x:1',stack:1});
+         const ths=h.split('<thead>')[1].split('</thead>')[0].split('<th').slice(1).map(s=>s.slice(0,s.indexOf('>')));
+         const tds=h.split('<tbody>')[1].split('</tbody>')[0].split('<td').slice(1).map(s=>s.slice(0,s.indexOf('>')));
+         const load=m.table('t',cols,[],{state:'loading',row:r=>'x'});
+         const ltb=load.split('<tbody>')[1].split('</tbody>')[0];
+         console.log(JSON.stringify({thKeep:!ths[0].includes('hide-p')&&!ths[2].includes('hide-p'),
+          thHid:ths[1].includes('hide-p ')&&ths[3].includes('hide-p '),
+          tdKeep:!tds[0].includes('hide-p')&&!tds[2].includes('hide-p'),
+          tdHid:tds[1].includes('hide-p ')&&tds[3].includes('hide-p '),
+          noFold:!h.includes('<table class="fold">'),
+          loadHide:(ltb.match(/hide-p/g)||[]).length}));"#,
+    );
+    assert_eq!(
+        v["thKeep"], true,
+        "headers of p columns carry no hide-p class"
+    );
+    assert_eq!(
+        v["thHid"], true,
+        "headers of the other columns carry hide-p"
+    );
+    assert_eq!(v["tdKeep"], true, "cells of p columns carry no hide-p");
+    assert_eq!(v["tdHid"], true, "cells of the other columns carry hide-p");
+    assert_eq!(
+        v["noFold"], true,
+        "a drawer-backed table of four or more columns never folds into cards"
+    );
+    assert_eq!(
+        v["loadHide"],
+        serde_json::json!(16),
+        "skeleton rows hide the same columns"
+    );
+}
+
+#[test]
+fn x72_a_table_without_p_shows_its_first_three_columns() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[1,2,3,4,5].map(i=>({k:'c'+i,label:'C'+i,h:r=>r['c'+i]}));
+         const h=m.table('t',cols,[{c1:'1',c2:'2',c3:'3',c4:'4',c5:'5'}],{row:r=>'x:1',stack:1});
+         const ths=h.split('<thead>')[1].split('</thead>')[0].split('<th').slice(1).map(s=>s.slice(0,s.indexOf('>')));
+         const tds=h.split('<tbody>')[1].split('</tbody>')[0].split('<td').slice(1).map(s=>s.slice(0,s.indexOf('>')));
+         console.log(JSON.stringify({keep:ths.slice(0,3).concat(tds.slice(0,3)).every(s=>!s.includes('hide-p')),
+          hid:ths.slice(3).concat(tds.slice(3)).every(s=>s.includes('hide-p '))}));"#,
+    );
+    assert_eq!(
+        v["keep"], true,
+        "with no p anywhere the first three columns show"
+    );
+    assert_eq!(v["hid"], true, "the columns after the third carry hide-p");
+}
+
+#[test]
+fn x72_a_table_with_three_columns_or_no_drawer_keeps_fold() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const mk=n=>Array.from({length:n},(_,i)=>({k:'c'+(i+1),label:'C'+(i+1),h:r=>r['c'+(i+1)]}));
+         const rows4=[{c1:'1',c2:'2',c3:'3',c4:'4'}];
+         const h3=m.table('t3',mk(3),[{c1:'1',c2:'2',c3:'3'}],{row:r=>'x',stack:1});
+         const h4=m.table('t4',mk(4),rows4,{row:r=>'x',stack:1});
+         const h5=m.table('t5',mk(5),[{c1:'1',c2:'2',c3:'3',c4:'4',c5:'5'}],{stack:1});
+         console.log(JSON.stringify({fold3:h3.includes('<table class="fold">'),hide3:h3.includes('hide-p'),
+          fold4:h4.includes('<table class="fold">'),hide4:h4.split('<td').slice(1).some(s=>s.startsWith(' class="hide-p ')),
+          fold5:h5.includes('<table class="fold">'),hide5:h5.includes('hide-p')}));"#,
+    );
+    assert_eq!(
+        v["fold3"], true,
+        "a three-column drawer table still folds into cards"
+    );
+    assert_eq!(v["hide3"], false, "a folding table hides no column");
+    assert_eq!(
+        v["fold4"], false,
+        "a fourth column with a drawer turns the cards into a table with hidden columns"
+    );
+    assert_eq!(
+        v["hide4"], true,
+        "the column after the third carries hide-p"
+    );
+    assert_eq!(
+        v["fold5"], true,
+        "a table without a row drawer still folds into cards"
+    );
+    assert_eq!(v["hide5"], false, "a folding table hides no column");
+}
+
+#[test]
+fn x72_the_phone_bar_is_a_filters_button_with_the_chip_count() {
+    let v = run_lbar_script(
+        r#"const st={f:{model:{in:['m1'],out:['m2']},lane:{in:[],out:['zai']}},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''};
+         LV.requests={id:'requests',spec:{facets:[['model','Model'],['lane','Provider']],ranges:[],q:1},st,onchange:null,fpick:null,counts:null};
+         const html=lbar('requests',st,null);
+         const noq=lbar('sessions',{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''},null);
+         LV.sessions={id:'sessions',spec:{facets:[],ranges:[]},st:{f:{},r:{},q:''},onchange:null,fpick:null,counts:null};
+         const html2=lbar('sessions',LV.sessions.st,null);
+         lsheetOpen('requests');
+         const panel=els['lsheet'].html;
+         const empty=lbar('requests',{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''},null);
+         console.log(JSON.stringify({
+          sheetBtn:html.includes('data-lsheet="requests"')&&html.includes('>Filters <span class="n">3</span></button>'),
+          search:html.includes('data-lq="requests"'),
+          noSearch:!html2.includes('data-lq'),
+          sheet:html.includes('id="lsheet"')&&panel.includes('>Done</button>')&&panel.includes('data-lrm="model:m1"')&&panel.includes('data-lclear'),
+          facets:panel.includes('data-lfacet="model"')&&panel.includes('data-lfacet="lane"'),
+          desktop:html.includes('data-mbtn="requests-add"'),
+          shut:html.includes('aria-expanded="false"')&&html.includes('id="lsw" hidden'),
+          noCount:!empty.includes('>Filters <span')&&empty.includes('>Filters</button>')}));"#,
+    );
+    assert_eq!(
+        v["sheetBtn"], true,
+        "the phone bar draws a Filters button carrying the chip count"
+    );
+    assert_eq!(v["search"], true, "the phone bar draws the search box");
+    assert_eq!(
+        v["noSearch"], true,
+        "a list whose spec has no q draws no search box"
+    );
+    assert_eq!(
+        v["sheet"], true,
+        "the opened sheet carries the Done button and the same data attributes as the bar"
+    );
+    assert_eq!(v["facets"], true, "the opened sheet lists the facets");
+    assert_eq!(
+        v["desktop"], true,
+        "the desktop + Filter menu stays in the bar"
+    );
+    assert_eq!(
+        v["shut"], true,
+        "the sheet ships shut with the button closed"
+    );
+    assert_eq!(
+        v["noCount"], true,
+        "with no chips the button reads Filters with no count"
+    );
+}
+
+#[test]
+fn x72_the_sheet_closes_on_escape_and_returns_focus() {
+    let v = run_lbar_script(
+        r#"lstart('requests',{facets:[['model','Model']],ranges:[]},()=>{});
+         lbar('requests',LV.requests.st,null);
+         lsheetOpen('requests');
+         const w=els['lsw'];
+         const opened={w:w.hidden===false,done:els['done']?els['done'].focusLog.length===1:false};
+         keys[0]({key:'Escape'});
+         console.log(JSON.stringify({opened,
+          shut:w.hidden===true,
+          back:els['mb-requests-sheet'].focusLog.length===1}));"#,
+    );
+    assert_eq!(v["opened"]["w"], true, "opening shows the sheet wrap");
+    assert_eq!(v["opened"]["done"], true, "opening focuses the Done button");
+    assert_eq!(v["shut"], true, "Escape hides the sheet");
+    assert_eq!(v["back"], true, "focus returns to the Filters button");
+}
+
+#[test]
+fn x72_the_media_query_hides_non_priority_cells() {
+    let phone = page_between("@media (max-width:720px){", "@media (max-width:600px){");
+    for rule in [
+        ".hide-p{display:none}",
+        "table:not(.fold) th:first-child{position:sticky;left:0}",
+        "table:not(.fold) td:first-child{position:sticky;left:0;",
+        ".lbar .lfs{display:inline-flex}",
+        ".lbar .ladd,.lbar .lchips{display:none}",
+        ".lbar .lsq{display:block;flex:1;min-width:0}",
+    ] {
+        assert!(phone.contains(rule), "missing phone rule {rule}\n{phone}");
+    }
+    let sheet = page_between("/* the phone filter sheet", "@media (max-width:720px)");
+    for rule in [
+        ".lswrap{position:fixed",
+        ".lsheet{position:absolute;left:0;right:0;bottom:0;max-height:80%",
+        ".lshd{display:flex;justify-content:space-between;padding:12px 16px}",
+    ] {
+        assert!(sheet.contains(rule), "missing sheet rule {rule}\n{sheet}");
+    }
 }

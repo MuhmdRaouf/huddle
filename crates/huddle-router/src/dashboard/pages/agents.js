@@ -18,10 +18,10 @@ function loadAgentTotals(){if(page!=='agents')return;const q=rangeQuery();if(HA.
 const agCell=(a,f)=>{if(a.id==='tasks')return unk('a background task keeps no counts');
  if(HA.err)return `<span class="faint" title="History could not be read">—</span>`;
  const t=hOf(HA.tot,a.s.id+':'+a.id);return t?f(t):`<span class="faint" title="Loading">—</span>`};
-const AG_REQ={k:'req',get label(){return `Requests (${rangeText()})`},num:1,sm:1,
+const AG_REQ={k:'req',get label(){return `Requests (${rangeText()})`},num:1,
  v:a=>a.id==='tasks'?0:n0((hOf(HA.tot,a.s.id+':'+a.id)||HZERO).n),
  h:a=>agCell(a,t=>fmt(t.n))};
-const AG_TOK={k:'tok',get label(){return `Tokens (${rangeText()})`},num:1,sm:1,
+const AG_TOK={k:'tok',get label(){return `Tokens (${rangeText()})`},num:1,
  v:a=>a.id==='tasks'?0:n0((hOf(HA.tot,a.s.id+':'+a.id)||HZERO).tok_in)+n0((hOf(HA.tot,a.s.id+':'+a.id)||HZERO).tok_out),
  h:a=>agCell(a,t=>`${fmt(t.tok_in)} <span class="faint">/</span> ${fmt(t.tok_out)}`)};
 /* the agent cell's link opens Requests filtered by this agent; a click on it must not open the
@@ -29,14 +29,14 @@ const AG_TOK={k:'tok',get label(){return `Tokens (${rangeText()})`},num:1,sm:1,
 const agLink=a=>{const inner=a.type==='main'?'<b>Main</b>':`<span class="mono">${agentKind(a)==='Background'?'Background':'Subagent · '+esc(a.type)}</span>`;
  return `<a class="aglk" href="#requests?agent=${lenc(a.s.id+':'+a.id)}" title="Requests of this agent">${inner}</a>`};
 const AG_COLS=[
- {k:'agent',label:'Agent',v:a=>a.desc,h:a=>`<div class="ct">${agLink(a)}</div><div class="cs sans">${esc(a.desc)}</div>`},
- {k:'session',label:'Session',v:a=>a.s.project,h:a=>`<div>${esc(a.s.project)}</div><div class="cs">${esc(a.s.sid)}</div>`,sm:1},
+ {k:'agent',label:'Agent',p:2,v:a=>a.desc,h:a=>`<div class="ct">${agLink(a)}</div><div class="cs sans">${esc(a.desc)}</div>`},
+ {k:'session',label:'Session',p:3,v:a=>a.s.project,h:a=>`<div>${esc(a.s.project)}</div><div class="cs">${esc(a.s.sid)}</div>`},
  {k:'model',label:'Model',v:a=>a.model,h:a=>modelTag(a.model)},
- {k:'state',label:'State',v:a=>({running:0,waiting:1,done:2,idle:3})[agentState(a)],h:agentStatePill},
+ {k:'state',label:'State',p:1,v:a=>({running:0,waiting:1,done:2,idle:3})[agentState(a)],h:agentStatePill},
  {k:'dur',label:'Ran for',num:1,v:a=>a.start==null?0:agentEnd(a)-a.start,h:a=>`<span class="mono">${a.start==null?'—':agentState(a)==='running'?tspan(a.start,'d'):dur(agentEnd(a)-a.start)}</span>`},
- {k:'req',label:'Requests',num:1,v:a=>aReq(a).length,h:a=>aReq(a).length,sm:1},
- {k:'tok',label:'Tokens in / out',num:1,v:a=>tokInOf(aReq(a))+tokOutOf(aReq(a)),h:a=>`${fmt(tokInOf(aReq(a)))} <span class="faint">/</span> ${fmt(tokOutOf(aReq(a)))}`,sm:1},
- {k:'wt',label:'Worktree',v:a=>a.wt||'',h:a=>wtName(a.wt),sm:1}
+ {k:'req',label:'Requests',num:1,v:a=>aReq(a).length,h:a=>aReq(a).length},
+ {k:'tok',label:'Tokens in / out',num:1,v:a=>tokInOf(aReq(a))+tokOutOf(aReq(a)),h:a=>`${fmt(tokInOf(aReq(a)))} <span class="faint">/</span> ${fmt(tokOutOf(aReq(a)))}`},
+ {k:'wt',label:'Worktree',v:a=>a.wt||'',h:a=>wtName(a.wt)}
 ];
 /* the page swaps the live Requests and Tokens columns for the history-backed ones and marks the
    cells whose values filter (kind, project, model); the session drawer keeps AG_COLS' plain

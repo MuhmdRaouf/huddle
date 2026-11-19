@@ -8,18 +8,18 @@ function sessPill(s){const k=skey(s);
  if(k==='done')return pill('ok','Done');
  return `<span class="pill off">${ic('minus')}<span>${waitWord(k)} ${tspan(lastT(s),'d',1)}</span></span>`}
 function sessCache(s){const l=cacheLeft(s);return `<div>${cacheCell(s)}</div>${l!=null&&l<=0&&s.ctxTok?`<div class="cs">Next message re-reads ${fmt(s.ctxTok)} tokens</div>`:''}`}
-/* the shared range columns, hidden on a phone */
-const HC=histCols(s=>hOf(HT.ses,s.id)),hideOnPhone=(c,cls)=>Object.create(c,{sm:{value:1},cls:{value:cls||''}});
+/* the shared range columns, hidden on a phone by the priority rule */
+const HC=histCols(s=>hOf(HT.ses,s.id));
 const SESS_TBL_COLS=[
- {k:'state',label:'State',v:s=>SESS_STATES.findIndex(x=>x[0]===skey(s))*1e13-(lastT(s)||0),h:sessPill,fv:s=>['state',skey(s)]},
- {k:'title',label:'Session',v:s=>s.name,h:s=>`<div class="ct">${esc(s.name)}</div><div class="cs">${esc([s.project,s.branch,s.sid].filter(Boolean).join(' · '))}</div>`,cls:'fit',fv:s=>s.project?['project',s.project]:null},
+ {k:'state',label:'State',p:1,v:s=>SESS_STATES.findIndex(x=>x[0]===skey(s))*1e13-(lastT(s)||0),h:sessPill,fv:s=>['state',skey(s)]},
+ {k:'title',label:'Session',p:2,v:s=>s.name,h:s=>`<div class="ct">${esc(s.name)}</div><div class="cs">${esc([s.project,s.branch,s.sid].filter(Boolean).join(' · '))}</div>`,cls:'fit',fv:s=>s.project?['project',s.project]:null},
  {k:'model',label:'Model',v:s=>mainA(s).model,h:s=>modelTag(mainA(s).model),fv:s=>mainA(s).model?['model',mainA(s).model]:null},
  {k:'ctx',label:'Context',num:1,v:s=>s.ctx==null?-1:s.ctx,h:ctxCell},
- {k:'cache',label:'Prompt cache',v:s=>{const l=cacheLeft(s);return l==null?-1e12:l},h:sessCache,sm:1,cls:'fit'},
- hideOnPhone(HC[0]),
- {k:'errors',label:'Errors',num:1,v:s=>n0((hOf(HT.ses,s.id)||HZERO).err),h:s=>hCell(hOf(HT.ses,s.id),t=>t.err?`<span class="badc">${fmt(t.err)}</span>`:'<span class="faint">0</span>'),sm:1},
- hideOnPhone(HC[2],'tight'),
- {k:'last',label:'Last activity',num:1,v:s=>-(lastT(s)||0),h:s=>`<span class="muted">${tspan(lastT(s),'a')}</span>`,sm:1}
+ {k:'cache',label:'Prompt cache',v:s=>{const l=cacheLeft(s);return l==null?-1e12:l},h:sessCache,cls:'fit'},
+ HC[0],
+ {k:'errors',label:'Errors',num:1,v:s=>n0((hOf(HT.ses,s.id)||HZERO).err),h:s=>hCell(hOf(HT.ses,s.id),t=>t.err?`<span class="badc">${fmt(t.err)}</span>`:'<span class="faint">0</span>')},
+ Object.create(HC[2],{cls:{value:'tight'}}),
+ {k:'last',label:'Last activity',p:3,num:1,v:s=>-(lastT(s)||0),h:s=>`<span class="muted">${tspan(lastT(s),'a')}</span>`}
 ];
 /* ---------- Sessions: the shared list over the session logs ---------- */
 const SSPEC={facets:[['state','State'],['project','Project'],['model','Model'],['activity','Activity']],ranges:[],sort:'state'};

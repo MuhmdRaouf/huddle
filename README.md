@@ -257,6 +257,14 @@ its Requests and Tokens columns come from the agent totals of the picked range a
 name that range, and an agent's cell links to `#requests?agent=<session>:<agent>`, which opens
 Requests filtered to that agent.
 
+On a phone (under 720 px) a list with a row drawer and four or more columns stays one table and
+keeps only its priority columns over a sticky first column: Requests shows Time, Status and
+Model, Sessions shows State, Session and Last activity, Agents shows State, Agent and Session;
+the hidden columns live in the row drawer. Its filter bar becomes a `Filters (3)` button beside
+the search box (Requests) that opens a bottom sheet holding the facets, their values and the
+chips; Done, the backdrop or Esc closes it and focus returns to the button. Lists without a row
+drawer, or with under four columns, keep the stacked cards they had.
+
 The sidebar groups the twelve pages into five groups: Now (Overview, Needs
 you, Sessions, Agents), Traffic (Requests, Providers), Spend (Usage),
 Workspace (Projects, Worktrees, Jobs) and System (Harnesses, Router). The

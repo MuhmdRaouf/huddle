@@ -16,16 +16,16 @@ const reqCost=r=>r.cost!=null?r.cost:r.up&&RC.map[r.up]!=null?RC.map[r.up]:null;
    200 still waits for, else a dash; a history row carries its reason in tokens_note */
 const reqTok=(v,r)=>v!=null?fmt(v):r&&r.tn?`<span class="faint"${r.tn.text?` title="${esc(r.tn.text)}"`:''}>not recorded</span>`:r&&!r.h&&r.status===200?'<span class="faint">waiting for the session log</span>':unk('the router kept no count');
 const REQ_COLS=[
- {k:'time',label:'Time',v:r=>r.t,h:r=>`<span class="mono muted">${r.h?when(r.t):clock(r.t)}</span>`},
- {k:'status',label:'Status',v:r=>r.status==null?0:r.status,h:r=>reqStatus(r)+reasonChip(r),fv:r=>r.status==null?null:['status',r.status===200?'ok':r.status===499?'left':'error']},
+ {k:'time',label:'Time',p:1,v:r=>r.t,h:r=>`<span class="mono muted">${r.h?when(r.t):clock(r.t)}</span>`},
+ {k:'status',label:'Status',p:2,v:r=>r.status==null?0:r.status,h:r=>reqStatus(r)+reasonChip(r),fv:r=>r.status==null?null:['status',r.status===200?'ok':r.status===499?'left':'error']},
  {k:'lane',label:'Provider',v:r=>r.lane,h:r=>`<span class="muted">${esc(provName(r.lane))}</span>`,fv:r=>r.lane?['lane',r.lane]:null},
- {k:'model',label:'Model',v:r=>r.m,h:r=>modelTag(r.m),fv:r=>r.m?['model',r.m]:null},
+ {k:'model',label:'Model',p:3,v:r=>r.m,h:r=>modelTag(r.m),fv:r=>r.m?['model',r.m]:null},
  {k:'who',label:'Session · agent · upstream id',v:r=>r.s?r.s.project:'',h:whoCell,fv:r=>r.s?['session',r.s.id]:null},
- {k:'router',label:'Router',num:1,v:r=>r.rt||0,h:r=>`<span class="mono">${r.rt==null?'—':r.rt<1?'<1 ms':r.rt+' ms'}</span>`,sm:1},
+ {k:'router',label:'Router',num:1,v:r=>r.rt||0,h:r=>`<span class="mono">${r.rt==null?'—':r.rt<1?'<1 ms':r.rt+' ms'}</span>`},
  {k:'ttft',label:'1st token',t:'Time to first token',num:1,v:r=>r.ttft||0,h:r=>`<span class="mono">${msf(r.ttft)}</span>`},
  {k:'in',label:'In',num:1,v:r=>n0(r.in),h:r=>reqTok(r.in,r)},
- {k:'cr',label:'Cache read',num:1,sm:1,v:r=>n0(r.cr),h:r=>reqTok(r.cr,r)},
- {k:'cw',label:'Cache write',num:1,sm:1,v:r=>n0(r.cw),h:r=>reqTok(r.cw,r)},
+ {k:'cr',label:'Cache read',num:1,v:r=>n0(r.cr),h:r=>reqTok(r.cr,r)},
+ {k:'cw',label:'Cache write',num:1,v:r=>n0(r.cw),h:r=>reqTok(r.cw,r)},
  {k:'out',label:'Out',num:1,v:r=>n0(r.out),h:r=>reqTok(r.out,r)},
  {k:'cost',label:'API price',num:1,v:r=>n0(reqCost(r)),h:r=>{const c=reqCost(r);return c==null?unk('not priced'):costCell({cost_usd:c})}}
 ];
@@ -36,7 +36,7 @@ const hrow=(x,i)=>{const cr=num(x.cache_read),cw=num(x.cache_write),ti=num(x.tok
   s:x.session?{id:x.session,sid:x.session,name:x.session,project:x.project||''}:null,a:x.agent?{type:x.agent,desc:''}:null}};
 /* ---------- Requests: one server-filtered table over live and history ---------- */
 const RSPEC={facets:[['status','Status'],['model','Model'],['lane','Provider'],['project','Project'],['session','Session'],['agent','Agent'],['reason','Reason']],
- ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at',
+ ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at',q:1,
  views:[['','List'],['cause','By cause']]};
 /* the list state; drawers.js reads its request rows from HS.rows; at is the last good load */
 const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:'',at:0};

@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function setHtml(el,html){el.innerHTML=html;el.querySelectorAll('[data-css]').forEach(n=>{n.style.cssText=n.dataset.css})}
 /* A region is written only when its markup changed; a focused control returns by id or data key */
-const LASTHTML=new WeakMap(), FOCUS_KEYS=['data-copy','data-sort','data-open','data-seg','data-metric','data-focus','data-q','data-rp','data-close','data-lo','data-lx','data-lrm','data-lclear'];
+const LASTHTML=new WeakMap(), FOCUS_KEYS=['data-copy','data-sort','data-open','data-seg','data-metric','data-focus','data-q','data-rp','data-close','data-lo','data-lx','data-lrm','data-lclear','data-lq'];
 function focusSelector(el){if(el.id)return '#'+CSS.escape(el.id);for(const a of FOCUS_KEYS){const v=el.getAttribute(a);if(v!==null)return `[${a}="${CSS.escape(v)}"]`}return null}
 function patch(el,html){if(LASTHTML.get(el)===html)return false;
  const a=document.activeElement,keep=a&&el.contains(a)&&a!==el?{sel:focusSelector(a),s:a.selectionStart,e:a.selectionEnd}:null;
@@ -293,14 +293,19 @@ function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=
  /* nosort: the caret shows a sort the server applied; the rows arrive in that order */
  if(st&&!opt.nosort){const c=cols.find(c=>c.k===st.k);if(c&&c.v)rs.sort((a,b)=>{const x=c.v(a),y=c.v(b);return (x>y?1:x<y?-1:0)*st.d})}
  if(opt.limit)rs=rs.slice(0,opt.limit);
- const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
+ /* phone priority: a drawer-backed table of 4 or more columns stays one table on a phone and
+    shows only its p columns, or the first three; the CSS class decides, never a resize handler.
+    A table with no row drawer, or under 4 columns, folds into cards instead */
+ const pri=opt.row&&cols.length>3?(cols.some(c=>c.p)?cols.filter(c=>c.p):cols.slice(0,3)):null;
+ const pc=c=>pri&&!pri.includes(c)?'hide-p ':'';
+ const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${pc(c)}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
  let tb;
- if(opt.state==='loading')tb=Array.from({length:8},()=>`<tr class="skrow">${cols.map(c=>`<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}"><i class="skel"></i></td>`).join('')}</tr>`).join('');
+ if(opt.state==='loading')tb=Array.from({length:8},()=>`<tr class="skrow">${cols.map(c=>`<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${pc(c)}${c.cls||''}"><i class="skel"></i></td>`).join('')}</tr>`).join('');
  else tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
-  const tr=`<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`;
+  const tr=`<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${pc(c)}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`;
   return opt.key?tr.replace('<tr',`<tr data-k="${esc(opt.key(r))}" data-v="${rowSig(tr)}"`):tr}).join(''):emptyRow(cols.length,opt);
  if(opt.state==='error')tb+=errRow(cols.length,opt);
- return `<div class="tbl"><table${opt.stack?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
+ return `<div class="tbl"><table${opt.stack&&!pri?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
 
 /* the empty row: a list with filters names them and offers to undo, one without gives the reason */
 function emptyRow(n,opt){if(!opt.noun)return `<tr><td colspan="${n}" class="empty">${opt.why||opt.empty||'Nothing here yet'}</td></tr>`;
@@ -536,8 +541,8 @@ function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key;
   HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;HT.at=Date.now();paint()},()=>{HT.err=true;paint()})}
 const costCell=t=>t.priced!==false?costText(t.cost_usd,true):(n0(t.cost_usd)>0?`${costText(t.cost_usd)}<div class="cs">+ ${fmt(n0(t.unpriced_n))} unpriced</div>`:noPrice);
 const histCols=get=>[
- {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
- {k:'htok',get label(){return `Tokens (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).tok_in)+n0((get(x)||HZERO).tok_out),h:x=>hCell(get(x),t=>t.n?`${tokCell(t.tok_in,t.n_unknown<t.n)} <span class="faint">/</span> ${tokCell(t.tok_out,t.n_unknown<t.n)}`:NA)},
+ {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
+ {k:'htok',get label(){return `Tokens (${rangeShort()})`},num:1,v:x=>n0((get(x)||HZERO).tok_in)+n0((get(x)||HZERO).tok_out),h:x=>hCell(get(x),t=>t.n?`${tokCell(t.tok_in,t.n_unknown<t.n)} <span class="faint">/</span> ${tokCell(t.tok_out,t.n_unknown<t.n)}`:NA)},
  {k:'hcost',get label(){return `API price (${rangeShort()})`},num:1,v:x=>n0((get(x)||HZERO).cost_usd),h:x=>hCell(get(x),t=>t.n?costCell(t):NA)}];
 /* the History block of a session or project sheet: totals, daily trend, models */
 function histBlock(key,t){const tr=HT.trend[key],models=key.startsWith('session:')?HT.mod[key]:t&&t.models,head=`<h4>History <span class="faint">${rangeText()}</span></h4>`;

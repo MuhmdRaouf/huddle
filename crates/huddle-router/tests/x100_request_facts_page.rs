@@ -26,8 +26,8 @@ fn x100_the_list_has_four_token_columns() {
     let cols = between("const REQ_COLS=[", "\n];");
     let tokens = [
         "{k:'in',label:'In',num:1,v:r=>n0(r.in),h:r=>reqTok(r.in,r)}",
-        "{k:'cr',label:'Cache read',num:1,sm:1,v:r=>n0(r.cr),h:r=>reqTok(r.cr,r)}",
-        "{k:'cw',label:'Cache write',num:1,sm:1,v:r=>n0(r.cw),h:r=>reqTok(r.cw,r)}",
+        "{k:'cr',label:'Cache read',num:1,v:r=>n0(r.cr),h:r=>reqTok(r.cr,r)}",
+        "{k:'cw',label:'Cache write',num:1,v:r=>n0(r.cw),h:r=>reqTok(r.cw,r)}",
         "{k:'out',label:'Out',num:1,v:r=>n0(r.out),h:r=>reqTok(r.out,r)}",
     ];
     let mut at = 0;
