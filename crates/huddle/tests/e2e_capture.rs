@@ -280,7 +280,7 @@ fn x114_forget_leaves_huddle_db_rows_alone() {
         "{}",
         out(&forget)
     );
-    assert!(out(&forget).ends_with(" MB freed\n"), "{}", out(&forget));
+    assert!(out(&forget).ends_with(" KB freed\n"), "{}", out(&forget));
     assert_eq!(
         text_files(&daemon.home),
         Vec::<String>::new(),
@@ -310,4 +310,17 @@ fn x114_forget_with_nothing_stored_says_so_and_creates_nothing() {
     assert_eq!(forget.status.code(), Some(0), "{}", err(&forget));
     assert_eq!(out(&forget), "no captured text\n");
     assert!(!state_dir(&home).join("text").exists());
+}
+
+#[test]
+fn x155_a_malformed_config_reads_as_capture_off_and_exits_0() {
+    let home = TempHome::new();
+    fs::create_dir_all(config_file(&home).parent().expect("parent")).expect("dir");
+    fs::write(config_file(&home), "not = [toml").expect("config");
+    let status = huddle(&home, home.router_port(), &["capture"]);
+    assert_eq!(status.status.code(), Some(0), "{}", err(&status));
+    assert_eq!(out(&status), "huddle: capture is off\n");
+    assert!(err(&status).contains("config.toml"), "{}", err(&status));
+    let on = huddle(&home, home.router_port(), &["capture", "on"]);
+    assert_eq!(on.status.code(), Some(1), "switching still refuses");
 }

@@ -5,7 +5,7 @@ mod admin_support;
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_dashboard::dashboard::DashboardInputs;
-use huddle_history::{Hash, StoredPart, StoredText, TextStore, text_path};
+use huddle_history::{Hash, History, Row, StoredPart, StoredText, TextStore, text_path};
 use huddle_router::{
     capture::zip::pack,
     dispatch::{Router, RouterConfig},
@@ -30,6 +30,8 @@ use tokio::{
 
 const CANARY: &str = "CANARY-x111-prompt-text";
 const DASHBOARD_HOST: &str = "hub.example.test";
+const MARKUP: &str = "<img src=x onerror=alert(1)>";
+const HISTORY_MODEL: &str = "x155-history-model";
 
 struct Rig {
     _home: TempHome,
@@ -63,6 +65,15 @@ fn seed(db: &std::path::Path) {
             ],
         })
         .expect("put");
+    store
+        .put(&StoredText {
+            capture: 50,
+            at_ms: 2_000,
+            messages: vec![hash(6)],
+            parts: vec![(hash(6), StoredPart::plain(MARKUP.as_bytes().to_vec()))],
+            ..StoredText::default()
+        })
+        .expect("put");
 }
 
 async fn rig(with_text: bool) -> Rig {
@@ -80,9 +91,24 @@ async fn rig(with_text: bool) -> Rig {
         let lines = Arc::clone(&lines);
         Arc::new(move |line: String| lines.lock().expect("lines").push(line))
     };
+    let history_db = home.root().join("huddle.db");
+    History::open(&history_db)
+        .expect("history")
+        .insert(&[Row {
+            at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            model: HISTORY_MODEL.to_string(),
+            lane: "zai".to_string(),
+            status: 200,
+            dur_ms: 10,
+            ..Row::default()
+        }])
+        .expect("insert");
     let dashboard = DashboardInputs {
         hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
         text_db: text_db.clone(),
+        history: Arc::new(move || History::open(&history_db).ok()),
         ..DashboardInputs::default()
     };
     let listener = bind(0).await.expect("bind");
@@ -300,8 +326,8 @@ async fn x111_a_bad_capture_value_is_400() {
     }
 }
 
-/// A marker that sits only in `text.db`: the text endpoint serves it, and no other dashboard read
-/// may.
+/// A marker that sits only in `text.db`: the text endpoint serves it, and the state, history and
+/// live reads, each over a seeded history row, never do.
 #[tokio::test]
 async fn x111_state_live_and_history_never_hold_the_text() {
     let r = rig(true).await;
@@ -318,6 +344,18 @@ async fn x111_state_live_and_history_never_hold_the_text() {
         assert!(a.body.len() > 2, "{path} answered nothing: {}", a.body);
         assert!(!a.body.contains(CANARY), "{path} holds the text");
     }
+    let search = request(
+        r.port,
+        "GET",
+        "/huddle-router/history?view=search",
+        &host,
+        "",
+    )
+    .await;
+    assert!(
+        search.body.contains(HISTORY_MODEL),
+        "the seeded row is served"
+    );
     // The live feed streams; read its first frame only.
     let mut stream = TcpStream::connect(("127.0.0.1", r.port))
         .await
@@ -334,6 +372,32 @@ async fn x111_state_live_and_history_never_hold_the_text() {
     let frame = String::from_utf8_lossy(&chunk[..n]).to_string();
     assert!(frame.contains("200"), "the live feed answered: {frame}");
     assert!(!frame.contains(CANARY));
+}
+
+/// Markup in a prompt reaches the page as JSON text and is put on it with `textContent`, so it
+/// renders as characters and never runs.
+#[tokio::test]
+async fn x155_html_looking_text_is_served_as_json_and_rendered_inert() {
+    let r = rig(true).await;
+    let a = get_text(&r, "?capture=50").await;
+    assert_eq!(a.json()["messages"][0], MARKUP);
+    assert!(
+        a.head
+            .to_lowercase()
+            .contains("content-type: application/json")
+    );
+    let page = huddle_dashboard::PAGE;
+    let start = page.find("/* text:start */").expect("text section");
+    let end = page.find("/* text:end */").expect("text section end");
+    let section = &page[start..end];
+    assert!(
+        section.contains("n.textContent="),
+        "text goes in with textContent"
+    );
+    assert!(
+        !section.contains("innerHTML"),
+        "the text section never writes markup"
+    );
 }
 
 #[tokio::test]
@@ -485,4 +549,31 @@ async fn x115_a_part_that_does_not_unpack_reads_not_readable_and_sets_the_flag()
     assert_eq!(a.status(), 200, "{}", a.head);
     assert_eq!(a.json()["messages"], serde_json::json!(["[not readable]"]));
     assert_eq!(a.json()["flags"], 16);
+}
+
+/// A packed part longer than the read cap still reads its first bytes: the capped read of the
+/// stored body keeps enough of the compressed stream.
+#[tokio::test]
+async fn x155_a_packed_part_past_the_read_cap_still_reads_its_prefix() {
+    let home = TempHome::new();
+    let db = text_path(home.root());
+    let mut state = 0x2545_f491_u32;
+    let plain: Vec<u8> = (0..256 * 1024)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            b'a' + (state >> 24) as u8 % 26
+        })
+        .collect();
+    let part = packed(&plain);
+    assert!(part.z && part.body.len() > 3 * 1024, "{}", part.body.len());
+    seed_one(&db, part);
+    let text = TextStore::open_read(&db)
+        .expect("open")
+        .get_bounded(9, 1024, 1024, &huddle_router::capture::zip::unpack_prefix)
+        .expect("read")
+        .expect("text");
+    let got = &text.messages[0];
+    assert!(!got.unreadable);
+    assert_eq!(got.len, plain.len() as u64);
+    assert_eq!(got.bytes, plain[..1024]);
 }

@@ -6116,6 +6116,7 @@ fn run_states_script(body: &str) -> Value {
           n.remove=()=>{{if(n.parent){{n.parent.children.splice(n.parent.children.indexOf(n),1);n.parent=null}}}};return n}};\n\
          const parent=nodes=>{{const p={{children:[]}};\n\
           p.insertBefore=(n,ref)=>{{n.remove();const i=ref?p.children.indexOf(ref):p.children.length;p.children.splice(i,0,n);n.parent=p}};\n\
+          p.replaceChildren=(...ns)=>{{p.children.slice().forEach(n=>n.remove());ns.forEach(n=>p.insertBefore(n,null))}};\n\
           nodes.forEach(n=>p.insertBefore(n,null));return p}};\n\
          const keys=p=>p.children.map(n=>n.dataset.k+':'+n.html);\n\
          (async()=>{{{body}}})();"
@@ -6205,6 +6206,25 @@ fn x66_an_unchanged_row_keeps_its_node() {
     assert_eq!(v["sameA"], true);
     assert_eq!(v["sameB"], true);
     assert_eq!(v["added"], 0);
+}
+
+#[test]
+fn x155_a_repeated_row_key_redraws_every_row() {
+    let v = run_states_script(
+        r"const p=parent([node('a','<tr>a</tr>')]);
+         const f=[node('a','<tr>a</tr>'),node('a','<tr>a</tr>'),node('b','<tr>b</tr>')];
+         const added=patchRows(p,f);
+         const t=parent([node('a','<tr>a1</tr>'),node('a','<tr>a2</tr>')]);
+         const g=[node('a','<tr>a</tr>'),node('b','<tr>b</tr>')];
+         patchRows(t,g);
+         console.log(JSON.stringify({n:p.children.length,same:f.every((x,i)=>p.children[i]===x),added:added.length,
+          tableN:t.children.length,tableSame:g.every((x,i)=>t.children[i]===x)}))",
+    );
+    assert_eq!(v["n"], 3);
+    assert_eq!(v["same"], true);
+    assert_eq!(v["added"], 3);
+    assert_eq!(v["tableN"], 2);
+    assert_eq!(v["tableSame"], true);
 }
 
 #[test]

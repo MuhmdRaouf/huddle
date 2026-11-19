@@ -111,7 +111,12 @@ fn x57_q_is_a_prefix_and_percent_is_literal() {
     let home = TempHome::new();
     let mut history = open(&home);
     history
-        .insert(&[row(10, "glm-5.3"), row(20, "%odd"), row(30, "claude-opus")])
+        .insert(&[
+            row(10, "glm-5.3"),
+            row(20, "%odd"),
+            row(30, "claude-opus"),
+            row(40, "\\back"),
+        ])
         .expect("insert");
     let mut prefix = Filter::new(all());
     prefix.q = Some("glm".into());
@@ -122,10 +127,13 @@ fn x57_q_is_a_prefix_and_percent_is_literal() {
     let mut underscore = Filter::new(all());
     underscore.q = Some("_".into());
     assert_eq!(names(&home, underscore), Vec::<String>::new());
+    let mut backslash = Filter::new(all());
+    backslash.q = Some("\\".into());
+    assert_eq!(names(&home, backslash), ["\\back"]);
     let mut hostile = Filter::new(all());
     hostile.q = Some("' OR 1=1 --".into());
     assert_eq!(names(&home, hostile), Vec::<String>::new());
-    assert_eq!(everything(&open(&home)).len(), 3);
+    assert_eq!(everything(&open(&home)).len(), 4);
 }
 
 #[test]

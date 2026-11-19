@@ -2,7 +2,7 @@
 //! part hashes that make up its system prompt, tools, messages and answer. It is a file of its
 //! own so `huddle.db` never holds text and forgetting the text deletes one file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 
 use crate::error::HistoryError;
@@ -20,6 +21,8 @@ use huddle_config::files::{PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, create_dir};
 const STEPS: &[&str] = &[CREATE_V1, ADD_Z];
 const VERSION: i64 = STEPS.len() as i64;
 const HASH_LEN: usize = 32;
+/// Hashes per `IN` query, well under SQLite's limit on bound variables.
+const PARTS_PER_QUERY: usize = 500;
 
 const CREATE_V1: &str = "
 CREATE TABLE parts (
@@ -157,40 +160,54 @@ impl TextStore {
     /// created, changed or read. Deleted rows are overwritten (`secure_delete`).
     pub fn open(path: &Path) -> Result<TextStore, HistoryError> {
         if let Some(parent) = path.parent() {
+            refuse_symlink(parent)?;
             create_dir(parent, PRIVATE_DIR_MODE)?;
+            refuse_symlink(parent)?;
             fs::set_permissions(parent, fs::Permissions::from_mode(PRIVATE_DIR_MODE))?;
         }
         refuse_symlink(path)?;
-        let file = OpenOptions::new()
-            .create(true)
+        // `create_new` never follows a link, so nothing is created behind one swapped in after
+        // the check; an existing file is opened without `create`, then checked.
+        let file = match OpenOptions::new()
+            .create_new(true)
             .append(true)
             .mode(PRIVATE_FILE_MODE)
-            .open(path)?;
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                OpenOptions::new().append(true).open(path)?
+            }
+            Err(error) => return Err(error.into()),
+        };
         refuse_swapped(&file, path)?;
         file.set_permissions(fs::Permissions::from_mode(PRIVATE_FILE_MODE))?;
         Self::connect(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
     }
 
     /// Like `open`, but never creates the folder or the file: a missing file is an `Io` error of
     /// kind `NotFound`, also when it goes away while this runs. A symlink in its place is an error.
     pub fn open_existing(path: &Path) -> Result<TextStore, HistoryError> {
-        refuse_symlink(path)?;
+        refuse_linked_path(path)?;
         let file = OpenOptions::new().append(true).open(path)?;
         refuse_swapped(&file, path)?;
         Self::connect(
             path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
     }
 
     /// Opens the connection and brings the file to the current schema and settings.
     fn connect(path: &Path, flags: OpenFlags) -> Result<TextStore, HistoryError> {
-        let conn = Connection::open_with_flags(path, flags)?;
+        let conn = Connection::open_with_flags(resolved(path)?, flags)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         migrate(&conn)?;
         conn.pragma_update(None, "secure_delete", "ON")?;
@@ -202,10 +219,13 @@ impl TextStore {
     /// Opens an existing file for reading only. A missing file or a symlink in its place is an
     /// error and nothing is created.
     pub fn open_read(path: &Path) -> Result<TextStore, HistoryError> {
-        refuse_symlink(path)?;
+        refuse_linked_path(path)?;
+        refuse_swapped(&File::open(path)?, path)?;
         let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            resolved(path)?,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
         Ok(TextStore { conn })
@@ -267,21 +287,20 @@ impl TextStore {
         let Some(row) = self.text_row(capture)? else {
             return Ok(None);
         };
-        let mut part = self
-            .conn
-            .prepare("SELECT body, z, raw_len FROM parts WHERE hash = ?1")?;
-        let mut resolve = |blob: &[u8]| -> Result<Vec<StoredPart>, HistoryError> {
+        let wanted: HashSet<Hash> = [&row.system, &row.tools, &row.messages, &row.answer]
+            .into_iter()
+            .flat_map(|blob| blob.as_chunks::<HASH_LEN>().0.iter().copied())
+            .collect();
+        let parts = self.parts_of(wanted.into_iter().collect())?;
+        let resolve = |blob: &[u8]| -> Result<Vec<StoredPart>, HistoryError> {
             blob.as_chunks::<HASH_LEN>()
                 .0
                 .iter()
                 .map(|hash| {
-                    Ok(part.query_row([hash.as_slice()], |r| {
-                        Ok(StoredPart {
-                            body: r.get(0)?,
-                            z: r.get(1)?,
-                            raw_len: from_db(r.get(2)?),
-                        })
-                    })?)
+                    parts
+                        .get(hash)
+                        .cloned()
+                        .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
                 })
                 .collect()
         };
@@ -295,11 +314,38 @@ impl TextStore {
         }))
     }
 
+    /// The stored parts of `hashes`, read with one `IN` query per `PARTS_PER_QUERY` hashes.
+    fn parts_of(&self, hashes: Vec<Hash>) -> Result<HashMap<Hash, StoredPart>, HistoryError> {
+        let mut found = HashMap::with_capacity(hashes.len());
+        for chunk in hashes.chunks(PARTS_PER_QUERY) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT hash, body, z, raw_len FROM parts WHERE hash IN ({marks})"
+            ))?;
+            let mut rows = stmt.query(params_from_iter(chunk.iter().map(|h| h.as_slice())))?;
+            while let Some(r) = rows.next()? {
+                let hash: Vec<u8> = r.get(0)?;
+                if let Ok(hash) = Hash::try_from(hash.as_slice()) {
+                    found.insert(
+                        hash,
+                        StoredPart {
+                            body: r.get(1)?,
+                            z: r.get(2)?,
+                            raw_len: from_db(r.get(3)?),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Like `get`, but the plain text is cut to a budget: no part keeps more than `per_part` bytes
     /// and the whole text no more than `total`. Parts are taken in the order system, tools,
     /// messages, answer, and a part past the budget is returned empty with its full length. A cut
     /// part ends on a UTF-8 boundary. A plain part is cut in SQL with `substr`; a compressed part
-    /// is read whole (never longer than its plain text) and `unpack` inflates only the bytes kept.
+    /// is read up to twice the budget plus 1 KiB (a deflate stream of the first bytes) and `unpack`
+    /// inflates only the bytes kept.
     pub fn get_bounded(
         &self,
         capture: u64,
@@ -313,7 +359,8 @@ impl TextStore {
         let mut body = self.conn.prepare(
             "SELECT z, raw_len,
                     CASE WHEN z = 0 THEN substr(body, 1, ?2)
-                         WHEN ?2 = 0 THEN x'' ELSE body END
+                         WHEN ?2 = 0 THEN x''
+                         ELSE substr(body, 1, 2 * ?2 + 1024) END
              FROM parts WHERE hash = ?1",
         )?;
         let mut left = total;
@@ -366,10 +413,13 @@ impl TextStore {
 
     /// Deletes the store under `state_dir`: the stored text is deleted and overwritten, the WAL is
     /// truncated, then `text.db`, `text.db-wal` and `text.db-shm` are unlinked. Returns the bytes
-    /// the three files held. A missing store is `Ok(0)`: nothing is created, and a symlink is
-    /// unlinked without being followed.
+    /// the three files held. A missing store is `Ok(0)`: nothing is created, and a symlinked
+    /// file is unlinked without being followed. A symlinked folder is an error.
     pub fn forget(state_dir: &Path) -> Result<u64, HistoryError> {
         let db = text_path(state_dir);
+        if db.parent().is_some_and(is_symlink) {
+            return Err(symlink_error());
+        }
         let files = [side(&db, "-wal"), side(&db, "-shm"), db.clone()];
         let freed = files.iter().map(|file| regular_len(file)).sum();
         // The overwrite is best effort: a file that cannot be opened is still deleted.
@@ -498,10 +548,32 @@ impl TextStore {
 
 /// Fails when `path` is a symlink.
 fn refuse_symlink(path: &Path) -> Result<(), HistoryError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_error()),
-        _ => Ok(()),
+    if is_symlink(path) {
+        return Err(symlink_error());
     }
+    Ok(())
+}
+
+/// Fails when `path` or its folder is a symlink.
+fn refuse_linked_path(path: &Path) -> Result<(), HistoryError> {
+    if let Some(parent) = path.parent() {
+        refuse_symlink(parent)?;
+    }
+    refuse_symlink(path)
+}
+
+/// `path` with its folder resolved, so SQLite's `NOFOLLOW` (which rejects a link anywhere in the
+/// path it is given) judges only the file itself. The folder was already checked not to be a link
+/// itself; links above it, such as `/var` on macOS, are the user's own layout.
+fn resolved(path: &Path) -> Result<PathBuf, HistoryError> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => Ok(fs::canonicalize(parent)?.join(name)),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 /// Fails when `path` is no longer the file that was opened: a symlink put there since the check.
@@ -544,8 +616,10 @@ fn wipe(db: &Path) -> Result<(), HistoryError> {
         return Ok(());
     }
     let conn = Connection::open_with_flags(
-        db,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        resolved(db)?,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "secure_delete", "ON")?;
@@ -573,6 +647,10 @@ fn join(hashes: &[Hash]) -> Vec<u8> {
 /// schema. The vacuum mode is set before the first table exists: it only marks an empty file and
 /// cannot change afterwards without a rebuild.
 fn migrate(conn: &Connection) -> Result<(), HistoryError> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current == VERSION {
+        return Ok(());
+    }
     conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let found: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;

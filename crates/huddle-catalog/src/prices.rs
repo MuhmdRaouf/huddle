@@ -46,7 +46,7 @@ impl TokenCounts {
         cache_write_1h: u64,
     ) -> TokenCounts {
         TokenCounts {
-            input: tok_in.saturating_sub(cache_read + cache_write),
+            input: tok_in.saturating_sub(cache_read.saturating_add(cache_write)),
             output: tok_out,
             cache_read,
             cache_write,
@@ -56,7 +56,7 @@ impl TokenCounts {
 }
 
 /// Every priced model, by its catalog id. The Claude rows, 5 minute and 1 hour cache writes
-/// included, are the list rates read on 2026-11-19 from
+/// included, are the list rates read on `CLAUDE_PRICES_RETRIEVED` from
 /// https://platform.claude.com/docs/en/about-claude/pricing (Haiku 5.5: prompts up to 100k tokens).
 /// A provider model with one cache write rate repeats it as its 1 hour rate.
 static PRICES: [(&str, Price); 18] = [

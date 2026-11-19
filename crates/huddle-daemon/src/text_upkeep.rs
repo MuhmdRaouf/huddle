@@ -13,7 +13,8 @@ const DAY_MS: u64 = 86_400_000;
 const MB: u64 = 1024 * 1024;
 
 /// One prune of the store at `path` under `settings`, at `now_ms`. None when the file does not
-/// exist, also when it goes away during the call: a prune never creates it. Otherwise the log line to write, which holds counts only.
+/// exist, also when it goes away during the call: a prune never creates it. Otherwise the log
+/// line to write, which holds counts only.
 pub fn prune_once(
     path: &Path,
     settings: CaptureSettings,

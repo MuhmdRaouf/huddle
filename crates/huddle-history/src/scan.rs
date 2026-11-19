@@ -118,7 +118,8 @@ impl Sums {
         let cache_write = opt_count(r, first + 2)?.unwrap_or(0);
         let one_hour = opt_count(r, one_hour_at)?;
         self.cache_write += cache_write;
-        self.cache_write_1h += one_hour.unwrap_or(0);
+        // A split larger than the writes it divides is a bad row: it counts at most all of them.
+        self.cache_write_1h += one_hour.unwrap_or(0).min(cache_write);
         self.unsplit_n += u64::from(cache_write > 0 && one_hour.is_none());
         self.tok_out += opt_count(r, first + 3)?.unwrap_or(0);
         self.n_unknown += u64::from(opt_count(r, first)?.is_none());

@@ -37,6 +37,13 @@ pub fn run(args: &[String], env: &Env) -> i32 {
             let _ = write!(std::io::stdout(), "{text}");
             0
         }
+        // A file the router cannot read leaves capture off there, so the status says off and
+        // names the problem.
+        Err(error @ Failure::Config(_)) if wanted.is_none() => {
+            let _ = writeln!(std::io::stdout(), "huddle: capture is off");
+            let _ = writeln!(std::io::stderr(), "{error}");
+            0
+        }
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "{error}");
             1
@@ -57,8 +64,8 @@ fn forget(env: &Env) -> i32 {
         Ok(bytes) => {
             let _ = writeln!(
                 std::io::stdout(),
-                "capture text removed: {:.1} MB freed",
-                bytes as f64 / (1024.0 * 1024.0)
+                "capture text removed: {} freed",
+                size(bytes)
             );
             0
         }
@@ -66,6 +73,15 @@ fn forget(env: &Env) -> i32 {
             let _ = writeln!(std::io::stderr(), "{error}");
             1
         }
+    }
+}
+
+/// A byte count as KB below 1 MB and as MB from there, one decimal.
+fn size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    match bytes as f64 {
+        kb if kb < MB => format!("{:.1} KB", kb / 1024.0),
+        mb => format!("{:.1} MB", mb / MB),
     }
 }
 

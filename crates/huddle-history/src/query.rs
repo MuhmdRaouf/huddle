@@ -801,6 +801,7 @@ impl History {
                 limit.saturating_add(page.offset).saturating_add(1),
             )
         })?;
+        debug_assert!(parts.len() <= 1, "a search runs as one slice");
         let total = parts.iter().map(|(n, _)| n).sum();
         let mut found: Vec<(u64, Row)> = parts
             .into_iter()

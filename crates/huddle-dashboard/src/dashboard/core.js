@@ -41,9 +41,13 @@ function ringMerge(s){
 const ringQuery=()=>'recent_after='+RING.rev+(RING.boot!=null?'&boot='+RING.boot:'');
 const ringList=()=>[...RING.m.values()].sort((a,b)=>b.id-a.id);
 /* Makes tb's children the rows of `fresh`, in order: a row whose key and markup hash (data-v) match keeps its node, a changed
-   row is replaced where it stands, a new row is inserted, a missing row is removed. Returns the inserted nodes. */
+   row is replaced where it stands, a new row is inserted, a missing row is removed. A repeated key, in the table or in
+   `fresh`, redraws every row. Returns the inserted nodes. */
 function patchRows(tb,fresh){
- const have=new Map();[...tb.children].forEach(r=>{const k=r.dataset&&r.dataset.k;if(k!=null)have.set(k,r)});
+ const have=new Map();let dup=false;
+ [...tb.children].forEach(r=>{const k=r.dataset&&r.dataset.k;if(k!=null){dup=dup||have.has(k);have.set(k,r)}});
+ const seen=new Set();fresh.forEach(n=>{const k=n.dataset&&n.dataset.k;if(k!=null){dup=dup||seen.has(k);seen.add(k)}});
+ if(dup){tb.replaceChildren(...fresh);return [...fresh]}
  const added=[],out=fresh.map(n=>{const o=n.dataset&&n.dataset.k!=null?have.get(n.dataset.k):null;
   if(o&&o.dataset.v===n.dataset.v)return o;added.push(n);return n});
  const keep=new Set(out);[...tb.children].forEach(r=>{if(!keep.has(r))r.remove()});
@@ -611,7 +615,7 @@ window.addEventListener('hashchange',render);
 
 /* ---------- interactions ---------- */
 function toast(t){const el=$('#toast');setHtml(el,ic('check')+esc(t));el.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>el.classList.remove('on'),1400)}
-function copy(t){const done=()=>toast('Copied '+(t.length>36?t.slice(0,34)+'…':t));try{navigator.clipboard.writeText(t).then(done,()=>toast('Select and copy: '+t))}catch(e){toast('Select and copy: '+t)}}
+function copy(t){const done=()=>toast('Copied '+(t.length>36?t.slice(0,34)+'…':t)),fail=()=>toast('Select and copy: '+(t.length>36?t.length+' characters':t));try{navigator.clipboard.writeText(t).then(done,fail)}catch(e){fail()}}
 document.addEventListener('click',e=>{
  const mb=e.target.closest('[data-mbtn]'),mo=e.target.closest('[data-mk]');
  if(MENU&&!(mb||(mo&&MENU.list.contains(mo))))closeMenu(false);
