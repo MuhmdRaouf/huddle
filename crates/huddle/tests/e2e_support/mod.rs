@@ -17,6 +17,7 @@ pub struct Daemon {
     pub port: u16,
     pub config_dir: PathBuf,
     child: Child,
+    output: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Drop for Daemon {
@@ -27,6 +28,12 @@ impl Drop for Daemon {
 }
 
 impl Daemon {
+    /// Everything the router has written to stdout and stderr so far.
+    pub fn output_text(&self) -> String {
+        let bytes = self.output.lock().expect("output lock");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     /// The `Authorization` value `huddle mcp headers` gives for this router's `/mcp`, the one
     /// the plugin's `headersHelper` hands Claude Code.
     pub fn mcp_authorization(&self) -> String {
@@ -78,27 +85,18 @@ impl Daemon {
             .envs(home.env())
             .env("HUDDLE_ROUTER_PORT", port.to_string())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in extra {
             cmd.env(k, v);
         }
         let mut child = cmd.spawn().expect("spawn huddle router serve");
-        let stderr = child.stderr.take().expect("stderr");
         let stderr_text = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&stderr_text);
-        thread::spawn(move || {
-            let mut stderr = stderr;
-            let mut chunk = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                sink.lock()
-                    .expect("stderr lock")
-                    .extend_from_slice(&chunk[..n]);
-            }
-        });
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let stderr = child.stderr.take().expect("stderr");
+        let stdout = child.stdout.take().expect("stdout");
+        drain(stderr, vec![Arc::clone(&stderr_text), Arc::clone(&output)]);
+        drain(stdout, vec![Arc::clone(&output)]);
 
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
@@ -110,6 +108,7 @@ impl Daemon {
                     port,
                     config_dir,
                     child,
+                    output,
                 });
             }
             if let Some(status) = child.try_wait().expect("try wait") {
@@ -131,6 +130,23 @@ impl Daemon {
             String::from_utf8_lossy(&bytes)
         ))
     }
+}
+
+/// Reads `pipe` to its end on a thread, appending every chunk to each sink.
+fn drain(mut pipe: impl Read + Send + 'static, sinks: Vec<Arc<Mutex<Vec<u8>>>>) {
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            for sink in &sinks {
+                sink.lock()
+                    .expect("output lock")
+                    .extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
 }
 
 /// A fake upstream answering every request `200` with the JSON `answer`.
@@ -257,4 +273,30 @@ pub fn wait_drivers_done(home_root: &std::path::Path) {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Every file under `root` whose bytes contain `needle`, sorted. Folders are walked, links are
+/// not followed, and an unreadable file counts as not containing it.
+pub fn scan_home_for(root: &std::path::Path, needle: &str) -> Vec<PathBuf> {
+    fn walk(dir: &std::path::Path, needle: &[u8], found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                walk(&path, needle, found);
+            } else if kind.is_file()
+                && fs::read(&path).is_ok_and(|bytes| {
+                    !needle.is_empty() && bytes.windows(needle.len()).any(|w| w == needle)
+                })
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, needle.as_bytes(), &mut found);
+    found.sort();
+    found
 }
