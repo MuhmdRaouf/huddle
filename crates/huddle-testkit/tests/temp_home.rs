@@ -176,12 +176,11 @@ fn a_stale_lease_is_taken_over_and_a_live_one_is_skipped() {
 }
 
 #[test]
-fn x135_a_refused_bind_never_reads_as_a_lost_lease() {
+fn x144_a_refused_bind_never_reads_as_a_lost_lease() {
     let home = TempHome::new();
     let dir = home.root().join("leases");
-    // A port leased from the shared lease directory: no other test binds it while this one runs.
-    let port = ports::free_port();
-    let _bound = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let bound = ports::listen();
+    let port = bound.local_addr().unwrap().port();
     let file = dir.join(port.to_string());
     let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
     let mark_stale = |file: &Path| {
