@@ -291,8 +291,29 @@ async fn x44_a_blind_tunnel_never_pre_dials() {
     let rig = rig(&fake.url()).await;
     // The blind dial points at a closed port: the CONNECT answers 502, and nothing warms.
     let _ = connect_any(rig.port, "example.test:443").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(fake.connections(), 0);
+    let seen = settled(
+        || fake.connections(),
+        Duration::from_millis(100),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(seen, 0, "a blind tunnel never pre-dials");
+}
+
+/// Polls `count` until it has held one value for `quiet`, at most `limit`, and returns it.
+async fn settled(count: impl Fn() -> usize, quiet: Duration, limit: Duration) -> usize {
+    let deadline = Instant::now() + limit;
+    let mut seen = count();
+    let mut since = Instant::now();
+    while since.elapsed() < quiet && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let now = count();
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+    }
+    seen
 }
 
 /// Sends CONNECT and reads whatever head comes back.

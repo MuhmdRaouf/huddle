@@ -73,7 +73,7 @@ async fn x23_a_failed_blind_dial_line_names_target_and_family_not_the_host() {
 }
 
 #[tokio::test]
-async fn x23_a_name_that_resolves_only_to_this_machine_is_still_refused() {
+async fn x23_a_name_for_this_machine_is_refused_by_name() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let port = router(None, lines).await;
     // `app.localhost` names this machine by its suffix: the refusal comes before any lookup.

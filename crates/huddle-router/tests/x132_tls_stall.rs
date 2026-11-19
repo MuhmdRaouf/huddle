@@ -1,12 +1,16 @@
 //! X132: the TLS handshake of an upstream dial has one deadline. A pre-dial that stalls in it
 //! gives up and frees what it held; a request dial that stalls in it fails with `ETIMEDOUT`.
 
-use huddle_config::env::Env;
-use huddle_router::dispatch::warm_api;
+use huddle_config::{env::Env, paths::Paths};
+use huddle_pki::ca::load_or_create;
+use huddle_router::dispatch::{Router, RouterConfig, Tuning, warm_api};
+use huddle_router::live::HistorySink;
+use huddle_router::server::{ServerLimits, bind, serve};
 use huddle_router::upstream::{
     RequestBody, UpstreamClient, UpstreamConfig, UpstreamRequest, WarmEnd, forward_headers,
 };
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
+use huddle_testkit::temp_home::TempHome;
 use hyper::body::Bytes;
 use hyper::{HeaderMap, Method, Uri};
 use rustls::RootCertStore;
@@ -14,7 +18,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
 
 const DEADLINE: Duration = Duration::from_millis(300);
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -174,7 +180,151 @@ async fn x132_a_request_is_not_held_by_a_stalled_warm() {
     assert_eq!(answer.status.as_u16(), 200);
     assert!(took < Duration::from_millis(250), "answered in {took:?}");
     assert_eq!(relay.accepted.load(Ordering::SeqCst), 2);
+    assert!(
+        !warming.is_finished(),
+        "the stalled warm is still running when the request answers"
+    );
     warming.abort();
+}
+
+#[derive(Default)]
+struct Rows {
+    rows: Mutex<Vec<huddle_history::Row>>,
+}
+
+impl HistorySink for Rows {
+    fn finished(&self, row: huddle_history::Row) {
+        self.rows.lock().unwrap().push(row);
+    }
+
+    fn credited(&self, _credits: Vec<huddle_history::Credit>) {}
+}
+
+/// A router whose Anthropic origin rides `relay` and trusts `roots`; the caller holds the
+/// history rows and the log lines it passed in.
+struct RouterRig {
+    port: u16,
+    router: Arc<Router>,
+    _stop: watch::Sender<bool>,
+    _home: TempHome,
+}
+
+async fn router_rig(
+    relay: &Relay,
+    roots: RootCertStore,
+    rows: Arc<Rows>,
+    lines: Arc<Mutex<Vec<String>>>,
+) -> RouterRig {
+    let home = TempHome::new();
+    let root = home.root().to_str().expect("utf8").to_string();
+    let env = Env::with(&[("HOME", root.as_str())]);
+    let paths = Paths::from_env(&env).expect("paths");
+    let _ca = load_or_create(&paths.ca_dir, SystemTime::now()).expect("ca");
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let sink = Arc::clone(&lines);
+    let router = Router::with_roots(
+        RouterConfig {
+            env,
+            paths,
+            port,
+            anthropic_url: format!("https://localhost:{}", relay.port)
+                .parse::<Uri>()
+                .expect("uri"),
+            log: Arc::new(move |line| {
+                if let Ok(mut all) = sink.lock() {
+                    all.push(line);
+                }
+            }),
+            history: Some(rows.clone()),
+            dashboard_hosts: Arc::new(Vec::new),
+            mcp: None,
+        },
+        &[],
+        Tuning::default(),
+        Arc::new(move || Ok(roots.clone())),
+    );
+    let (stop, rx) = watch::channel(false);
+    let handler = router.handler(None);
+    tokio::spawn(async move {
+        let _ = serve(listener, handler, ServerLimits::default(), rx).await;
+    });
+    RouterRig {
+        port,
+        router,
+        _stop: stop,
+        _home: home,
+    }
+}
+
+/// Polls `done` for up to 10 s.
+async fn within(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A request whose TLS handshake times out: the in-flight row frees, the history row is a 504 on
+/// the anthropic lane, and the dial-failure line names `phase=tls`.
+#[tokio::test]
+async fn x152_a_timed_out_handshake_row_names_the_tls_phase() {
+    let upstream = FakeUpstream::start_tls(|_, _| Step::answer(200, "{}")).await;
+    let relay = relay(Some(upstream.addr()));
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(upstream.ca_der()))
+        .expect("root");
+    let rows = Arc::new(Rows::default());
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rig = router_rig(&relay, roots, Arc::clone(&rows), Arc::clone(&lines)).await;
+
+    let body = br#"{"model":"claude-sonnet-4","stream":true,"messages":[]}"#.to_vec();
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", rig.port))
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        rig.port,
+        body.len()
+    );
+    client.write_all(head.as_bytes()).await.expect("head");
+    client.write_all(&body).await.expect("body");
+
+    // The dial holds in its handshake, and the request sits in flight until the deadline frees it.
+    within("the request in flight", || {
+        rig.router.live().copy(0, &[]).in_flight.len() == 1
+    })
+    .await;
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut answer))
+        .await
+        .expect("the failure answer arrives in time")
+        .expect("read");
+    assert!(
+        String::from_utf8_lossy(&answer).starts_with("HTTP/1.1 504"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    within("the in-flight row freed", || {
+        rig.router.live().copy(0, &[]).in_flight.is_empty()
+    })
+    .await;
+    within("the history row", || rows.rows.lock().unwrap().len() == 1).await;
+    let all = rows.rows.lock().unwrap().clone();
+    assert_eq!(all[0].status, 504, "the dial failure is a 504");
+    assert_eq!(all[0].lane, "anthropic");
+    within("the phase=tls line", || {
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains("phase=tls"))
+            .count()
+            == 1
+    })
+    .await;
 }
 
 #[tokio::test]

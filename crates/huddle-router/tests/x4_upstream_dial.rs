@@ -85,7 +85,10 @@ async fn wait_line(lines: &Lines, needle: &str) -> String {
 #[tokio::test]
 async fn x4_a_request_answers_through_the_second_address() {
     let upstream = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
-    let hole: SocketAddr = format!("192.0.2.1:{}", upstream.port())
+    // A leased local port nothing listens on: the dial to it fails without a packet leaving
+    // this machine, and the race answers through the second address.
+    let hole_lease = lease();
+    let hole: SocketAddr = format!("127.0.0.1:{}", hole_lease.port())
         .parse()
         .expect("addr");
     let (port, _notes) = pass_rig(

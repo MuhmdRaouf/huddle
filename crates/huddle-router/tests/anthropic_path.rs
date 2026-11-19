@@ -484,10 +484,13 @@ async fn x139_an_early_400_empties_the_body_whatever_the_load() {
     let body = message("glm-5.3-flash", 20 * 1024 * 1024);
     let (read_half, mut write_half) = tokio::io::split(tls_session(&rig).await);
     let answer = tokio::spawn(read_to_end(read_half));
-    write_half
-        .write_all(&post_head(body.len()).into_bytes())
-        .await
-        .expect("head");
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        write_half.write_all(&post_head(body.len()).into_bytes()),
+    )
+    .await
+    .expect("head in time")
+    .expect("head");
     // The writer sends the whole upload; the lane holds its answer, so the window fills first.
     let writer = tokio::spawn(async move {
         for part in body.chunks(256 * 1024) {

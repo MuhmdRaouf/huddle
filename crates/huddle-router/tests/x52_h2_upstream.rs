@@ -390,6 +390,22 @@ async fn x52_an_anthropic_request_through_the_router_rides_h2() {
 }
 
 #[tokio::test]
+async fn x152_a_second_warm_of_an_h2_host_is_skipped() {
+    let upstream = FakeUpstream::start_tls_h2(|_, _| Step::answer(200, "ok")).await;
+    let client = api_client(&upstream);
+    let uri = messages(&upstream);
+    let first = timeout(LIMIT, client.warm(&uri))
+        .await
+        .expect("warm in time");
+    assert!(matches!(first, WarmEnd::Pooled), "{first:?}");
+    let second = timeout(LIMIT, client.warm(&uri))
+        .await
+        .expect("warm in time");
+    assert!(matches!(second, WarmEnd::Skipped), "{second:?}");
+    assert_eq!(upstream.connections(), 1, "the second warm dials nothing");
+}
+
+#[tokio::test]
 async fn x52_a_pre_dial_to_an_h2_api_host_is_shared() {
     let upstream = FakeUpstream::start_tls_h2(|_, _| slow_sse()).await;
     let client = api_client(&upstream);

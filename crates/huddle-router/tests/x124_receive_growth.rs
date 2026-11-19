@@ -77,7 +77,7 @@ fn head(announced: u64) -> String {
     format!("POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-length: {announced}\r\n\r\n")
 }
 
-/// Writes `bytes`, failing the test when the server stops reading for 5 s.
+/// Writes `bytes`, failing the test when the server stops taking them for 5 s.
 async fn send(s: &mut TcpStream, bytes: &[u8]) {
     tokio::time::timeout(Duration::from_secs(5), s.write_all(bytes))
         .await
@@ -104,9 +104,7 @@ async fn growth_for(len: usize) -> isize {
     let mut s = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    s.write_all(head(len as u64).as_bytes())
-        .await
-        .expect("head");
+    send(&mut s, head(len as u64).as_bytes()).await;
     for chunk in body.chunks(16 * 1024) {
         send(&mut s, chunk).await;
     }
@@ -148,22 +146,20 @@ async fn x124_a_body_with_no_length_still_arrives_whole() {
     let mut s = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    s.write_all(
+    send(
+        &mut s,
         b"POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\ntransfer-encoding: chunked\r\n\r\n",
     )
-    .await
-    .expect("head");
+    .await;
     let mut want = Vec::new();
     for i in 0..192u32 {
         let chunk: Vec<u8> = (0..16 * 1024).map(|j| ((i + j) % 251) as u8).collect();
-        s.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
-            .await
-            .expect("size");
+        send(&mut s, format!("{:x}\r\n", chunk.len()).as_bytes()).await;
         send(&mut s, &chunk).await;
         send(&mut s, b"\r\n").await;
         want.extend_from_slice(&chunk);
     }
-    s.write_all(b"0\r\n\r\n").await.expect("end");
+    send(&mut s, b"0\r\n\r\n").await;
     answered_200(&mut s).await;
     let got = got.lock().await;
     assert_eq!(got.len(), 1);
@@ -179,9 +175,7 @@ async fn x124_a_small_body_still_arrives_whole() {
     let mut s = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    s.write_all(head(body.len() as u64).as_bytes())
-        .await
-        .expect("head");
+    send(&mut s, head(body.len() as u64).as_bytes()).await;
     send(&mut s, &body).await;
     answered_200(&mut s).await;
     let got = got.lock().await;

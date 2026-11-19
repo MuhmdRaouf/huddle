@@ -254,9 +254,14 @@ async fn through_a_lane(status: u16, content_type: &str) -> hyper::HeaderMap {
         .into_parts()
         .0;
     let body = Bytes::from_static(br#"{"model":"glm-5.3","messages":[]}"#);
-    let response = lane.forward(parts, body, "glm-5.3").await;
+    let response =
+        tokio::time::timeout(Duration::from_secs(5), lane.forward(parts, body, "glm-5.3"))
+            .await
+            .expect("the lane answers within 5 s");
     let (head, body) = response.into_parts();
-    let _ = body.collect().await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), body.collect())
+        .await
+        .expect("the body collects within 5 s");
     head.headers
 }
 

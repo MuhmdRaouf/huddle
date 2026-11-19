@@ -199,3 +199,47 @@ async fn x47_a_closed_tunnel_leaves_no_tracked_tunnel() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// A target that writes one byte every 100 ms and reads nothing: traffic flows one way only.
+async fn one_way_target() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = sock.split();
+                let mut buf = [0u8; 8];
+                let write = async {
+                    loop {
+                        if w.write_all(b"x").await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = write => {}
+                    _ = r.read(&mut buf) => {}
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A long server stream with no client bytes holds the tunnel open past the idle limit.
+#[tokio::test]
+async fn x152_one_way_traffic_outlives_the_idle_limit() {
+    let port = one_way_target().await;
+    let router = tunnel_router(port, TunnelTracker::new()).await;
+    let mut client = open_tunnel(router).await;
+    let end = tokio::time::Instant::now() + IDLE * 4;
+    let mut buf = [0u8; 1];
+    while tokio::time::Instant::now() < end {
+        let n = tokio::time::timeout(Duration::from_secs(1), client.read(&mut buf))
+            .await
+            .expect("timely")
+            .expect("read");
+        assert_eq!(n, 1, "the tunnel is still open");
+    }
+}

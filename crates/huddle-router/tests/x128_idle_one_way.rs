@@ -1,6 +1,6 @@
 use huddle_config::env::Env;
 use huddle_router::anthropic::{PassCtx, pass_through_handler};
-use huddle_router::connect::{ConnectCtx, DialFn, TunnelTracker, connect_handler};
+use huddle_router::connect::{ConnectCtx, DialFn, DrainOutcome, TunnelTracker, connect_handler};
 use huddle_router::server::{BODY_LIMIT, ServerLimits, bind, serve};
 use huddle_router::upstream::{UpstreamClient, UpstreamConfig};
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
@@ -66,7 +66,7 @@ async fn target(mode: Mode) -> u16 {
     port
 }
 
-async fn tunnel_router(target_port: u16, log: Lines) -> u16 {
+async fn tunnel_router(target_port: u16, tunnels: Arc<TunnelTracker>, log: Lines) -> u16 {
     let dial: DialFn = Arc::new(move |_| {
         Box::pin(async move { TcpStream::connect(("127.0.0.1", target_port)).await })
     });
@@ -78,7 +78,7 @@ async fn tunnel_router(target_port: u16, log: Lines) -> u16 {
         }),
         env: Env::with(&[]),
         dial: Some(dial),
-        tunnels: TunnelTracker::new(),
+        tunnels,
         decrypt: None,
         idle: IDLE,
     });
@@ -139,7 +139,7 @@ async fn expect_eof(s: &mut TcpStream, within: Duration) {
 async fn x128_a_server_only_stream_stays_open() {
     let port = target(Mode::Writer).await;
     let log: Lines = Lines::default();
-    let router = tunnel_router(port, log.clone()).await;
+    let router = tunnel_router(port, TunnelTracker::new(), log.clone()).await;
     let mut client = open_tunnel(router).await;
     let end = tokio::time::Instant::now() + HOLD;
     let mut buf = [0u8; 1];
@@ -160,7 +160,7 @@ async fn x128_a_server_only_stream_stays_open() {
 async fn x128_a_client_only_upload_stays_open() {
     let port = target(Mode::Sink).await;
     let log: Lines = Lines::default();
-    let router = tunnel_router(port, log.clone()).await;
+    let router = tunnel_router(port, TunnelTracker::new(), log.clone()).await;
     let mut client = open_tunnel(router).await;
     let end = tokio::time::Instant::now() + HOLD;
     while tokio::time::Instant::now() < end {
@@ -183,7 +183,7 @@ async fn x128_a_client_only_upload_stays_open() {
 async fn x128_a_quiet_tunnel_logs_one_idle_line_without_the_host() {
     let port = target(Mode::Silent).await;
     let log: Lines = Lines::default();
-    let router = tunnel_router(port, log.clone()).await;
+    let router = tunnel_router(port, TunnelTracker::new(), log.clone()).await;
     let mut client = open_tunnel(router).await;
     expect_eof(&mut client, Duration::from_secs(1)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -266,7 +266,7 @@ async fn x128_a_quiet_relay_logs_one_idle_line() {
 async fn x128_a_busy_tunnel_and_a_drain_log_no_idle_line() {
     let port = target(Mode::Writer).await;
     let log: Lines = Lines::default();
-    let router = tunnel_router(port, log.clone()).await;
+    let router = tunnel_router(port, TunnelTracker::new(), log.clone()).await;
     let mut client = open_tunnel(router).await;
     let mut buf = [0u8; 1];
     for _ in 0..8 {
@@ -277,6 +277,41 @@ async fn x128_a_busy_tunnel_and_a_drain_log_no_idle_line() {
     }
     // The client leaves: a close the router did not choose logs nothing.
     drop(client);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        !lines_of(&log).iter().any(|l| l.contains("reason=idle")),
+        "{:?}",
+        lines_of(&log)
+    );
+}
+
+/// A tunnel the router itself closes — a drain that runs out of time sets `Phase::Closing` —
+/// logs no idle line, however busy it was.
+#[tokio::test]
+async fn x152_a_drain_logs_no_idle_line() {
+    let port = target(Mode::Writer).await;
+    let log: Lines = Lines::default();
+    let tunnels = TunnelTracker::new();
+    let router = tunnel_router(port, Arc::clone(&tunnels), log.clone()).await;
+    let mut client = open_tunnel(router).await;
+    // The tunnel is streaming when the router decides to close it.
+    let mut buf = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(1), client.read(&mut buf))
+        .await
+        .expect("timely")
+        .expect("read");
+    assert_eq!(tunnels.count(), 1);
+    let outcome = tunnels.drain(Duration::from_millis(50)).await;
+    assert_eq!(outcome, DrainOutcome::TimedOut, "the tunnel was still open");
+    expect_eof(&mut client, Duration::from_secs(1)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while tunnels.count() != 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the closed tunnel leaves the count"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(
         !lines_of(&log).iter().any(|l| l.contains("reason=idle")),

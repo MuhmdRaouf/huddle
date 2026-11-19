@@ -32,6 +32,8 @@ use tokio::{
 const LEAVE_LIMIT: Duration = Duration::from_secs(1);
 /// How long a test waits for anything else.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the raw upstream waits for its peer to speak before the thread ends.
+const READ_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Collect {
@@ -108,6 +110,10 @@ fn upstream(mode: Mode) -> Upstream {
             }
         };
         let _ = stream.set_nonblocking(false);
+        // Every later read and write fails after the deadline, so a peer that goes silent ends
+        // this thread instead of blocking it forever.
+        let _ = stream.set_read_timeout(Some(READ_DEADLINE));
+        let _ = stream.set_write_timeout(Some(READ_DEADLINE));
         let mut seen = Vec::new();
         let mut chunk = [0u8; 4096];
         let head_end = loop {
@@ -529,5 +535,29 @@ async fn x136_a_slow_client_is_not_cut() {
     assert!(
         fake.requests().iter().all(|one| !one.aborted),
         "the upstream answer was not cut"
+    );
+}
+
+/// A peer that connects and sends nothing must not keep the raw upstream's thread: the thread
+/// ends within 5 s and drops its channels without sending `closed`.
+#[tokio::test]
+async fn x152_a_silent_peer_ends_the_raw_upstream_in_5_s() {
+    let up = upstream(Mode::SilentAfterRequest);
+    let Upstream { url, closed, .. } = up;
+    let port: u16 = url
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .expect("the url ends with the port");
+    let _peer = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    // The wait outlasts the upstream's own 5 s deadline, so its end is observable.
+    let ended =
+        on_thread(move || closed.recv_timeout(READ_DEADLINE + Duration::from_secs(2))).await;
+    assert_eq!(
+        ended,
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the raw upstream ends within 5 s, without a close"
     );
 }
