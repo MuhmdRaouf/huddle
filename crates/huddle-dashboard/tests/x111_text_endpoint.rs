@@ -4,9 +4,9 @@
 mod admin_support;
 
 use huddle_config::{env::Env, paths::Paths};
+use huddle_dashboard::dashboard::DashboardInputs;
 use huddle_history::{Hash, StoredText, TextStore, text_path};
 use huddle_router::{
-    dashboard::DashboardInputs,
     dispatch::{Router, RouterConfig},
     server::{ServerLimits, bind, serve},
 };

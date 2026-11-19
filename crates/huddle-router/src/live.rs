@@ -11,9 +11,9 @@ use tokio::sync::watch;
 
 use crate::answer_facts::PlanUsage;
 use crate::answer_stats::AnswerStats;
-use crate::live_view::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
 use crate::recent_counts::{self, RecentCounts};
 use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
+use crate::rows::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
 use crate::sse::Usage;
 use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample};
 use crate::trace::Conn;
@@ -189,11 +189,15 @@ pub struct LiveState {
     sink: Option<Arc<dyn HistorySink>>,
     events: RouterEvents,
     /// How many times `credit` ran.
-    #[cfg(test)]
-    pub(crate) credit_runs: AtomicUsize,
+    credit_runs: AtomicUsize,
 }
 
 impl LiveState {
+    /// How many times `credit` ran; the dashboard's tests count readings with it.
+    pub fn credit_runs(&self) -> usize {
+        self.credit_runs.load(Ordering::Relaxed)
+    }
+
     pub fn new(started_ms: u64) -> LiveState {
         LiveState::build(started_ms, None)
     }
@@ -227,7 +231,6 @@ impl LiveState {
             polled_until_ms: AtomicU64::new(0),
             sink,
             events: RouterEvents::default(),
-            #[cfg(test)]
             credit_runs: AtomicUsize::new(0),
         }
     }
@@ -379,7 +382,6 @@ impl LiveState {
     /// the model rows and the lane totals. The router's own reading wins; a request is counted
     /// once.
     pub fn credit(&self, sessions: &[Session]) {
-        #[cfg(test)]
         self.credit_runs.fetch_add(1, Ordering::Relaxed);
         let credits = self.apply_credits(sessions);
         self.age_pending();
@@ -840,7 +842,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::live_view::{ProcessUsage, SnapshotInputs, Wiring, WiringState, snapshot};
+    use crate::recent_counts;
     use std::sync::Arc;
 
     pub(crate) const T0: u64 = 1_794_300_000_000;
@@ -874,24 +876,16 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn inputs(lanes: &[&str]) -> SnapshotInputs {
-        SnapshotInputs {
-            version: "0.0.2".into(),
-            pid: 7,
-            wiring: Wiring {
-                proxy: true,
-                ca: false,
-            },
-            wiring_state: WiringState::Bad,
-            lanes: lanes.iter().map(|id| meta(id)).collect(),
-            jobs: Vec::new(),
-            connections: 3,
-            process: ProcessUsage {
-                cpu_pct: Some(0.4),
-                rss_bytes: Some(19_300_000),
-            },
-            ..SnapshotInputs::default()
-        }
+    pub(crate) fn inputs(lanes: &[&str]) -> Vec<LaneMeta> {
+        lanes.iter().map(|id| meta(id)).collect()
+    }
+
+    /// The live state's copy as the dashboard shapes it: in-flight rows by id, lanes marked.
+    fn snapshot(live: &LiveState, now_ms: u64, lanes: &[LaneMeta]) -> LiveCopy {
+        let mut copy = live.copy(now_ms, lanes);
+        copy.in_flight.sort_by_key(|row| row.id);
+        recent_counts::mark_lanes(&mut copy.lanes, &copy.recent, now_ms);
+        copy
     }
 
     fn usage(input: i64, output: i64) -> Usage {
@@ -1589,18 +1583,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_router_card_counts_open_feeds_and_connections() {
+    fn the_viewer_count_follows_open_feeds() {
         let live = Arc::new(LiveState::new(T0));
-        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
+        assert_eq!(live.viewers(), 0);
         let first = live.viewer();
         let second = live.viewer();
-        let router = snapshot(&live, T0, &inputs(&[])).router;
-        assert_eq!((router.viewers, router.connections), (2, 3));
-        assert_eq!(router.cpu_pct, Some(0.4));
-        assert_eq!(router.rss_bytes, Some(19_300_000));
+        assert_eq!(live.viewers(), 2);
         drop(first);
         drop(second);
-        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
+        assert_eq!(live.viewers(), 0);
     }
 
     #[derive(Default)]

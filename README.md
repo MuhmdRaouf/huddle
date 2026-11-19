@@ -414,8 +414,10 @@ huddle-daemon          the router's run loop: one parent per user that holds the
                        port and restarts its worker, handover, start and stop,
                        the providers.toml and dashboard-hosts watchers, the
                        dashboard's readers and checks, and the `/mcp` mount.
+huddle-dashboard       the dashboard page and every answer it reads: state, live
+                       feed, history views, quota.
 huddle-router          the proxy: lanes, the key swap, the Anthropic default,
-                       the dashboard page and its live state.
+                       and the live state the requests fill.
 huddle-setup           the install, the settings patch and its undo.
 huddle-jobs            the job model, its records and the one launch path.
 huddle-history         the request history in `huddle.db`.
@@ -538,8 +540,8 @@ huddle/
 │   ├── huddle/                 # the binary
 │   │   ├── src/words/          #   one file per word
 │   │   └── tests/              #   one e2e file per area
-│   ├── huddle-router/          # the proxy, its lanes and the dashboard admin handler
-│   ├── huddle-dashboard/       # the dashboard page files and their build
+│   ├── huddle-router/          # the proxy, its lanes and the live state
+│   ├── huddle-dashboard/       # the dashboard page, its build and its answers
 │   ├── huddle-daemon/          # the run loop, singleton, handover, start, stop, watchers, `/mcp` mount, dashboard checks
 │   ├── huddle-setup/           # the install, the settings patch and its undo
 │   ├── huddle-jobs/            # the job model and records

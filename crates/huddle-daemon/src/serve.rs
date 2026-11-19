@@ -20,16 +20,16 @@ use huddle_config::env::Env;
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_history::History;
 use huddle_mcp::Machine;
 use huddle_procs::fds;
 use huddle_procs::live::start_token;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
 use huddle_router::health::FdGauge;
 use huddle_router::keycache::sources_for;
-use huddle_router::quota::{QuotaFetcher, catalog_urls};
 use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
 use tokio::sync::{mpsc, watch};
 

@@ -1,4 +1,4 @@
-//! huddle-router: the text endpoint.
+//! huddle-dashboard: the text endpoint.
 //!
 //! One captured request's stored text as JSON, read from `text.db` on a blocking thread. The
 //! store is opened read-only and only when the file exists, so a read never creates anything.
@@ -13,8 +13,8 @@ use hyper::{Response, StatusCode};
 use serde_json::{Value, json};
 
 use crate::dashboard::plain;
-use crate::server::{RespBody, json_answer};
 use huddle_history::{BoundedPart, BoundedText, TextStore};
+use huddle_router::server::{RespBody, json_answer};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 

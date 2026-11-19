@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use huddle_catalog::prices::{TokenCounts, cost_usd};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_history::{History, Row};
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::live::LiveState;
 use huddle_router::server::{
     EntryCtx, Handler, ServerLimits, anthropic_error, bind, entry_handler, serve,

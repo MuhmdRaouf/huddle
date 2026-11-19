@@ -13,7 +13,6 @@ huddle-keystore.workspace = true
 huddle-pki.workspace = true
 huddle-history.workspace = true
 huddle-sessions.workspace = true
-huddle-dashboard.workspace = true
 tokio.workspace = true
 hyper.workspace = true
 h2.workspace = true

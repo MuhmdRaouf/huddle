@@ -13,7 +13,7 @@ fn x125_the_router_tests_bind_no_number_chosen_earlier() {
         !dispatch.contains(r#"std::net::TcpListener::bind(("127.0.0.1", taken))"#),
         "dispatch.rs still binds its taken port after choosing it"
     );
-    let k18 = include_str!("k18_router_events.rs");
+    let k18 = include_str!("../../huddle-dashboard/tests/k18_router_events.rs");
     let k16 = include_str!("k16_failure_logs.rs");
     let files = [
         ("k18_router_events.rs", k18, vec![137]),

@@ -1,4 +1,4 @@
-//! huddle-router: dashboard.
+//! huddle-dashboard: dashboard.
 //!
 //! The page, the state snapshot and the live feed, served from the router's entry handler.
 //! The page reads the feed only while it is open: a connected client holds one task, and with
@@ -20,26 +20,27 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::anthropic::StreamingBody;
-use crate::connect::Phase;
+use crate::PAGE_GZIP;
 use crate::history_cache::{CacheKey, HistoryCache, newest_signature};
 use crate::history_view::{self, Query, Refusal};
 use crate::join;
-use crate::live::{LaneMeta, LiveState};
 use crate::live_view::{
-    self, JobRow, Machine, ProcessUsage, RecentRow, Snapshot, SnapshotInputs, Supervision, Wiring,
+    self, JobRow, ProcessUsage, SessionsReading, Snapshot, SnapshotInputs, Supervision, Wiring,
     WiringState,
 };
 use crate::quota::QuotaFetcher;
-use crate::server::{
-    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
-    full_body, json_answer,
-};
 use crate::text_answer::{self, TextReads};
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
-use huddle_dashboard::PAGE_GZIP;
 use huddle_history::{GroupBy, History};
+use huddle_router::anthropic::StreamingBody;
+use huddle_router::connect::Phase;
+use huddle_router::live::{LaneMeta, LiveState};
+use huddle_router::rows::RecentRow;
+use huddle_router::server::{
+    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
+    full_body, json_answer,
+};
 use huddle_sessions::Worktree;
 
 /// What a client that cannot read gzip is told.
@@ -119,7 +120,7 @@ pub struct DashboardInputs {
     pub supervision: Arc<dyn Fn() -> Option<Supervision> + Send + Sync>,
     /// Claude Code's sessions and the projects' worktrees: the cached reading itself, the same
     /// handle until the next reading lands. Asked only while a page is open.
-    pub sessions: Arc<dyn Fn() -> Arc<Machine> + Send + Sync>,
+    pub sessions: Arc<dyn Fn() -> Arc<SessionsReading> + Send + Sync>,
     /// The plugin page: `{state, rows, checks}`. Asked only while a page is open.
     pub plugins: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
     /// The harness page: `{state, rows}`. Asked only while a page is open. The flag is true when
@@ -214,7 +215,7 @@ impl Default for DashboardInputs {
             process: Arc::new(ProcessUsage::default),
             supervision: Arc::new(|| None),
             sessions: Arc::new({
-                let none = Arc::new(Machine::default());
+                let none = Arc::new(SessionsReading::default());
                 move || Arc::clone(&none)
             }),
             plugins: Arc::new(checking),
@@ -266,8 +267,8 @@ pub struct Dashboard {
 /// which its `Weak` keeps from being reused.
 #[derive(Default)]
 struct Reading {
-    source: Weak<Machine>,
-    view: Arc<Machine>,
+    source: Weak<SessionsReading>,
+    view: Arc<SessionsReading>,
 }
 
 /// One built snapshot as a feed sends it.
@@ -293,7 +294,7 @@ struct MachineFrame {
 
 /// The joined reading a frame was written from, and the frame.
 struct FrameSlot {
-    source: Arc<Machine>,
+    source: Arc<SessionsReading>,
     frame: MachineFrame,
 }
 
@@ -694,7 +695,7 @@ impl Dashboard {
     /// comment while nothing is in flight.
     async fn feed(
         self: Arc<Self>,
-        tx: mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>,
+        tx: mpsc::Sender<Result<Frame<Bytes>, huddle_router::server::BodyCut>>,
         slim: bool,
         (after, boot): (Option<u64>, Option<u64>),
         mut evicted: oneshot::Receiver<()>,
@@ -777,7 +778,7 @@ impl Dashboard {
     /// when it holds no rows, so the page learns the revision. False when the feed is gone.
     async fn send_rows(
         &self,
-        tx: &mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>,
+        tx: &mpsc::Sender<Result<Frame<Bytes>, huddle_router::server::BodyCut>>,
         sent: &mut Option<u64>,
         boot: Option<u64>,
         always: bool,
@@ -909,12 +910,12 @@ impl Dashboard {
 
     /// The latest sessions reading, joined. A new reading is credited to the live state once,
     /// and joined once; every snapshot until the next reading shares the joined copy.
-    fn machine(&self) -> Arc<Machine> {
+    fn machine(&self) -> Arc<SessionsReading> {
         let latest = (self.inputs.sessions)();
         let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         if !std::ptr::eq(reading.source.as_ptr(), Arc::as_ptr(&latest)) {
             self.live.credit(&latest.sessions);
-            let mut view = Machine::clone(&latest);
+            let mut view = SessionsReading::clone(&latest);
             join::reading(&mut view);
             reading.view = Arc::new(view);
             reading.source = Arc::downgrade(&latest);
@@ -923,7 +924,7 @@ impl Dashboard {
     }
 
     /// The `machine` event for a joined reading, written once per reading.
-    fn machine_frame(&self, machine: &Arc<Machine>) -> MachineFrame {
+    fn machine_frame(&self, machine: &Arc<SessionsReading>) -> MachineFrame {
         let mut slot = self
             .machine_frame
             .lock()
@@ -1112,7 +1113,7 @@ async fn sleep_until_some(at: Option<Instant>) {
 
 /// Sends one frame; false when the client is gone.
 async fn send(
-    tx: &mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>,
+    tx: &mpsc::Sender<Result<Frame<Bytes>, huddle_router::server::BodyCut>>,
     text: Bytes,
     evicted: &mut oneshot::Receiver<()>,
 ) -> bool {
@@ -1128,7 +1129,7 @@ async fn send(
 /// The last frame of a feed closed for the cap. A page that gets it polls instead of
 /// reconnecting, which would evict the next feed in turn. Best effort: a reader that has
 /// stopped reading has a full queue and just sees the stream end.
-fn tell_evicted(tx: &mpsc::Sender<Result<Frame<Bytes>, crate::server::BodyCut>>) {
+fn tell_evicted(tx: &mpsc::Sender<Result<Frame<Bytes>, huddle_router::server::BodyCut>>) {
     let _ = tx.try_send(Ok(Frame::data(Bytes::from_static(
         b"event: evicted\ndata: {}\n\n",
     ))));
@@ -1173,12 +1174,12 @@ mod l24_tests {
     use huddle_sessions::{RequestTag, Session, SessionState, Usage};
     use hyper::body::Bytes;
 
-    use super::{Dashboard, DashboardInputs, Machine};
+    use super::{Dashboard, DashboardInputs, SessionsReading};
     use crate::join;
-    use crate::live::{Finish, LiveState, RequestStart};
-    use crate::live_view::InFlightRow;
-    use crate::server::RespBody;
     use huddle_config::clock::now_ms;
+    use huddle_router::live::{Finish, LiveState, RequestStart};
+    use huddle_router::rows::InFlightRow;
+    use huddle_router::server::RespBody;
 
     fn session(id: &str, request: &str) -> Session {
         Session {
@@ -1218,7 +1219,7 @@ mod l24_tests {
     /// A dashboard whose sessions closure answers one reading every time.
     fn rig() -> (Arc<Dashboard>, Arc<LiveState>) {
         let live = Arc::new(LiveState::new(now_ms()));
-        let machine = Arc::new(Machine {
+        let machine = Arc::new(SessionsReading {
             sessions: vec![session("s1", "req_A")],
             worktrees: Vec::new(),
         });
@@ -1281,7 +1282,7 @@ mod l24_tests {
         for feed in &mut feeds {
             next_event(feed).await;
         }
-        assert_eq!(live.credit_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(live.credit_runs(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1309,7 +1310,7 @@ mod l24_tests {
     #[test]
     fn l24_a_snapshot_holds_the_machine_without_a_deep_clone() {
         let live = Arc::new(LiveState::new(now_ms()));
-        let machine = Arc::new(Machine {
+        let machine = Arc::new(SessionsReading {
             sessions: vec![session("s1", "req_A")],
             worktrees: Vec::new(),
         });
@@ -1353,11 +1354,11 @@ mod l28_tests {
     use huddle_sessions::{RequestTag, Session, SessionState, Usage};
     use hyper::body::Bytes;
 
-    use super::{Dashboard, DashboardInputs, Event, Machine};
-    use crate::connect::Phase;
-    use crate::live::{Finish, LiveState, RequestStart};
-    use crate::server::RespBody;
+    use super::{Dashboard, DashboardInputs, Event, SessionsReading};
     use huddle_config::clock::now_ms;
+    use huddle_router::connect::Phase;
+    use huddle_router::live::{Finish, LiveState, RequestStart};
+    use huddle_router::server::RespBody;
 
     fn session(request: &str) -> Session {
         Session {
@@ -1413,13 +1414,13 @@ mod l28_tests {
         );
     }
 
-    type Sessions = Arc<dyn Fn() -> Arc<Machine> + Send + Sync>;
+    type Sessions = Arc<dyn Fn() -> Arc<SessionsReading> + Send + Sync>;
 
     /// A sessions input that models the daemon's cache: the first ask returns the old reading
     /// and starts a read; the tagged reading comes back from the next ask on.
     fn cache_like(asks: Arc<AtomicUsize>) -> Sessions {
-        let old = Arc::new(Machine::default());
-        let tagged = Arc::new(Machine {
+        let old = Arc::new(SessionsReading::default());
+        let tagged = Arc::new(SessionsReading {
             sessions: vec![session("req_A")],
             worktrees: Vec::new(),
         });
@@ -1470,7 +1471,7 @@ mod l28_tests {
     async fn l28_a_pass_stops_after_two_follow_up_asks() {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let never = Arc::new(Machine::default());
+        let never = Arc::new(SessionsReading::default());
         let sessions: Sessions = Arc::new({
             let asks = Arc::clone(&asks);
             move || {
@@ -1501,7 +1502,7 @@ mod l28_tests {
     fn counting() -> (Arc<Dashboard>, Arc<LiveState>, Arc<AtomicUsize>) {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let after = Arc::new(Machine {
+        let after = Arc::new(SessionsReading {
             sessions: vec![session("req_A")],
             worktrees: Vec::new(),
         });
@@ -1610,7 +1611,7 @@ mod l28_tests {
     async fn x48_a_steady_load_asks_at_most_once_per_max_wait() {
         let live = Arc::new(LiveState::new(now_ms()));
         let times = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
-        let tagged = Arc::new(Machine {
+        let tagged = Arc::new(SessionsReading {
             sessions: vec![session("req_A")],
             worktrees: Vec::new(),
         });
@@ -1705,7 +1706,7 @@ mod l28_tests {
                 let asks = Arc::clone(&asks);
                 move || {
                     asks.fetch_add(1, Ordering::Relaxed);
-                    Arc::new(Machine::default())
+                    Arc::new(SessionsReading::default())
                 }
             }),
             ..DashboardInputs::default()
@@ -1723,7 +1724,7 @@ mod l28_tests {
     async fn l46_the_drain_ends_the_pass_during_its_follow_up_wait() {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let never = Arc::new(Machine::default());
+        let never = Arc::new(SessionsReading::default());
         let inputs = DashboardInputs {
             sessions: Arc::new({
                 let asks = Arc::clone(&asks);
@@ -1767,7 +1768,7 @@ mod l28_tests {
                 let asks = Arc::clone(&asks);
                 move || {
                     asks.fetch_add(1, Ordering::Relaxed);
-                    Arc::new(Machine::default())
+                    Arc::new(SessionsReading::default())
                 }
             }),
             ..DashboardInputs::default()
@@ -1850,7 +1851,7 @@ mod l28_tests {
     #[test]
     fn l55_the_dashboard_does_not_keep_a_reading_alive() {
         let live = Arc::new(LiveState::new(now_ms()));
-        let machine = Arc::new(Machine {
+        let machine = Arc::new(SessionsReading {
             sessions: vec![session("req_A")],
             worktrees: Vec::new(),
         });
@@ -1893,10 +1894,10 @@ mod l30_tests {
     use http_body_util::BodyExt;
     use huddle_sessions::{Session, SessionState};
 
-    use super::{Dashboard, DashboardInputs, Machine};
-    use crate::live::{Finish, LiveState, RequestStart};
-    use crate::server::RespBody;
+    use super::{Dashboard, DashboardInputs, SessionsReading};
     use huddle_config::clock::now_ms;
+    use huddle_router::live::{Finish, LiveState, RequestStart};
+    use huddle_router::server::RespBody;
 
     fn session(id: &str) -> Session {
         Session {
@@ -1925,7 +1926,7 @@ mod l30_tests {
 
     fn rig(sessions: usize) -> (Arc<Dashboard>, Arc<LiveState>) {
         let live = Arc::new(LiveState::new(now_ms()));
-        let machine = Arc::new(Machine {
+        let machine = Arc::new(SessionsReading {
             sessions: (0..sessions).map(|n| session(&format!("s{n}"))).collect(),
             worktrees: Vec::new(),
         });

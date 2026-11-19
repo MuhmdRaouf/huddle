@@ -2,7 +2,7 @@
 //! in its live row and in its one log line, on the whole-body and the streamed route.
 
 mod admin_support;
-use huddle_router::dashboard::DashboardInputs;
+use huddle_dashboard::dashboard::DashboardInputs;
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::dispatch::{Router, RouterConfig};

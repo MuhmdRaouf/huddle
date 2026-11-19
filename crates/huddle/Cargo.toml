@@ -14,6 +14,7 @@ path = "src/main.rs"
 huddle-catalog.workspace = true
 huddle-config.workspace = true
 huddle-daemon.workspace = true
+huddle-dashboard.workspace = true
 huddle-harness.workspace = true
 huddle-history.workspace = true
 huddle-jobs.workspace = true
@@ -32,7 +33,6 @@ toml.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-huddle-dashboard.workspace = true
 huddle-pki.workspace = true
 huddle-testkit.workspace = true
 libc.workspace = true

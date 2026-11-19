@@ -1,7 +1,7 @@
 // X130: a cost sums the one-hour cache writes at the one-hour rate, and says so when the split
 // of a group's cache writes is not all known.
+use huddle_dashboard::history_view::{answer, parse};
 use huddle_history::{History, Row};
-use huddle_router::history_view::{answer, parse};
 use huddle_testkit::temp_home::TempHome;
 use serde_json::Value;
 use std::collections::BTreeMap;

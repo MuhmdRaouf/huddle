@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::live_view::SessionsReading;
 use huddle_router::live::{Finish, LiveState, RequestStart};
-use huddle_router::live_view::Machine;
 use huddle_router::server::RespBody;
 use hyper::StatusCode;
 use serde_json::Value;
@@ -85,7 +85,7 @@ fn rig() -> (Arc<Dashboard>, Arc<LiveState>) {
 
 fn rig_started(started_ms: u64) -> (Arc<Dashboard>, Arc<LiveState>) {
     let live = Arc::new(LiveState::new(started_ms));
-    let machine = Arc::new(Machine {
+    let machine = Arc::new(SessionsReading {
         sessions: Vec::new(),
         worktrees: Vec::new(),
     });

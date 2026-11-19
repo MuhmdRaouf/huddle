@@ -13,10 +13,10 @@ use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
+use huddle_dashboard::dashboard::DashboardInputs;
+use huddle_dashboard::live_view::{JobRow, SessionsReading, Supervision, Wiring, WiringState};
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
-use huddle_router::dashboard::DashboardInputs;
-use huddle_router::live_view::{JobRow, Machine, Supervision, Wiring, WiringState};
 use huddle_sessions::{Limits, SessionScanner, worktrees};
 use tokio::runtime::Handle;
 
@@ -145,7 +145,7 @@ pub fn start(version: String, env: Env, paths: Paths, port: u16) -> DashboardInp
         text_db: std::path::PathBuf::new(),
         // The daemon points this at the config file once it knows the config folder.
         keep_days: Arc::new(|| history_upkeep::DEFAULT_KEEP_DAYS),
-        ping_every: huddle_router::dashboard::PING_EVERY,
+        ping_every: huddle_dashboard::dashboard::PING_EVERY,
     }
 }
 
@@ -215,13 +215,13 @@ fn read_keys(env: &Env, store: &dyn Keystore) -> HashMap<&'static str, bool> {
 
 /// The sessions, read through `scanner` so a log is read only where it changed, and the
 /// worktrees of their folders.
-fn read_machine(paths: &Paths, scanner: &mut SessionScanner) -> Machine {
+fn read_machine(paths: &Paths, scanner: &mut SessionScanner) -> SessionsReading {
     let sessions = scanner.scan(&paths.claude_dir, now_ms(), Limits::default());
     let cwds: Vec<PathBuf> = sessions
         .iter()
         .filter_map(|session| session.cwd.as_deref().map(PathBuf::from))
         .collect();
-    Machine {
+    SessionsReading {
         worktrees: worktrees(&cwds),
         sessions,
     }

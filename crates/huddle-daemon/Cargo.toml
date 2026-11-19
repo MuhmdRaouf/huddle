@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 huddle-catalog.workspace = true
 huddle-config.workspace = true
+huddle-dashboard.workspace = true
 huddle-harness.workspace = true
 huddle-history.workspace = true
 huddle-jobs.workspace = true

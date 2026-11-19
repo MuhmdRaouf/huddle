@@ -6,9 +6,15 @@
 #[test]
 fn x126_the_remaining_tests_bind_no_number_chosen_earlier() {
     let router_files = [
-        ("x45_telemetry.rs", include_str!("x45_telemetry.rs")),
+        (
+            "x45_telemetry.rs",
+            include_str!("../../huddle-dashboard/tests/x45_telemetry.rs"),
+        ),
         ("x7_request_budget.rs", include_str!("x7_request_budget.rs")),
-        ("x3_lane_cancel.rs", include_str!("x3_lane_cancel.rs")),
+        (
+            "x3_lane_cancel.rs",
+            include_str!("../../huddle-dashboard/tests/x3_lane_cancel.rs"),
+        ),
         (
             "x105_identity_to_anthropic.rs",
             include_str!("x105_identity_to_anthropic.rs"),

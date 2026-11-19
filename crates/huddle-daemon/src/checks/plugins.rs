@@ -7,7 +7,7 @@ use huddle_catalog::providers::{Provider, providers};
 use huddle_config::dashboard_hosts;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file;
-use huddle_router::live_view::Wiring;
+use huddle_dashboard::live_view::Wiring;
 use serde_json::Value;
 
 use super::health;
@@ -205,7 +205,7 @@ fn picker_models(settings: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use huddle_router::live_view::Wiring;
+    use huddle_dashboard::live_view::Wiring;
     use std::collections::HashMap;
 
     const INSTALLED: &str = r#"{"version":2,"plugins":{

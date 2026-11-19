@@ -1,4 +1,4 @@
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::health::HEALTH_PATH;
 use huddle_router::live::LiveState;
 use huddle_router::server::{

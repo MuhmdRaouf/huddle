@@ -1,4 +1,4 @@
-//! huddle-router: the dashboard snapshot. The view types the page reads and the function that
+//! huddle-dashboard: the dashboard snapshot. The view types the page reads and the function that
 //! shapes them from a copy of the live state and what the daemon knows about the machine.
 
 use std::collections::BTreeMap;
@@ -7,14 +7,14 @@ use std::sync::Arc;
 use huddle_catalog::providers::provider_by_id;
 use huddle_sessions::{Session, SessionState, Worktree};
 
-use crate::answer_facts::PlanUsage;
-use crate::answer_stats::AnswerStats;
-use crate::live::{LaneMeta, LaneStats, LiveCopy, LiveState};
+use huddle_router::answer_facts::PlanUsage;
+use huddle_router::live::{LaneMeta, LiveCopy, LiveState};
+use huddle_router::recent_counts::{self, RecentCounts};
+use huddle_router::router_events::{EventRow, PathView};
+use huddle_router::rows::{InFlightRow, LaneRow, LastError, RecentRow};
+use huddle_router::stats::{Buckets, ModelRow};
+
 use crate::quota::QuotaView;
-use crate::recent_counts::{self, CauseCount, RecentCounts};
-use crate::router_events::{EventRow, PathView};
-use crate::stats::{Buckets, ModelRow, percentile};
-use crate::trace::Conn;
 
 /// Whether Claude Code points at this router.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -77,7 +77,7 @@ pub struct Supervision {
 
 /// What the session logs and git say about the machine.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
-pub struct Machine {
+pub struct SessionsReading {
     pub sessions: Vec<Session>,
     pub worktrees: Vec<Worktree>,
 }
@@ -99,51 +99,12 @@ pub struct SnapshotInputs {
     /// `None` for a router with no supervising parent.
     pub supervision: Option<Supervision>,
     /// The sessions and worktrees reading, shared with every snapshot built from it.
-    pub machine: Arc<Machine>,
+    pub machine: Arc<SessionsReading>,
     pub plugins: serde_json::Value,
     pub harnesses: serde_json::Value,
     pub hosts: Vec<String>,
     /// Each set-up provider's quota, as the quota fetcher last answered.
     pub quota: BTreeMap<String, QuotaView>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct LastError {
-    pub at_ms: u64,
-    pub lane: String,
-    pub model: String,
-    pub status: u16,
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct LaneRow {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub models: String,
-    pub setup: Option<String>,
-    pub key: Option<bool>,
-    pub requests: u64,
-    pub errors: u64,
-    pub ttft_p50_ms: Option<u64>,
-    pub ttft_p95_ms: Option<u64>,
-    /// The same value as `ttft_p50_ms`.
-    pub ttft_p50: Option<u64>,
-    pub last: Option<LaneLast>,
-    pub tokens_in: u64,
-    pub tokens_out: u64,
-    /// The lane's latest answer in the last 15 minutes was a 429 for quota.
-    pub quota_out: bool,
-    /// Why the lane's requests failed in the last 15 minutes, most common first.
-    pub causes: Vec<CauseCount>,
-}
-
-/// The status of a lane's latest answer and when it ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub struct LaneLast {
-    pub status: u16,
-    pub at_ms: u64,
 }
 
 /// The router card's counters.
@@ -160,59 +121,6 @@ pub struct RouterStats {
     pub events: Vec<EventRow>,
     /// The Anthropic path: ok, or failing since when and where.
     pub path: PathView,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RecentRow {
-    pub id: u64,
-    /// Moves to a new number from the ring's counter when the row is created and when its agent
-    /// or tokens are credited, so a feed sends a row again when it changes.
-    pub rev: u64,
-    pub at_ms: u64,
-    pub session: Option<String>,
-    pub model: String,
-    pub lane: String,
-    pub status: u16,
-    pub reason: Option<String>,
-    pub ttft_ms: Option<u64>,
-    pub tokens_in: Option<u64>,
-    pub tokens_out: Option<u64>,
-    /// The agent the request is credited to; filled from the session logs.
-    pub agent: Option<String>,
-    pub dur_ms: u64,
-    pub router_ms: Option<u64>,
-    /// `fresh` or `reused`: the socket the first attempt ran on.
-    pub conn: Option<Conn>,
-    /// DNS, connect and TLS milliseconds of a fresh dial; `None` for a reused socket.
-    pub dial_ms: Option<u64>,
-    /// Microseconds the router held the request before the first attempt left.
-    pub router_us: Option<u64>,
-    #[serde(skip)]
-    pub stats: AnswerStats,
-    #[serde(skip)]
-    pub capture: Option<u64>,
-    pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
-    #[serde(skip)]
-    pub cache_write_1h: Option<u64>,
-    pub stop: Option<String>,
-    /// The upstream's `request-id`, the key that joins a request to a session log line.
-    pub upstream_id: Option<String>,
-    /// How many sessions readings have left this row without its agent or tokens; past
-    /// `PENDING_READS` it no longer counts as awaiting credit. Not part of the JSON.
-    #[serde(skip)]
-    pub(crate) pending_reads: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct InFlightRow {
-    pub id: u64,
-    pub started_ms: u64,
-    pub last_byte_ms: u64,
-    pub session: Option<String>,
-    pub model: String,
-    pub lane: String,
-    pub agent: Option<String>,
 }
 
 /// The recent rows of a snapshot. A withheld list leaves the `recent` field out of the JSON,
@@ -312,7 +220,7 @@ pub struct Snapshot {
 /// while the snapshot is written to JSON.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MachineView {
-    pub reading: Arc<Machine>,
+    pub reading: Arc<SessionsReading>,
     pub working: Vec<String>,
     /// A live feed sends the reading in a `machine` event; a withheld view writes no fields.
     withheld: bool,
@@ -320,7 +228,7 @@ pub struct MachineView {
 
 impl MachineView {
     /// Leaves `sessions` and `worktrees` out of the JSON and returns the reading they came from.
-    pub fn withhold(&mut self) -> Arc<Machine> {
+    pub fn withhold(&mut self) -> Arc<SessionsReading> {
         self.withheld = true;
         Arc::clone(&self.reading)
     }
@@ -479,35 +387,75 @@ fn provider_views(
     views
 }
 
-pub(crate) fn lane_row(meta: &LaneMeta, stats: Option<&LaneStats>) -> LaneRow {
-    let empty = LaneStats::default();
-    let stats = stats.unwrap_or(&empty);
-    let mut sorted: Vec<u64> = stats.ttfts.iter().copied().collect();
-    sorted.sort_unstable();
-    LaneRow {
-        id: meta.id.clone(),
-        name: meta.name.clone(),
-        enabled: meta.enabled,
-        models: meta.models.clone(),
-        setup: meta.setup.clone(),
-        key: meta.key,
-        requests: stats.requests,
-        errors: stats.errors,
-        ttft_p50_ms: percentile(&sorted, 50),
-        ttft_p95_ms: percentile(&sorted, 95),
-        ttft_p50: percentile(&sorted, 50),
-        last: stats.last,
-        tokens_in: stats.tokens_in,
-        tokens_out: stats.tokens_out,
-        quota_out: false,
-        causes: Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::tests::{T0, begin, end, inputs};
+    use huddle_router::live::{Finish, RequestStart};
+
+    const T0: u64 = 1_794_300_000_000;
+
+    fn begin(live: &LiveState, lane: &str, model: &str, now_ms: u64) -> u64 {
+        live.start(RequestStart {
+            session: Some("cse_01JqXrugEVi7".into()),
+            model: model.into(),
+            lane: lane.into(),
+            now_ms,
+        })
+    }
+
+    fn end(status: u16, error: Option<&str>, now_ms: u64) -> Finish {
+        Finish {
+            status,
+            error: error.map(str::to_string),
+            now_ms,
+            ..Finish::default()
+        }
+    }
+
+    fn inputs(lanes: &[&str]) -> SnapshotInputs {
+        SnapshotInputs {
+            version: "0.0.2".into(),
+            pid: 7,
+            wiring: Wiring {
+                proxy: true,
+                ca: false,
+            },
+            wiring_state: WiringState::Bad,
+            lanes: lanes
+                .iter()
+                .map(|id| LaneMeta {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                    enabled: true,
+                    models: format!("{id}-*"),
+                    setup: None,
+                    key: None,
+                })
+                .collect(),
+            jobs: Vec::new(),
+            connections: 3,
+            process: ProcessUsage {
+                cpu_pct: Some(0.4),
+                rss_bytes: Some(19_300_000),
+            },
+            ..SnapshotInputs::default()
+        }
+    }
+
+    #[test]
+    fn the_router_card_counts_open_feeds_and_connections() {
+        let live = Arc::new(LiveState::new(T0));
+        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
+        let first = live.viewer();
+        let second = live.viewer();
+        let router = snapshot(&live, T0, &inputs(&[])).router;
+        assert_eq!((router.viewers, router.connections), (2, 3));
+        assert_eq!(router.cpu_pct, Some(0.4));
+        assert_eq!(router.rss_bytes, Some(19_300_000));
+        drop(first);
+        drop(second);
+        assert_eq!(snapshot(&live, T0, &inputs(&[])).router.viewers, 0);
+    }
 
     #[test]
     fn d5_anthropic_windows_say_not_reported_when_absent() {

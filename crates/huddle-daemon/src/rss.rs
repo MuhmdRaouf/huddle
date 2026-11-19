@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use huddle_config::env::Env;
-use huddle_router::live_view::ProcessUsage;
+use huddle_dashboard::live_view::ProcessUsage;
 
 /// The resident size a daemon hands itself over past: one GiB.
 pub const DEFAULT_CEILING: u64 = 1 << 30;

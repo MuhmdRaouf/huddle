@@ -3,11 +3,11 @@
 //! gains its lane's numbers. Requests are credited earlier, by `LiveState::credit`. Pure: the
 //! reading or the snapshot goes in, the same one comes out joined.
 
-use crate::live_view::{Machine, Snapshot};
+use crate::live_view::{SessionsReading, Snapshot};
 
 /// Joins what a sessions reading says on its own, once per reading: each worktree names the
 /// session in it, and the request ids, which the page never receives, are dropped.
-pub fn reading(machine: &mut Machine) {
+pub fn reading(machine: &mut SessionsReading) {
     for session in &mut machine.sessions {
         session.request_ids = Vec::new();
     }
@@ -42,7 +42,7 @@ fn mark_working(snapshot: &mut Snapshot) {
 }
 
 /// A worktree whose path is a session's `cwd` is used by that session.
-fn name_worktree_users(machine: &mut Machine) {
+fn name_worktree_users(machine: &mut SessionsReading) {
     for tree in &mut machine.worktrees {
         if tree.used_by.is_some() {
             continue;
@@ -94,8 +94,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::live::LiveState;
-    use crate::live_view::{InFlightRow, LaneLast, LaneRow, Machine, SnapshotInputs};
+    use crate::live_view::{SessionsReading, SnapshotInputs};
+    use huddle_router::live::LiveState;
+    use huddle_router::rows::{InFlightRow, LaneLast, LaneRow};
     use huddle_sessions::{Session, SessionState, Worktree, WorktreeKind};
     use serde_json::json;
 
@@ -145,7 +146,7 @@ mod tests {
         }
     }
 
-    fn snapshot_with(machine: Machine) -> Snapshot {
+    fn snapshot_with(machine: SessionsReading) -> Snapshot {
         let live = LiveState::new(0);
         let inputs = SnapshotInputs {
             machine: Arc::new(machine),
@@ -155,7 +156,7 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
-        snapshot_with(Machine {
+        snapshot_with(SessionsReading {
             sessions: vec![session("s1", "/p/huddle"), session("s2", "/p/other")],
             worktrees: Vec::new(),
         })
@@ -247,7 +248,7 @@ mod tests {
 
     #[test]
     fn l42_the_joined_json_is_what_the_old_join_wrote() {
-        let mut snap = snapshot_with(Machine {
+        let mut snap = snapshot_with(SessionsReading {
             sessions: vec![
                 session("s1", "/p/huddle"),
                 session("s2", "/p/other"),
@@ -269,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_worktree_at_a_sessions_cwd_names_it() {
-        let mut machine = Machine {
+        let mut machine = SessionsReading {
             sessions: vec![session("s1", "/p/huddle")],
             worktrees: vec![tree("/p/huddle"), tree("/p/idle")],
         };

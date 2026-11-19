@@ -3,10 +3,10 @@
 
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_router::dispatch::Router;
 use huddle_router::keycache::sources_for;
-use huddle_router::quota::{QuotaFetcher, catalog_urls};
 use huddle_router::server::Handler;
 use std::sync::Arc;
 

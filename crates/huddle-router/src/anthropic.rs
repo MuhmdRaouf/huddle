@@ -828,9 +828,9 @@ impl Drop for OutcomeWatch {
 }
 
 /// The answer's body: the frames the pump forwards, in order; a body error cuts the
-/// connection.
-pub(crate) struct StreamingBody {
-    pub(crate) rx: mpsc::Receiver<Result<Frame<Bytes>, BodyCut>>,
+/// connection. The dashboard's live feed streams through it too.
+pub struct StreamingBody {
+    pub rx: mpsc::Receiver<Result<Frame<Bytes>, BodyCut>>,
 }
 
 impl Body for StreamingBody {

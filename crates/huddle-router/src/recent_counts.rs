@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::live_view::{LaneRow, RecentRow};
+use crate::rows::{LaneRow, RecentRow};
 use crate::stats::{ModelSeries, WINDOW_MS, window_ttft};
 
 const CLIENT_LEFT: u16 = 499;

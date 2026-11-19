@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use huddle_catalog::providers::{Provider, provider_by_id};
+use huddle_dashboard::quota::{QuotaFetcher, QuotaKind, QuotaView, UrlFor};
 use huddle_keystore::port::SecretString;
 use huddle_router::keycache::{KeyRead, KeySources};
-use huddle_router::quota::{QuotaFetcher, QuotaKind, QuotaView, UrlFor};
 use huddle_router::upstream::{UpstreamClient, UpstreamConfig};
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 
@@ -261,7 +261,7 @@ async fn d5_minimax_plan_is_read_and_marked_unverified() {
     assert_eq!(view.windows[0].resets_ms, Some(T0 + 3_600_000));
 }
 
-async fn state_of(dashboard: &huddle_router::dashboard::Dashboard) -> serde_json::Value {
+async fn state_of(dashboard: &huddle_dashboard::dashboard::Dashboard) -> serde_json::Value {
     use http_body_util::BodyExt;
     let body = dashboard
         .state_answer()
@@ -275,7 +275,7 @@ async fn state_of(dashboard: &huddle_router::dashboard::Dashboard) -> serde_json
 
 #[tokio::test]
 async fn d5_the_dashboard_asks_only_while_a_page_is_open() {
-    use huddle_router::dashboard::{Dashboard, DashboardInputs};
+    use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
     use huddle_router::live::LiveState;
     let fake = answering(200, ZAI_BODY).await;
     let quota = fetcher(vec![("zai", format!("{}/q", fake.url()))]);
@@ -306,7 +306,7 @@ async fn d5_the_dashboard_asks_only_while_a_page_is_open() {
 #[tokio::test]
 async fn d5_a_base_url_override_moves_the_quota_ask() {
     use huddle_config::env::Env;
-    use huddle_router::quota::catalog_urls;
+    use huddle_dashboard::quota::catalog_urls;
     let zai = provider_by_id("zai").expect("zai");
     let kimi = provider_by_id("kimi").expect("kimi");
 

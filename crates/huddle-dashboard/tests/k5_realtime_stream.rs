@@ -4,8 +4,8 @@
 mod admin_support;
 
 use huddle_config::{env::Env, paths::Paths};
+use huddle_dashboard::dashboard::{DashboardInputs, MAX_LIVE_STREAMS, PING_EVERY};
 use huddle_router::{
-    dashboard::{DashboardInputs, MAX_LIVE_STREAMS, PING_EVERY},
     dispatch::{Router, RouterConfig},
     server::{ServerLimits, bind, serve},
 };

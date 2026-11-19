@@ -587,6 +587,7 @@ dependencies = [
  "http-body-util",
  "huddle-catalog",
  "huddle-config",
+ "huddle-dashboard",
  "huddle-harness",
  "huddle-history",
  "huddle-jobs",
@@ -611,8 +612,20 @@ name = "huddle-dashboard"
 version = "0.0.9"
 dependencies = [
  "flate2",
+ "http-body-util",
+ "huddle-catalog",
+ "huddle-config",
+ "huddle-history",
+ "huddle-keystore",
+ "huddle-router",
+ "huddle-sessions",
  "huddle-testkit",
+ "hyper",
+ "libc",
+ "rustls",
+ "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -711,7 +724,6 @@ dependencies = [
  "http-body-util",
  "huddle-catalog",
  "huddle-config",
- "huddle-dashboard",
  "huddle-history",
  "huddle-keystore",
  "huddle-pki",

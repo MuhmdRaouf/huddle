@@ -1,4 +1,4 @@
-//! huddle-router: quota. What is left of each set-up provider's plan or balance, asked while a
+//! huddle-dashboard: quota. What is left of each set-up provider's plan or balance, asked while a
 //! dashboard is open and kept with its time. One provider is asked at most every five minutes,
 //! failures included. The key is read as a lane reads it, sent only to that provider's own
 //! quota URL and never kept in a view or a log line; an answer that fails or changes shape reads
@@ -16,8 +16,8 @@ use hyper::{Method, StatusCode, Uri};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
-use crate::keycache::{KEY_BUDGET, KeyAnswer, KeyCache, KeySources, STORE_SHARE};
-use crate::upstream::{RequestBody, UpstreamClient, UpstreamRequest, upstream_url};
+use huddle_router::keycache::{KEY_BUDGET, KeyAnswer, KeyCache, KeySources, STORE_SHARE};
+use huddle_router::upstream::{RequestBody, UpstreamClient, UpstreamRequest, upstream_url};
 
 /// The fewest milliseconds between two asks of one provider.
 const MIN_GAP_MS: u64 = 300_000;

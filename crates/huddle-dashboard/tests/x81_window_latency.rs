@@ -3,7 +3,7 @@
 
 use http_body_util::BodyExt;
 use huddle_dashboard::PAGE;
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::live::{Finish, LiveState, RequestStart};
 use serde_json::Value;
 use std::sync::Arc;

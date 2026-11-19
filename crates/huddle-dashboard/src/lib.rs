@@ -1,4 +1,14 @@
-//! The dashboard page: the files in `src/dashboard/`, joined, minified and gzipped by `build.rs`.
+//! The dashboard: the page (the files in `src/dashboard/`, joined, minified and gzipped by `build.rs`)
+//! and everything that answers it: the state snapshot, the live feed, the history views, the quota
+//! fetcher and the text endpoint.
+
+pub mod dashboard;
+pub mod history_cache;
+pub mod history_view;
+pub mod join;
+pub mod live_view;
+pub mod quota;
+pub mod text_answer;
 
 /// The joined page, unminified. Only tests read this; the router serves `PAGE_GZIP`, so the plain
 /// text is not part of the binary.

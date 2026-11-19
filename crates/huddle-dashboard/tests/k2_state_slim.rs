@@ -3,7 +3,7 @@
 
 use http_body_util::BodyExt;
 use huddle_dashboard::PAGE;
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::live::{Finish, LiveState, RequestStart};
 use serde_json::Value;
 use std::sync::Arc;
@@ -182,7 +182,7 @@ async fn k2_slim_form_with_200_rows_is_under_25_kb() {
 
 /// A dashboard whose inputs hold one session, one worktree and a plugin reading, and no feed.
 fn dashboard_with_machine() -> Dashboard {
-    use huddle_router::live_view::Machine;
+    use huddle_dashboard::live_view::SessionsReading;
     use huddle_sessions::{Session, SessionState, Worktree, WorktreeKind};
     let session = Session {
         id: "s1".into(),
@@ -217,7 +217,7 @@ fn dashboard_with_machine() -> Dashboard {
         changes: None,
         last_commit_ms: None,
     };
-    let machine = Arc::new(Machine {
+    let machine = Arc::new(SessionsReading {
         sessions: vec![session],
         worktrees: vec![tree],
     });

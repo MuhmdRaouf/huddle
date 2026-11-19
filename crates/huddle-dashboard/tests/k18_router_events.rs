@@ -1,7 +1,7 @@
 //! K18: the state snapshot carries the router's recent events and the Anthropic path's state.
 
 mod admin_support;
-use huddle_router::dashboard::DashboardInputs;
+use huddle_dashboard::dashboard::DashboardInputs;
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_router::dispatch::{Router, RouterConfig, Tuning};

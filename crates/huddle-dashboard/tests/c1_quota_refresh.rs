@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
+use huddle_dashboard::quota::{QuotaFetcher, UrlFor};
 use huddle_keystore::port::SecretString;
-use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::keycache::{KeyRead, KeySources};
 use huddle_router::live::LiveState;
-use huddle_router::quota::{QuotaFetcher, UrlFor};
 use huddle_router::server::{
     EntryCtx, Handler, ServerLimits, anthropic_error, bind, entry_handler, serve,
 };

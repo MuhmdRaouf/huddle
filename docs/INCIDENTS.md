@@ -439,10 +439,10 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   window the other live counts use, so its number grew past what the pages' window showed.
 - **Cause:** one rule — what counts as an error — lived in three places, and only two of them knew 499
   is a cancel, not a failure; the session loop sat outside the window check that guards the other counts.
-- **Guard:** crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_failed_15m_leaves_out_a_cancelled_request,
-  crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_by_session_counts_only_the_window,
+- **Guard:** crates/huddle-dashboard/tests/x9_cancelled_is_not_failed.rs:x9_failed_15m_leaves_out_a_cancelled_request,
+  crates/huddle-dashboard/tests/x9_cancelled_is_not_failed.rs:x9_by_session_counts_only_the_window,
   crates/huddle-dashboard/tests/dashboard_page.rs:x9_error_rows_leave_out_cancelled,
-  crates/huddle-router/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
+  crates/huddle-dashboard/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
 - **Rule:** the error rule (400 or more, not 499) lives in one place per side — the server's `is_error`
   and the page's `isErr` — and every count a page derives from the ring uses the same 15 minute window.
 
@@ -535,10 +535,10 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** the lane created the watch that reports a cancelled request only once the provider's answer
   head had arrived. hyper drops the handler future when the client leaves, so a drop before that point
   fired nothing, and only the request's end removes it from the live state.
-- **Guard:** crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_first_byte_wait_leaves_no_entry,
-  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_key_wait_leaves_no_entry,
-  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_error_judging_leaves_no_entry,
-  crates/huddle-router/tests/x3_lane_cancel.rs:x3_a_refused_lane_request_keeps_its_own_status
+- **Guard:** crates/huddle-dashboard/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_first_byte_wait_leaves_no_entry,
+  crates/huddle-dashboard/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_the_key_wait_leaves_no_entry,
+  crates/huddle-dashboard/tests/x3_lane_cancel.rs:x3_a_client_that_leaves_during_error_judging_leaves_no_entry,
+  crates/huddle-dashboard/tests/x3_lane_cancel.rs:x3_a_refused_lane_request_keeps_its_own_status
 - **Rule:** a request's outcome watch exists from the first line of the handler, so a dropped future ends
   the request as a 499. A path that ends the request itself runs first; the watch then finds it gone.
 
@@ -612,8 +612,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   while the 15 minute label promised the whole window.
 - **Cause:** `recent_counts` was counted from the 200-row ring, not from the per-model samples, which keep
   every request of the window.
-- **Guard:** crates/huddle-router/tests/x78_counts_cover_the_window.rs:x78_by_session_counts_past_the_ring,
-  crates/huddle-router/tests/x78_counts_cover_the_window.rs:x78_failed_and_cancelled_count_past_the_ring
+- **Guard:** crates/huddle-dashboard/tests/x78_counts_cover_the_window.rs:x78_by_session_counts_past_the_ring,
+  crates/huddle-dashboard/tests/x78_counts_cover_the_window.rs:x78_failed_and_cancelled_count_past_the_ring
 - **Rule:** a count under a window label is summed from the samples that hold the whole window; the ring
   feeds only the recent rows and the lane causes. A series keeps 2000 samples and 64 models are tracked, so a request past either limit is
   not counted.
@@ -690,7 +690,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   cannot be combined from the groups' percentiles, while the lane totals row already carried the
   true row-level p50 and p95.
 - **Guard:** crates/huddle-dashboard/tests/x82_provider_percentiles.rs:x82_lane_latency_reads_the_totals_row,
-  crates/huddle-router/tests/history_endpoint.rs:x82_the_totals_row_has_row_level_percentiles
+  crates/huddle-dashboard/tests/history_endpoint.rs:x82_the_totals_row_has_row_level_percentiles
 - **Rule:** the Providers table reads a lane's p50 and p95 from its totals row
   (`view=totals&by=lane`), which ranks the range's rows in one pass; no page derives a percentile
   from buckets.
@@ -758,7 +758,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** the totals query summed the unknown token columns as zeros, and the page cells had
   no way to say "not recorded", so a row with no recorded usage read like a row that used none.
 - **Guard:** crates/huddle-dashboard/tests/x87_not_recorded.rs:x87_a_token_cell_has_a_not_recorded_branch,
-  crates/huddle-router/tests/history_endpoint.rs:x87_a_row_without_usage_is_flagged
+  crates/huddle-dashboard/tests/history_endpoint.rs:x87_a_row_without_usage_is_flagged
 - **Rule:** a token cell prints a number only when the row recorded tokens; an unknown count
   reads "not recorded", and a recorded zero still reads 0. Totals rows carry an `n_unknown`
   count, and search rows a `usage_known` flag.
@@ -773,9 +773,9 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** percentiles cannot be combined from the groups' percentiles: the Overview averaged
   `ModelRow` p50 and p95 weighted by request counts instead of ranking the window's requests
   together.
-- **Guard:** crates/huddle-router/tests/x81_window_latency.rs:x81_percentiles_are_over_every_request,
-  crates/huddle-router/tests/x81_window_latency.rs:x81_no_first_token_time_is_null,
-  crates/huddle-router/tests/x81_window_latency.rs:x81_overview_reads_the_window_percentiles
+- **Guard:** crates/huddle-dashboard/tests/x81_window_latency.rs:x81_percentiles_are_over_every_request,
+  crates/huddle-dashboard/tests/x81_window_latency.rs:x81_no_first_token_time_is_null,
+  crates/huddle-dashboard/tests/x81_window_latency.rs:x81_overview_reads_the_window_percentiles
 - **Rule:** the snapshot carries `recent_counts.ttft_p50` and `recent_counts.ttft_p95`, which rank
   every request of the 15-minute window in one pass; the Overview reads them, and a bucket without
   a first-token time is a gap in the chart, never 0.
@@ -882,7 +882,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-history/tests/x129_cache_write_1h.rs:x129_the_upgrade_adds_the_column_as_null,
   crates/huddle-router/tests/x129_cache_split_row.rs:x129_an_answer_with_the_split_stores_the_one_hour_part,
   crates/huddle-catalog/tests/x130_cache_write_rates.rs:x130_both_parts_are_priced_at_their_own_rate,
-  crates/huddle-router/tests/x130_split_cost.rs:x130_a_group_mixing_both_is_not_exact
+  crates/huddle-dashboard/tests/x130_split_cost.rs:x130_a_group_mixing_both_is_not_exact
 - **Rule:** the row keeps the one-hour part in `cache_write_1h`, empty when the answer gives no
   split. A price counts that part at the one-hour rate and the rest of `cache_write` at the
   five-minute rate. A row with cache writes and no split is priced at the five-minute rate, and

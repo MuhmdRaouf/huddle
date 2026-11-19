@@ -1,4 +1,4 @@
-//! huddle-router: the history endpoint.
+//! huddle-dashboard: the history endpoint.
 //!
 //! `parse` turns a query string into a typed request, `answer` runs it against an open
 //! database and prices the token sums. Neither touches the async runtime: the caller runs
@@ -16,7 +16,7 @@ use huddle_history::{
 };
 use serde_json::{Value, json};
 
-use crate::tokens_note::tokens_note;
+use huddle_router::tokens_note::tokens_note;
 
 const SECOND: u64 = 1_000;
 const MINUTE: u64 = 60 * SECOND;

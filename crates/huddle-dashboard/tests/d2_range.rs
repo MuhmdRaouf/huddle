@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use huddle_dashboard::history_view::{Query, Refusal, answer, empty_answer, parse};
 use huddle_history::{History, Row};
-use huddle_router::history_view::{Query, Refusal, answer, empty_answer, parse};
 use huddle_testkit::temp_home::TempHome;
 use serde_json::Value;
 

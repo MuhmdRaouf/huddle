@@ -1,13 +1,13 @@
 //! E1: a drain ends the dashboard's live feed, so an open dashboard never holds the old router.
 
+use huddle_dashboard::dashboard::Dashboard;
 use huddle_router::connect::{Phase, TunnelTracker};
-use huddle_router::dashboard::Dashboard;
 use huddle_router::live::LiveState;
 use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use huddle_router::dashboard::DashboardInputs;
+use huddle_dashboard::dashboard::DashboardInputs;
 
 #[tokio::test]
 async fn e1_the_live_feed_ends_when_the_drain_starts() {

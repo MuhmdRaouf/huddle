@@ -36,7 +36,7 @@ pub enum Phase {
 
 use std::collections::HashMap;
 
-use huddle_router::live_view::Wiring;
+use huddle_dashboard::live_view::Wiring;
 
 /// Everything the System pages read from the machine, as plain values.
 pub struct Facts<'a> {
