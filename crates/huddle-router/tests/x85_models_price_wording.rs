@@ -1,9 +1,10 @@
-// X85: the Models page shows prices the way costCell does.
+// X85: the models table shows prices the way costCell does.
 // A model with no list price reads no price in both columns, and the table names
-// the requests its totals could not price.
+// the requests its totals could not price. The table lives on Usage's By-model
+// section since X69.
 use huddle_router::dashboard::PAGE;
 
-const MODELS_JS: &str = include_str!("../src/dashboard/pages/models.js");
+const USAGE_JS: &str = include_str!("../src/dashboard/pages/usage.js");
 
 fn line_with<'a>(source: &'a str, needle: &str) -> Option<&'a str> {
     source.lines().find(|l| l.contains(needle))
@@ -11,7 +12,7 @@ fn line_with<'a>(source: &'a str, needle: &str) -> Option<&'a str> {
 
 #[test]
 fn x85_the_price_column_uses_cost_cell() {
-    let line = line_with(MODELS_JS, "const modelPrice=").expect("models.js defines modelPrice");
+    let line = line_with(USAGE_JS, "const modelPrice=").expect("usage.js defines modelPrice");
     assert!(
         line.contains("costCell("),
         "the price column draws from the shared cost cell"
@@ -25,7 +26,7 @@ fn x85_the_price_column_uses_cost_cell() {
 #[test]
 fn x85_the_table_names_its_unpriced_requests() {
     assert!(
-        MODELS_JS.contains("not priced"),
+        USAGE_JS.contains("not priced"),
         "the table says how many requests it could not price"
     );
 }

@@ -262,11 +262,13 @@ It shows:
   provider over the range and explains what each cause means; a group opens the
   list filtered to its lane and reason, and an old `#errors` link opens the view
   in place.
-- Models and Usage, with the Claude plan windows when Anthropic's replies carry
-  them.
-- Models: provider, error rate, first-token time, token split, cache hit, API
-  price and cost per 1M total tokens. Usage: every provider's plan or balance, cost per
-  day by provider, what the cache saved, and a projects by models matrix.
+- Usage, with the Claude plan windows when Anthropic's replies carry them: every
+  provider's plan or balance, cost per day by provider, what the cache saved,
+  and a projects by models matrix. Its By model table carries the model facts
+  the old Models page held — provider, error rate, first-token time, token
+  split, cache hit, API price and cost per 1M total tokens — with a provider
+  facet on the bar; a model cell opens Requests filtered by that model, and an
+  old `#models` link opens the table in place.
 - Providers: one table with each provider's live status (Working, Out of quota,
   Failing, Needs a fix, Not set up), plan windows or balance with the reset,
   requests, errors by cause, first-token time, tokens, API price, models,

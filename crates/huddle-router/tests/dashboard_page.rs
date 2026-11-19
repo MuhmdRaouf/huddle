@@ -7,12 +7,11 @@ use huddle_router::dashboard::PAGE;
 use huddle_testkit::temp_home::TempHome;
 const FIXTURE: &str = include_str!("fixtures/state-v2.json");
 
-const PAGE_IDS: [&str; 12] = [
+const PAGE_IDS: [&str; 11] = [
     "overview",
     "sessions",
     "agents",
     "requests",
-    "models",
     "providers",
     "usage",
     "projects",
@@ -82,7 +81,7 @@ fn writes_markup_in_one_helper_that_the_data_cannot_reach_unescaped() {
 }
 
 #[test]
-fn carries_all_twelve_pages() {
+fn carries_all_eleven_pages() {
     for id in PAGE_IDS {
         assert!(PAGE.contains(&format!("['{id}','")), "nav entry {id}");
         assert!(PAGE.contains(&format!("PAGES.{id}={{")), "page {id}");
@@ -93,6 +92,10 @@ fn carries_all_twelve_pages() {
     assert!(
         PAGE.contains("['errors','Errors']"),
         "the Errors nav item stays until X70 moves it"
+    );
+    assert!(
+        PAGE.contains("['models','Models']"),
+        "the Models nav item stays until X70 moves it"
     );
 }
 
@@ -347,7 +350,7 @@ fn k13_one_providers_page_and_no_plugins_page() {
         PAGE.contains("if(h==='plugins')h='providers'"),
         "old links open Providers"
     );
-    assert_eq!(PAGE_IDS.len(), 12);
+    assert_eq!(PAGE_IDS.len(), 11);
 }
 
 #[test]
@@ -436,6 +439,7 @@ fn k14_memory_footer_only_on_live_pages() {
         "worktrees",
         "requests",
         "errors",
+        "models",
     ] {
         assert!(!rule.contains(disk), "{disk} reads disk or settings");
     }
@@ -650,7 +654,7 @@ fn b4_phone_tables_stack_their_cells() {
     assert!(overview.contains("stack:1"), "the Overview table stacks");
 }
 
-const PARTS: [&str; 19] = [
+const PARTS: [&str; 18] = [
     include_str!("../src/dashboard/style.css"),
     include_str!("../src/dashboard/index.html"),
     include_str!("../src/dashboard/core.js"),
@@ -660,7 +664,6 @@ const PARTS: [&str; 19] = [
     include_str!("../src/dashboard/pages/agents.js"),
     include_str!("../src/dashboard/pages/requests.js"),
     include_str!("../src/dashboard/pages/errors.js"),
-    include_str!("../src/dashboard/pages/models.js"),
     include_str!("../src/dashboard/pages/providers.js"),
     include_str!("../src/dashboard/pages/usage.js"),
     include_str!("../src/dashboard/pages/projects.js"),
@@ -841,7 +844,7 @@ fn d2_one_range_control_in_the_top_bar() {
     }
     assert!(PAGE.contains("localStorage.setItem('huddle-range-custom'"));
     assert!(PAGE.contains("function rangeQuery(){"));
-    for page in ["overview", "models", "usage"] {
+    for page in ["overview", "usage"] {
         let at = PAGE.find(&format!("PAGES.{page}={{")).expect("page");
         assert!(
             PAGE[at..at + 700].contains("rangeText()"),
@@ -1150,7 +1153,6 @@ fn d9_session_drawer_retries_history_and_shows_reasons() {
     );
 }
 
-const MODELS_JS: &str = include_str!("../src/dashboard/pages/models.js");
 const USAGE_JS: &str = include_str!("../src/dashboard/pages/usage.js");
 
 #[test]
@@ -1167,26 +1169,26 @@ fn d11_models_show_api_price_and_unpriced() {
         "label:'Sessions'",
         "label:'Last used'",
     ] {
-        assert!(MODELS_JS.contains(column), "{column}");
+        assert!(USAGE_JS.contains(column), "{column}");
     }
     assert!(
-        MODELS_JS.contains("noPrice") && CORE_JS.contains(">no price<"),
+        USAGE_JS.contains("noPrice") && CORE_JS.contains(">no price<"),
         "an unpriced model says so"
     );
     assert!(
-        MODELS_JS.contains("priced"),
+        USAGE_JS.contains("priced"),
         "reads the router's priced flag"
     );
     assert!(
-        MODELS_JS.contains("by=model"),
+        USAGE_JS.contains("by=model"),
         "cost comes from history totals"
     );
     assert!(
-        !MODELS_JS.contains("Est. cost") && !MODELS_JS.contains("rangeCols("),
+        !USAGE_JS.contains("Est. cost") && !USAGE_JS.contains("rangeCols("),
         "no estimated-cost column left over"
     );
     assert!(
-        MODELS_JS.contains("tokSplit") || MODELS_JS.contains("x.fresh"),
+        USAGE_JS.contains("tokSplit") || USAGE_JS.contains("x.fresh"),
         "token split"
     );
 }
@@ -1954,7 +1956,10 @@ fn d13_polling_pauses_on_a_hidden_tab() {
 fn c1_cost_cells_say_api_price_once_in_the_header_and_never_per_cell() {
     assert!(!PAGE.contains("API-equivalent"), "no per-cell label");
     assert!(!PAGE.contains("apiq("), "no per-cell label helper");
-    assert!(CORE_JS.contains("label:'API price'"), "shared cost column");
+    assert!(
+        USAGE_JS.contains("label:'API price'"),
+        "the By-model cost column"
+    );
     assert!(
         CORE_JS.contains("label(){return `API price ("),
         "the history cost column"
@@ -1962,8 +1967,8 @@ fn c1_cost_cells_say_api_price_once_in_the_header_and_never_per_cell() {
     assert!(!CORE_JS.contains("Est. cost"), "{}", "no estimate wording");
     assert!(CORE_JS.contains("const noPrice="), "one shared 'no price'");
     assert!(
-        MODELS_JS.contains("noPrice"),
-        "Models reads the shared 'no price'"
+        USAGE_JS.contains("noPrice"),
+        "the By-model table reads the shared 'no price'"
     );
     assert!(
         CORE_JS.contains("priced:t.priced!==false"),
@@ -2098,7 +2103,7 @@ fn e9_menu_follows_the_listbox_pattern() {
 }
 
 #[test]
-fn j1_models_page_reads_ttft_from_totals() {
+fn j1_usage_by_model_reads_ttft_from_totals() {
     let rows = PAGE
         .split("function histRows(){")
         .nth(1)
@@ -2116,7 +2121,7 @@ fn j1_models_page_reads_ttft_from_totals() {
 }
 
 #[test]
-fn j3_models_label_says_total_tokens() {
+fn j3_usage_by_model_label_says_total_tokens() {
     assert!(PAGE.contains("label:'Cost per 1M total tokens'"), "column");
     assert!(!PAGE.contains("Price per 1M tokens"), "old label is gone");
     assert!(
@@ -2124,7 +2129,7 @@ fn j3_models_label_says_total_tokens() {
         "the cost per 1M value explains itself"
     );
     assert!(
-        MODELS_JS.contains("x.cost/(x.tin+x.out)*1e6"),
+        USAGE_JS.contains("x.cost/(x.tin+x.out)*1e6"),
         "the cost arithmetic is untouched"
     );
 }
@@ -4823,7 +4828,8 @@ fn x63_the_live_history_switch_is_gone() {
 }
 
 /// `routeHash()` from core.js: the hash's page id, with the old `errors` id rewritten to the
-/// cause view of Requests (the kept query's range moves with it) through `history.replaceState`.
+/// cause view of Requests and the old `models` id to the By-model view of Usage (the kept
+/// query's range moves with it) through `history.replaceState`.
 fn route_fn() -> String {
     let start = PAGE.find("function routeHash(").expect("routeHash");
     let end = start
@@ -4852,7 +4858,8 @@ fn run_route_script() -> Value {
           const f=new Function('location','history','lpairs','ldec',ROUTE+';return routeHash')({hash},{replaceState:(a,b,u)=>rewrites.push(u)},codecApi.lpairs,codecApi.ldec);\n\
           return {page:f(),rewrites}};\n\
          const a=make('#errors?range=7d'),b=make('#errors'),c=make('#errors?from=1&to=2'),d=make('#requests?status=error&view=cause&range=7d'),e=make('#plugins');\n\
-         console.log(JSON.stringify({a,b,c,d,e}));";
+         const f=make('#models?range=7d'),g=make('#models'),h=make('#usage?view=model&range=7d');\n\
+         console.log(JSON.stringify({a,b,c,d,e,f,g,h}));";
     let mut child = bun()
         .args(["run", "-"])
         .stdin(Stdio::piped())
@@ -5708,5 +5715,301 @@ fn x65_kind_and_state_chips_filter_the_rows() {
         v["done"],
         serde_json::json!(["Plan"]),
         "the state chip narrows within the kind"
+    );
+}
+
+/// The usage page stubs: the names `pages/usage.js` reads outside itself. The real list codec
+/// (the `ls:start`..`ls:end` block of list.js) is loaded too, so the rows the tests assert are
+/// the ones the joined page builds.
+const USAGE_STUBS: &str = r#"const num=v=>typeof v==='number'&&isFinite(v)?v:null;
+const arr=v=>Array.isArray(v)?v:[];
+const n0=v=>num(v)||0;
+const sum=a=>a.reduce((x,y)=>x+y,0);
+const fmt=n=>num(n)==null?'—':n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd=v=>'$'+(num(v)||0).toFixed(2);
+const NA='<span class="faint">—</span>';
+const noPrice='<span class="faint">no price</span>';
+const costCell=t=>'<span class="mono">'+usd(t.cost_usd)+'</span>';
+const modelTag=m=>m?'<span class="mt">'+esc(m)+'</span>':NA;
+const checking=()=>'<span class="muted">Checking…</span>';
+const meter=p=>'<div class="meter"></div>';
+const kpiGrid=items=>items.map(k=>'<div class="kpi">'+k.k+'</div>').join('');
+const ic=()=>'';
+const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const rate=()=>'0';
+const msf=v=>num(v)==null?'—':Math.round(v)+' ms';
+const tokCell=(n,k)=>k===false?'<span class="faint">not recorded</span>':fmt(n);
+const sw=()=> '';
+const hmap=d=>{const m={};arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
+const laneName=id=>id==='anthropic'?'Claude':(id||'—');
+const laneOfModel=id=>String(id).startsWith('claude-')?'anthropic':'other';
+const HQ='/huddle-router/history?view=';
+const rangeText=()=>'last 7 days';
+const rangeMin=()=>10080;
+const rangeEmpty=()=>'No requests in last 7 days';
+const rangeStatus=()=>'';
+const rangeCols=cols=>cols;
+const priceNote=()=>'';
+const FLAT='flat';
+const provQuota=()=>null;
+const provConsole=()=>null;
+const quotaBody=()=> '';
+const quotaAge=()=> '';
+const PL={rows:[]};
+const secH=(t,x)=>'<h2>'+esc(t)+(x||'')+'</h2>';
+const head=(t,d)=>'<h1>'+esc(t)+'</h1>';
+const REDUCED=()=>true;
+const lbar=()=>'',lwrite=()=>{},ldraw=()=>{},lwire=()=>{};
+async function make(env){
+ const made={reg:{},tables:[]};
+ const stubs={
+  num,arr,n0,sum,fmt,esc,usd,NA,noPrice,costCell,modelTag,checking,meter,kpiGrid,ic,MON,rate,msf,tokCell,sw,hmap,
+  laneName,laneOfModel,HQ,rangeText,rangeMin,rangeEmpty,rangeStatus,rangeCols,priceNote,FLAT,
+  provQuota,provConsole,quotaBody,quotaAge,PL,secH,head,REDUCED,rfFresh:()=>true,lbar,lwrite,ldraw,lwire,
+  hget:u=>{(env.fetched=env.fetched||[]).push(u);
+   const a=env.answers&&env.answers.length?env.answers.shift():{totals:[]};
+   return Promise.resolve(typeof a==='function'?a(u):a)},
+  rangeQuery:()=>env.rangeQuery||'range=7d&tz_offset_min=120',
+  liveRange:()=>!!env.live,
+  RM:()=>env.rm||[],
+  rangeRows:()=>env.rows||[],
+  reg:(name,fn)=>{made.reg[name]=fn;return '<div id="r-'+name+'"></div>'},
+  table:(id,cols,rows,opt)=>{made.tables.push({id:id,cols:cols,rows:rows,opt:opt});return '<table></table>'},
+  SORT:{},LV:{},page:'usage',
+  document:{addEventListener:()=>{},getElementById:id=>(env.els||{})[id]||null},
+  location:{hash:env.hash||'#usage'},
+  history:{replaceState:()=>{}},
+  PAGES:{},
+  paint:()=>{env.painted=(env.painted||0)+1}};
+ const names=Object.keys(stubs);
+ const api=new Function(...names,"'use strict';"+CODEC+"\n"+
+  "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
+  "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
+  USAGE_JS+
+  ";return {PAGES,LV,SORT,modelCols:typeof modelCols==='function'?modelCols:null,modelPriced:typeof modelPriced==='function'?modelPriced:null,USPEC:typeof USPEC==='object'?USPEC:null,UGET:typeof UGET==='object'?UGET:null}").
+  apply(null,names.map(n=>stubs[n]));
+ made.api=api;Object.assign(made,api);
+ made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
+ return made}
+"#;
+
+/// Runs the whole usage page (the real list codec plus `pages/usage.js`, in the joined order)
+/// in bun with a stub DOM; `body` sees `make(env)` and the codec's names. `env` carries `hash`,
+/// `rows` (the range's model rows), `answers` (fetch answers popped in order) and `els` (the
+/// elements `document.getElementById` finds); the fetched URLs land on `env.fetched`, the
+/// section's scroll calls on `env.scrolled`.
+fn run_usage_script(body: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let usage = serde_json::to_string(USAGE_JS).expect("usage");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst USAGE_JS="
+        + &usage
+        + ";\n"
+        + USAGE_STUBS
+        + "\n(async()=>{"
+        + body
+        + "})();";
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+const BUILD_RS: &str = include_str!("../build.rs");
+
+#[test]
+fn x69_the_old_models_link_opens_usage_by_model() {
+    let v = run_route_script();
+    let f = &v["f"];
+    assert_eq!(f["page"], "usage", "#models opens Usage");
+    assert_eq!(
+        f["rewrites"],
+        serde_json::json!(["#usage?view=model&range=7d"]),
+        "the hash is replaced in place, with the old range kept"
+    );
+    assert_eq!(&v["g"]["rewrites"][0], "#usage?view=model");
+    assert_eq!(v["h"]["page"], "usage");
+    assert_eq!(
+        v["h"]["rewrites"],
+        serde_json::json!([]),
+        "a By-model link is left as it is"
+    );
+    let v = run_usage_script(
+        &(String::from(TICK)
+            + r#"const scrolled=[];
+         const el={scrollIntoView:p=>scrolled.push(p)};
+         const m=await make({hash:'#usage?view=model&range=7d',els:{'sec-bymodel':el},answers:[{totals:[]},{totals:[]},{totals:[]}]});
+         m.PAGES.usage.body();m.PAGES.usage.after();await tick();await tick();
+         const hits=scrolled.slice();
+         const plain=[];
+         const el2={scrollIntoView:p=>plain.push(p)};
+         const m2=await make({els:{'sec-bymodel':el2},answers:[{totals:[]},{totals:[]},{totals:[]}]});
+         m2.PAGES.usage.body();m2.PAGES.usage.after();await tick();await tick();
+         console.log(JSON.stringify({scrolled:hits,plain:plain.length}));"#),
+    );
+    assert_eq!(
+        v["scrolled"].as_array().map(|a| a.len()),
+        Some(1),
+        "the By-model section scrolls into view once: {:?}",
+        v["scrolled"]
+    );
+    let call = &v["scrolled"][0];
+    assert_eq!(
+        call["behavior"], "auto",
+        "no animation under reduced motion"
+    );
+    assert_eq!(call["block"], "start");
+    assert_eq!(
+        v["plain"], 0,
+        "a plain Usage link does not scroll to the section"
+    );
+}
+
+#[test]
+fn x69_usage_has_one_loader_for_the_model_totals() {
+    assert_eq!(
+        USAGE_JS.matches("totals&by=model").count(),
+        1,
+        "usage.js fetches the model totals once"
+    );
+    assert!(
+        USAGE_JS.contains("HU.mmap=hmap(m)") && USAGE_JS.contains("HU.model=arr(m.totals)"),
+        "the loader carries the totals array and its keyed map"
+    );
+    assert!(
+        !PAGE.contains("function loadModels"),
+        "the models loader is gone"
+    );
+    assert!(
+        !PAGE.contains("models:[loadModels]"),
+        "no models entry in the page loaders"
+    );
+    assert!(
+        !BUILD_RS.contains("pages/models.js"),
+        "build.rs no longer joins the models page"
+    );
+    let v = run_usage_script(
+        &(String::from(TICK)
+            + r#"const m=await make({answers:[{totals:[{key:'a',n:2}]},{totals:[{key:'glm-5.3',n:4,cost_usd:0.2,priced:true}]},{totals:[]}]});
+         m.PAGES.usage.after();await tick();await tick();
+         const first=m.env.fetched.slice();
+         m.PAGES.usage.after();await tick();await tick();
+         console.log(JSON.stringify({first,second:m.env.fetched.length-first.length}));"#),
+    );
+    let fetched: Vec<String> = v["first"]
+        .as_array()
+        .expect("first")
+        .iter()
+        .map(|u| u.as_str().expect("url").to_string())
+        .collect();
+    assert_eq!(
+        fetched.len(),
+        3,
+        "one load reads the day, model and project totals: {fetched:?}"
+    );
+    assert!(
+        fetched
+            .iter()
+            .filter(|u| u.contains("totals&by=model"))
+            .count()
+            == 1,
+        "exactly one model-totals fetch: {fetched:?}"
+    );
+    assert_eq!(v["second"], 0, "a fresh panel does not fetch again");
+}
+
+#[test]
+fn x69_the_provider_chip_filters_the_model_rows() {
+    let v = run_usage_script(
+        &(String::from(TICK)
+            + r#"const rows=[{id:'glm-5.3',lane:'zai',n:10,err:1,tin:100,cr:20,cw:10,out:50,fresh:70,toksKnown:true,p50:5,p95:9},
+          {id:'claude-sonnet-5-5',n:5,err:0,tin:200,cr:40,cw:20,out:100,fresh:140,toksKnown:true,p50:6,p95:11}];
+         const m=await make({hash:'#usage?lane=zai',rows:rows});
+         const html=m.PAGES.usage.body();
+         m.reg.models();
+         const shown=m.tables[m.tables.length-1].rows.map(r=>r.id);
+         const lanes=(m.LV.usage.counts.lane||[]).map(x=>x.v+':'+x.n).sort();
+         console.log(JSON.stringify({html,shown,lanes}));"#),
+    );
+    assert_eq!(
+        v["shown"],
+        serde_json::json!(["glm-5.3"]),
+        "the Provider chip keeps only its rows: {:?}",
+        v["shown"]
+    );
+    assert_eq!(
+        v["lanes"],
+        serde_json::json!(["anthropic:1", "zai:1"]),
+        "the facet counts ignore their own chip"
+    );
+    let html = v["html"].as_str().expect("html");
+    assert!(
+        html.contains("id=\"r-models\""),
+        "the By-model region renders"
+    );
+}
+
+#[test]
+fn x69_a_model_cell_links_to_requests_filtered_by_the_model() {
+    let v = run_usage_script(
+        r#"const m=await make({});
+         const cols=m.modelCols();
+         const model=cols.find(c=>c.k==='model');
+         const lane=cols.find(c=>c.k==='lane');
+         console.log(JSON.stringify({cell:model.h({id:'glm-5.3'}),spaced:model.h({id:'openai/gpt 5'}),
+           fv:lane.fv({lane:'zai'}),bare:lane.fv({lane:''})}));"#,
+    );
+    let cell = v["cell"].as_str().expect("cell");
+    assert!(
+        cell.contains(r##"href="#requests?model=glm-5.3""##),
+        "the model cell links to Requests filtered by the model: {cell}"
+    );
+    let spaced = v["spaced"].as_str().expect("spaced");
+    assert!(
+        spaced.contains(r##"href="#requests?model=openai%2Fgpt%205""##),
+        "a model id with spaces or a slash is encoded: {spaced}"
+    );
+    assert_eq!(
+        v["fv"],
+        serde_json::json!(["lane", "zai"]),
+        "the provider cell carries the filter value"
+    );
+    assert_eq!(v["bare"], serde_json::json!(null), "no lane, no filter");
+}
+
+#[test]
+fn x69_there_is_no_models_page_object() {
+    assert!(
+        !PAGE.contains("PAGES.models="),
+        "the models page object is gone"
+    );
+    assert!(
+        PAGE.contains("['models','Models']"),
+        "the Models nav item stays until X70 moves it"
+    );
+    assert!(
+        PAGE.contains("case 'models':"),
+        "the Models badge stays until X70 moves it"
     );
 }

@@ -37,7 +37,7 @@ const WRAP_OPEN: &str = "(function(){\n\"use strict\";\n";
 const WRAP_CLOSE: &str = "})();\n";
 
 /// The script files in the order they join.
-const SCRIPTS: [&str; 18] = [
+const SCRIPTS: [&str; 17] = [
     "core.js",
     "list.js",
     "pages/needs-you.js",
@@ -46,7 +46,6 @@ const SCRIPTS: [&str; 18] = [
     "pages/agents.js",
     "pages/requests.js",
     "pages/errors.js",
-    "pages/models.js",
     "pages/providers.js",
     "pages/usage.js",
     "pages/projects.js",

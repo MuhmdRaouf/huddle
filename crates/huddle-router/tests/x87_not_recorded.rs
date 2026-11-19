@@ -1,8 +1,7 @@
 // X87: a row with no recorded tokens says "not recorded", not 0.
-// The shared token cell carries an explicit unknown branch, and the Models and Usage
-// token cells route through it.
+// The shared token cell carries an explicit unknown branch, and the token cells of
+// Usage (the By-model table included since X69) route through it.
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
-const MODELS_JS: &str = include_str!("../src/dashboard/pages/models.js");
 const USAGE_JS: &str = include_str!("../src/dashboard/pages/usage.js");
 
 #[test]
@@ -24,11 +23,7 @@ fn x87_a_token_cell_has_a_not_recorded_branch() {
         "history rows read their unknown count, never a bare zero"
     );
     assert!(
-        MODELS_JS.contains("tokCell("),
-        "the Models tokens and cache-hit cells use tokCell"
-    );
-    assert!(
         USAGE_JS.contains("tokCell("),
-        "the Usage cache-read cell uses tokCell"
+        "the Usage token cells, the By-model table included, use tokCell"
     );
 }

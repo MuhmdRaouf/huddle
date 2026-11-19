@@ -278,7 +278,7 @@ const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:n
 try{const r=localStorage.getItem('huddle-range');if(r==='custom'){const c=JSON.parse(localStorage.getItem('huddle-range-custom')||'null');if(c&&c.from<c.to){HIST.range='custom';HIST.from=c.from;HIST.to=c.to}}else if(RANGES.some(x=>x[0]===r))HIST.range=r}catch(e){}
 const liveRange=()=>HIST.range==='15m';
 /* only pages reading live memory say a restart clears them */
-const readsMemory=()=>({overview:liveRange(),models:liveRange(),usage:liveRange(),sessions:true,agents:true})[page]===true;
+const readsMemory=()=>({overview:liveRange(),usage:liveRange(),sessions:true,agents:true})[page]===true;
 const rangeShort=()=>HIST.range==='custom'?'custom':RANGES.find(x=>x[0]===HIST.range)[1];
 const rangeText=()=>HIST.range==='custom'?when(HIST.from)+' to '+when(HIST.to):RANGES.find(x=>x[0]===HIST.range)[2];
 /* the time button's text: the long label, capitalised, or custom from and to */
@@ -303,9 +303,6 @@ function histSeries(d){const w=Math.max(1,num(d.width_ms)||3e5),s0=Math.floor(d.
 function histRows(){const ts=arr(HIST.tot&&HIST.tot.totals),all=Math.max(1,sum(ts.map(t=>n0(t.n))));
  return ts.map(t=>({id:t.key,n:n0(t.n),err:n0(t.err),...tokSplit(t.tok_in,t.cache_read,t.cache_write),out:n0(t.tok_out),toksKnown:t.n_unknown<t.n,p50:num(t.ttft_p50),p95:num(t.ttft_p95),cost:num(t.cost_usd),priced:t.priced!==false,share:n0(t.n)/all}))}
 const RM=()=>liveRange()?MODELS:histRows();
-const HIDE_IN_RANGE=['lane','trend','speed','sess','last'];
-const COSTCOL={k:'cost',label:'API price',num:1,v:x=>x.cost||0,h:x=>costText(x.cost,x.priced)};
-const rangeCols=cols=>liveRange()?cols:cols.filter(c=>!HIDE_IN_RANGE.includes(c.k)).concat([COSTCOL]);
 const rangeRows=()=>liveRange()?modelRows():histRows();
 const rangeEmpty=()=>HIST.bk||HIST.err||liveRange()?`No requests in ${rangeText()}`:'Checking…';
 const clampNote=d=>d&&d.clamped_from_ms?`<div class="legendrow">Showing from ${when(d.clamped_from_ms)}: huddle keeps ${HIST.keep} days of history.</div>`:'';
@@ -527,11 +524,13 @@ function shell(){patch($('#nav'),navHtml());patch($('#rcard'),rcard());$('#clock
 
 /* ---------- routing ---------- */
 let page='overview';
-/* the hash's page id: an old id opens its page, and the old Errors link reopens in place as the
-   cause view of Requests, keeping the range the link carried */
+/* the hash's page id: an old id opens its page, and the old Errors and Models links reopen in
+   place as the cause view of Requests and the By-model view of Usage, keeping the range the
+   link carried */
 function routeHash(){let h=(location.hash||'#overview').slice(1),q='';const at=h.indexOf('?');if(at>=0){q=h.slice(at+1);h=h.slice(0,at)}
  if(h==='plugins')h='providers';
  if(h==='errors'){h='requests';const old=lpairs(q).filter(p=>p[0]==='range'||p[0]==='from'||p[0]==='to').map(p=>p[0]+'='+p[1]).join('&');q='status=error&view=cause'+(old?'&'+old:'');history.replaceState(null,'','#requests?'+q)}
+ if(h==='models'){h='usage';const old=lpairs(q).filter(p=>p[0]==='range'||p[0]==='from'||p[0]==='to').map(p=>p[0]+'='+p[1]).join('&');q='view=model'+(old?'&'+old:'');history.replaceState(null,'','#usage?'+q)}
  return h
 }
 function render(){menuDrop();REG={};const h=routeHash();page=PAGES[h]?h:'overview';const p=PAGES[page];
@@ -690,7 +689,7 @@ const RF_SLACK=50;
 const RANGE_LONG_MS=7*864e5;
 const histFloor=()=>curRange().to-curRange().from>=RANGE_LONG_MS?RF_LONG:RF_FLOOR;
 const rfFresh=at=>{const age=Date.now()-at;return HMODE===2?false:HMODE===1?age<histFloor()-RF_SLACK:age<RF.histMs()};
-const pageLoaders=()=>({models:[loadModels],usage:[loadUsage],providers:[loadProviders],overview:[loadOvCost],requests:[loadReqCost,reqTick,reqCause],agents:[loadAgentTotals]}[page]||[]);
+const pageLoaders=()=>({usage:[loadUsage],providers:[loadProviders],overview:[loadOvCost],requests:[loadReqCost,reqTick,reqCause],agents:[loadAgentTotals]}[page]||[]);
 function refreshHistory(manual){HMODE=manual?2:1;try{loadHistory();loadTotals();pageLoaders().forEach(f=>f())}finally{HMODE=0}}
 /* the stream is slim unless the open page shows the rows */
 function openStream(cb){STREAM_FULL=wantRecent();const es=new EventSource('/huddle-router/live'+(STREAM_FULL?'':'?recent=0'));

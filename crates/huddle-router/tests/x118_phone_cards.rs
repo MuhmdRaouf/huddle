@@ -4,14 +4,13 @@ use huddle_router::dashboard::PAGE;
 
 const STYLE: &str = include_str!("../src/dashboard/style.css");
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 13] = [
     include_str!("../src/dashboard/pages/needs-you.js"),
     include_str!("../src/dashboard/pages/overview.js"),
     include_str!("../src/dashboard/pages/sessions.js"),
     include_str!("../src/dashboard/pages/agents.js"),
     include_str!("../src/dashboard/pages/requests.js"),
     include_str!("../src/dashboard/pages/errors.js"),
-    include_str!("../src/dashboard/pages/models.js"),
     include_str!("../src/dashboard/pages/providers.js"),
     include_str!("../src/dashboard/pages/usage.js"),
     include_str!("../src/dashboard/pages/projects.js"),
