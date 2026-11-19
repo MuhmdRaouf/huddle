@@ -534,8 +534,9 @@ function histBlock(key,t){const tr=HT.trend[key],models=key.startsWith('session:
 const PAGES={};
 /* ---------- shell: nav, crumbs, router card ---------- */
 const NAV=[
- ['Monitor',[['overview','Overview'],['needs-you','Needs you'],['sessions','Sessions'],['agents','Agents'],['requests','Requests'],['errors','Errors']]],
- ['Usage',[['models','Models'],['providers','Providers'],['usage','Usage']]],
+ ['Now',[['overview','Overview'],['needs-you','Needs you'],['sessions','Sessions'],['agents','Agents']]],
+ ['Traffic',[['requests','Requests'],['providers','Providers']]],
+ ['Spend',[['usage','Usage']]],
  ['Workspace',[['projects','Projects'],['worktrees','Worktrees'],['jobs','Jobs']]],
  ['System',[['harnesses','Harnesses'],['router','Router']]]
 ];
@@ -544,9 +545,7 @@ function badge(k){switch(k){
  case 'needs-you':{const n=needsCount();return n?bdg(n,'things that need you','bad'):''}
  case 'sessions':return bdg(openSessions().length,'sessions open now: working, background, needing you or waiting for your turn');
  case 'agents':return bdg(AGENTS.length,'main agents and subagents','acc');
- case 'requests':return bdg(rate(rateNow())+'/s','requests per second, average of the last minute');
- case 'errors':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed requests in the last 15 minutes','bad'):''}
- case 'models':return bdg(MODELS.length,'models used in the last 15 minutes');
+ case 'requests':{const e=n0(RCNT().failed_15m);return e?bdg(e,'failed requests in the last 15 minutes','bad'):bdg(rate(rateNow())+'/s','requests per second, average of the last minute')}
  case 'providers':{const n=provSetUp();return PL.rows.length?bdg(`${n?`<span class="good">${n}</span>`:n}/${provTotal()}`,'providers set up of all providers'):''}
  case 'projects':return bdg(projects().length,'projects');
  case 'worktrees':return bdg(WT.length,'worktrees and checkouts');
@@ -619,13 +618,13 @@ function setTheme(t){if(t==='system')document.documentElement.removeAttribute('d
 
 /* command palette */
 const PAL={i:0,items:[]};
-function palItems(q){const L=[];NAV.forEach(([g,its])=>its.forEach(([k,l])=>L.push({g:'Pages',l,ic:k,ty:g,go:()=>{location.hash=k}})));
+function palItems(q){const L=[];const ALIAS={requests:'errors',usage:'models'};NAV.forEach(([g,its])=>its.forEach(([k,l])=>L.push({g:'Pages',l,ic:k,ty:g,al:ALIAS[k]||'',go:()=>{location.hash=k}})));
  SESS.forEach(s=>L.push({g:'Sessions',l:s.name,ic:'sessions',ty:s.project+' · '+s.sid,go:()=>{if(page!=='sessions')location.hash='sessions';openDrawer('session:'+s.id)}}));
  projects().forEach(p=>L.push({g:'Projects',l:p.name,ic:'projects',ty:tilde(p.path),go:()=>{if(page!=='projects')location.hash='projects';openDrawer('project:'+p.name)}}));
  MODELS.forEach(m=>L.push({g:'Models',l:m.id,ic:'models',ty:m.lane,go:()=>{location.hash='models'}}));
  [['system','Theme: match the system','monitor'],['light','Theme: light','sun'],['dark','Theme: dark','moon']].forEach(([k,l,i])=>L.push({g:'Actions',l,ic:i,ty:'',go:()=>setTheme(k)}));
  L.push({g:'Actions',l:'Copy the dashboard address',ic:'copy',ty:dashHost(),go:()=>copy(dashUrl())});
- q=q.trim().toLowerCase();return q?L.filter(x=>(x.l+' '+x.ty+' '+x.g).toLowerCase().includes(q)):L}
+ q=q.trim().toLowerCase();return q?L.filter(x=>(x.l+' '+x.ty+' '+(x.al||'')+' '+x.g).toLowerCase().includes(q)):L}
 function palRender(){const q=$('#palq').value;PAL.items=palItems(q);if(PAL.i>=PAL.items.length)PAL.i=0;let g='',h='';
  PAL.items.forEach((x,i)=>{if(x.g!==g){g=x.g;h+=`<div class="pgl">${esc(g)}</div>`}h+=`<div class="pi" role="option" data-pi="${i}" aria-selected="${i===PAL.i}">${ic(x.ic)}<span class="l">${esc(x.l)}</span><span class="ty">${esc(x.ty)}</span></div>`});
  setHtml($('#pallist'),h||'<div class="pi faint">No matches</div>');const sel=$('#pallist [aria-selected="true"]');if(sel)sel.scrollIntoView({block:'nearest'})}

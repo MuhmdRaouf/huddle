@@ -7,8 +7,9 @@ use huddle_router::dashboard::PAGE;
 use huddle_testkit::temp_home::TempHome;
 const FIXTURE: &str = include_str!("fixtures/state-v2.json");
 
-const PAGE_IDS: [&str; 11] = [
+const PAGE_IDS: [&str; 12] = [
     "overview",
+    "needs-you",
     "sessions",
     "agents",
     "requests",
@@ -81,21 +82,26 @@ fn writes_markup_in_one_helper_that_the_data_cannot_reach_unescaped() {
 }
 
 #[test]
-fn carries_all_eleven_pages() {
+fn carries_all_twelve_pages() {
     for id in PAGE_IDS {
         assert!(PAGE.contains(&format!("['{id}','")), "nav entry {id}");
-        assert!(PAGE.contains(&format!("PAGES.{id}={{")), "page {id}");
+        let dotted = format!("PAGES.{id}={{");
+        let bracketed = format!("PAGES['{id}']={{");
+        assert!(
+            PAGE.contains(&dotted) || PAGE.contains(&bracketed),
+            "page {id}"
+        );
     }
-    for group in ["Monitor", "Usage", "Workspace", "System"] {
+    for group in ["Now", "Traffic", "Spend", "Workspace", "System"] {
         assert!(PAGE.contains(&format!("['{group}',[")), "group {group}");
     }
     assert!(
-        PAGE.contains("['errors','Errors']"),
-        "the Errors nav item stays until X70 moves it"
+        !PAGE.contains("['errors','Errors']"),
+        "Errors is a view of Requests, not a nav item"
     );
     assert!(
-        PAGE.contains("['models','Models']"),
-        "the Models nav item stays until X70 moves it"
+        !PAGE.contains("['models','Models']"),
+        "Models is a view of Usage, not a nav item"
     );
 }
 
@@ -350,7 +356,7 @@ fn k13_one_providers_page_and_no_plugins_page() {
         PAGE.contains("if(h==='plugins')h='providers'"),
         "old links open Providers"
     );
-    assert_eq!(PAGE_IDS.len(), 11);
+    assert_eq!(PAGE_IDS.len(), 12);
 }
 
 #[test]
@@ -438,8 +444,6 @@ fn k14_memory_footer_only_on_live_pages() {
         "projects",
         "worktrees",
         "requests",
-        "errors",
-        "models",
     ] {
         assert!(!rule.contains(disk), "{disk} reads disk or settings");
     }
@@ -788,8 +792,6 @@ fn d6_each_badge_counts_its_page() {
         "sessions",
         "agents",
         "requests",
-        "errors",
-        "models",
         "providers",
         "projects",
         "worktrees",
@@ -809,7 +811,14 @@ fn d6_each_badge_counts_its_page() {
     assert!(badge_line("agents").contains("AGENTS.length"));
     assert!(!badge_line("agents").contains("type!=='main'"));
     assert!(badge_line("jobs").contains("JOBS.length"));
-    assert!(badge_line("errors").contains("failed_15m"));
+    assert!(
+        badge_line("requests").contains("failed_15m"),
+        "the failure count sits on Requests"
+    );
+    assert!(
+        !PAGE.contains("case 'errors':") && !PAGE.contains("case 'models':"),
+        "the Errors and Models badge cases are gone"
+    );
 }
 
 #[test]
@@ -1374,11 +1383,11 @@ fn d7_needs_you_page_groups_items() {
     assert!(PAGE.contains("PAGES['needs-you']={"), "the page");
     assert!(PAGE.contains("['needs-you','Needs you']"), "the nav entry");
     let nav = page_between("const NAV=[", "const bdg=");
-    let monitor = nav.find("'Monitor'").expect("monitor");
-    let usage = nav.find("'Usage'").expect("usage");
+    let now = nav.find("'Now'").expect("now");
+    let traffic = nav.find("'Traffic'").expect("traffic");
     assert!(
         nav.find("['needs-you','Needs you']")
-            .is_some_and(|i| i > monitor && i < usage)
+            .is_some_and(|i| i > now && i < traffic)
     );
     assert!(PAGE.contains("case 'needs-you':"), "the badge");
     let page = page_between("PAGES['needs-you']={", "\n\n");
@@ -5069,8 +5078,8 @@ fn x68_there_is_no_errors_page_object() {
         "the errors page loader entry is gone"
     );
     assert!(
-        PAGE.contains("['errors','Errors']"),
-        "the nav item stays until X70 moves it"
+        !PAGE.contains("['errors','Errors']"),
+        "the nav item is gone since X70"
     );
     assert!(
         REQUESTS_JS.contains("views:[['','List'],['cause','By cause']]"),
@@ -6005,12 +6014,12 @@ fn x69_there_is_no_models_page_object() {
         "the models page object is gone"
     );
     assert!(
-        PAGE.contains("['models','Models']"),
-        "the Models nav item stays until X70 moves it"
+        !PAGE.contains("['models','Models']"),
+        "the Models nav item is gone since X70"
     );
     assert!(
-        PAGE.contains("case 'models':"),
-        "the Models badge stays until X70 moves it"
+        !PAGE.contains("case 'models':"),
+        "the Models badge is gone since X70"
     );
 }
 
@@ -6162,4 +6171,220 @@ fn x66_order_follows_the_new_rows() {
     assert_eq!(v["emptyGone"], true, "an unkeyed row is removed");
     assert_eq!(v["added"], 1);
     assert_eq!(v["len"], 3);
+}
+
+/// `NAV` from core.js, as runnable script text.
+fn nav_src() -> String {
+    format!("const NAV=[{}", marked_block("const NAV=[", "const bdg="))
+}
+
+/// `bdg` and `badge` from core.js, as runnable script text.
+fn badge_src() -> String {
+    format!(
+        "const bdg={}",
+        marked_block("const bdg=", "function navHtml()")
+    )
+}
+
+/// `palItems` from core.js, as runnable script text.
+fn pal_items_src() -> String {
+    format!(
+        "function palItems({}",
+        marked_block("function palItems(", "function palRender()")
+    )
+}
+
+/// Runs one script in bun and reads its single JSON answer.
+fn run_bun(script: &str) -> Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = bun()
+        .args(["run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start bun");
+    child
+        .stdin
+        .take()
+        .expect("bun stdin")
+        .write_all(script.as_bytes())
+        .expect("write script");
+    let out = child.wait_with_output().expect("bun");
+    assert!(
+        out.status.success(),
+        "bun failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("json out")
+}
+
+/// Runs the real `NAV`, `bdg`, `badge` and `palItems` in bun. `RCNT()` answers `FAILED` as
+/// `failed_15m` and `rate()` answers `RPS`; the rest of the data the badge and the palette
+/// read is empty or inert, so only the case under test can act.
+fn run_nav_script(extra: &str, body: &str) -> Value {
+    let badge = serde_json::to_string(&badge_src()).expect("badge");
+    let pal = serde_json::to_string(&pal_items_src()).expect("palItems");
+    let script = format!(
+        "const num=v=>{{const n=+v;return Number.isFinite(n)?n:0}};\n\
+         const LOC={{hash:''}};\n\
+         let FAILED=0,RPS=1.2;\n\
+         const {{bdg,badge}}=new Function('n0','RCNT','rate','rateNow',{badge}+';return {{bdg,badge}}')(num,()=>({{failed_15m:FAILED}}),()=>RPS,()=>RPS);\n\
+         const palItems=new Function('NAV','SESS','projects','MODELS','location','page','openDrawer','tilde','setTheme','copy','dashHost','dashUrl',{pal}+';return palItems')(NAV,[],()=>[],[],LOC,'overview',()=>{{}},x=>x,()=>{{}},()=>{{}},()=>'router host',()=>'router host');\n\
+         {extra}\n\
+         {body}"
+    );
+    run_bun(&format!(
+        "const NAV=new Function({}+';return NAV')();\n{}",
+        serde_json::to_string(&nav_src()).expect("nav"),
+        script
+    ))
+}
+
+#[test]
+fn x70_the_nav_has_five_groups_and_twelve_pages() {
+    let v = run_nav_script(
+        "",
+        "const nav=NAV.map(([g,its])=>[g,its.map(([k])=>k)]);\n\
+         console.log(JSON.stringify({nav,n:nav.reduce((a,x)=>a+x[1].length,0)}));",
+    );
+    let nav: Vec<(String, Vec<String>)> = serde_json::from_value(v["nav"].clone()).expect("nav");
+    assert_eq!(
+        nav.iter().map(|(g, _)| g.as_str()).collect::<Vec<_>>(),
+        ["Now", "Traffic", "Spend", "Workspace", "System"],
+        "five groups in this order"
+    );
+    let pages: Vec<&str> = nav
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().map(String::as_str))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            "overview",
+            "needs-you",
+            "sessions",
+            "agents",
+            "requests",
+            "providers",
+            "usage",
+            "projects",
+            "worktrees",
+            "jobs",
+            "harnesses",
+            "router"
+        ],
+        "twelve pages in this order"
+    );
+    assert_eq!(v["n"].as_u64(), Some(12), "twelve pages");
+}
+
+#[test]
+fn x70_failed_requests_badge_sits_on_requests_and_cancelled_ones_do_not_count() {
+    let line = badge_line("requests");
+    assert!(
+        line.contains("RCNT().failed_15m"),
+        "the requests badge counts RCNT().failed_15m: {line}"
+    );
+    assert!(
+        !line.contains("SNAP.recent") && !line.contains(".status"),
+        "no other failure source: X9 leaves cancelled requests out of failed_15m: {line}"
+    );
+    let run = |failed: i64, rps: &str| {
+        run_nav_script(
+            &format!("FAILED={failed};RPS={rps};"),
+            "console.log(JSON.stringify({r:badge('requests'),e:badge('errors'),m:badge('models')}));",
+        )
+    };
+    let failed = run(3, "1.2");
+    let r = failed["r"].as_str().expect("requests badge");
+    assert!(
+        r.contains("badge bad"),
+        "a failure count shows in the bad style: {r}"
+    );
+    assert!(r.contains(">3</span>"), "the count is the badge text: {r}");
+    assert!(
+        r.contains("failed requests in the last 15 minutes"),
+        "the title names it: {r}"
+    );
+    let quiet = run(0, "2.5");
+    let r = quiet["r"].as_str().expect("requests badge");
+    assert!(
+        r.contains("/s"),
+        "no failures: the per-second badge stays: {r}"
+    );
+    assert!(
+        r.contains(">2.5/s</span>"),
+        "the rate is the badge text: {r}"
+    );
+    assert!(!r.contains("badge bad"), "no failures, no bad badge: {r}");
+    assert_eq!(quiet["e"], serde_json::json!(""), "no Errors badge");
+    assert_eq!(quiet["m"], serde_json::json!(""), "no Models badge");
+}
+
+#[test]
+fn x70_the_palette_finds_errors_and_models_by_alias() {
+    let v = run_nav_script(
+        "",
+        "const probe=q=>palItems(q).filter(x=>x.g==='Pages').map(x=>{LOC.hash='';x.go();return {l:x.l,hash:LOC.hash}});\n\
+         console.log(JSON.stringify({errors:probe('errors'),models:probe('models'),pages:probe('')}));",
+    );
+    let one = |key: &str| -> (String, String) {
+        let items = v[key].as_array().unwrap_or_else(|| panic!("{key}"));
+        assert_eq!(items.len(), 1, "typing {key} finds one page");
+        (
+            items[0]["l"].as_str().expect("label").to_string(),
+            items[0]["hash"].as_str().expect("hash").to_string(),
+        )
+    };
+    assert_eq!(
+        one("errors"),
+        ("Requests".to_string(), "requests".to_string())
+    );
+    assert_eq!(one("models"), ("Usage".to_string(), "usage".to_string()));
+    let pages: Vec<&str> = v["pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .map(|x| x["l"].as_str().expect("label"))
+        .collect();
+    assert_eq!(pages.len(), 12, "twelve pages in the palette");
+    assert!(
+        !pages.contains(&"Errors") && !pages.contains(&"Models"),
+        "no removed page in the palette: {pages:?}"
+    );
+}
+
+#[test]
+fn x70_a_redirected_old_link_shows_the_new_group_in_the_crumbs() {
+    assert!(
+        PAGE.contains("const grp=NAV.find(([,its])=>its.some(([k])=>k===page))[0];"),
+        "the crumbs read the group of the page id render() resolved"
+    );
+    let codec =
+        serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
+    let route = serde_json::to_string(&route_fn()).expect("routeHash");
+    let nav = serde_json::to_string(&nav_src()).expect("nav");
+    let script = "const CODEC=".to_string()
+        + &codec
+        + ";\nconst ROUTE="
+        + &route
+        + ";\nconst NAVTEXT="
+        + &nav
+        + ";\nconst codecApi=new Function(CODEC+';return {lpairs,ldec}')();\n"
+        + "const NAV=new Function(NAVTEXT+';return NAV')();\n"
+        + "const grpOf=p=>NAV.find(([,its])=>its.some(([k])=>k===p))[0];\n"
+        + "const make=hash=>{const rewrites=[];\n\
+          const f=new Function('location','history','lpairs','ldec',ROUTE+';return routeHash')({hash},{replaceState:(a,b,u)=>rewrites.push(u)},codecApi.lpairs,codecApi.ldec);\n\
+          return {page:f(),group:grpOf(f()),rewrites}};\n\
+         console.log(JSON.stringify({e:make('#errors?range=7d'),m:make('#models?range=7d')}));";
+    let v = run_bun(&script);
+    assert_eq!(v["e"]["page"], "requests", "#errors resolves to Requests");
+    assert_eq!(
+        v["e"]["group"], "Traffic",
+        "#errors shows Requests under Traffic"
+    );
+    assert_eq!(v["m"]["page"], "usage", "#models resolves to Usage");
+    assert_eq!(v["m"]["group"], "Spend", "#models shows Usage under Spend");
 }

@@ -257,6 +257,13 @@ its Requests and Tokens columns come from the agent totals of the picked range a
 name that range, and an agent's cell links to `#requests?agent=<session>:<agent>`, which opens
 Requests filtered to that agent.
 
+The sidebar groups the twelve pages into five groups: Now (Overview, Needs
+you, Sessions, Agents), Traffic (Requests, Providers), Spend (Usage),
+Workspace (Projects, Worktrees, Jobs) and System (Harnesses, Router). The
+Requests badge shows the failed requests of the last 15 minutes when there
+are any, and the requests per second otherwise. The command palette finds
+Requests by typing `errors` and Usage by typing `models`.
+
 It shows:
 - Overview: four rows that answer the four questions before any chart, each opening its page (needs you: the count and the top item; healthy: router, providers and the 15 minute error rate from the history totals; running: sessions, subagents and requests in flight; cost: the API price today and in the range, with the plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.
 - Needs you: every question, out-of-quota or failing provider, router fault, job to review, failing setup check and full context, grouped by kind. A session that only ended its turn is not on it.
