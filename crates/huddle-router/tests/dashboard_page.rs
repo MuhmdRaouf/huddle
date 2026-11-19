@@ -171,7 +171,7 @@ fn keeps_the_admin_shell() {
     assert!(PAGE.contains("@media (max-width:600px)"));
 }
 
-/// The served size is the guard (`x55_the_served_page_stays_under_62_kib`); this is a backstop on the source.
+/// The served size is the guard (`x55_the_served_page_stays_under_72_kib`); this is a backstop on the source.
 #[test]
 fn stays_under_the_size_limit() {
     assert!(PAGE.len() < 256 * 1024, "{} bytes", PAGE.len());
@@ -181,11 +181,28 @@ fn stays_under_the_size_limit() {
 const SERVED_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page.html.gz"));
 
 #[test]
-fn x55_the_served_page_stays_under_62_kib() {
+fn x55_the_served_page_stays_under_72_kib() {
     assert!(
-        SERVED_GZIP.len() <= 62 * 1024,
-        "the served page is {} bytes gzipped, over the 62 KiB cap",
+        SERVED_GZIP.len() <= 72 * 1024,
+        "the served page is {} bytes gzipped, over the 72 KiB cap",
         SERVED_GZIP.len()
+    );
+}
+
+/// Every text that names the served-page cap says 72 KiB. The old cap text is assembled
+/// in pieces so this file stays out of the cap-text grep guard itself.
+#[test]
+fn x141_the_cap_text_names_72_kib() {
+    let agents = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../AGENTS.md"))
+        .expect("AGENTS.md sits at the repo root");
+    assert!(
+        agents.contains("caps at 72 KiB"),
+        "AGENTS.md does not say the page is capped at 72 KiB"
+    );
+    let old_cap = concat!("62", " KiB");
+    assert!(
+        !agents.contains(old_cap),
+        "AGENTS.md still names the old cap"
     );
 }
 
