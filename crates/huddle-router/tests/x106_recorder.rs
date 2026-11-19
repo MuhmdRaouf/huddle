@@ -2,11 +2,12 @@
 //! `text.db`, each distinct message once. With capture off the folder is never created.
 
 use huddle_config::{env::Env, paths::Paths};
-use huddle_history::{FetchedText, Row, TextStore, text_path};
+use huddle_history::{Row, StoredPart, TextStore, text_path};
 use huddle_router::{
     capture::{
         CaptureMsg, CaptureSink,
         recorder::{Limits, RecorderSink},
+        zip::unpack,
     },
     dispatch::{Router, RouterConfig},
     live::HistorySink,
@@ -144,15 +145,39 @@ async fn row(rig: &Rig, index: usize) -> Row {
     }
 }
 
+/// A stored text with every part unpacked.
+struct Plain {
+    at_ms: u64,
+    system: Vec<Vec<u8>>,
+    tools: Vec<Vec<u8>>,
+    messages: Vec<Vec<u8>>,
+    answer: Vec<Vec<u8>>,
+    flags: u8,
+}
+
+fn plain_of(parts: &[StoredPart]) -> Vec<Vec<u8>> {
+    parts
+        .iter()
+        .map(|part| unpack(&part.body, part.z, part.raw_len).expect("a part unpacks"))
+        .collect()
+}
+
 /// The stored text of a row's capture, once it is there.
-async fn stored(rig: &Rig, row: &Row) -> FetchedText {
+async fn stored(rig: &Rig, row: &Row) -> Plain {
     let capture = row.capture.expect("the row has a capture id");
     let deadline = Instant::now() + STEP;
     loop {
         if let Ok(store) = TextStore::open_read(&rig.text)
             && let Ok(Some(text)) = store.get(capture)
         {
-            return text;
+            return Plain {
+                at_ms: text.at_ms,
+                system: plain_of(&text.system),
+                tools: plain_of(&text.tools),
+                messages: plain_of(&text.messages),
+                answer: plain_of(&text.answer),
+                flags: text.flags,
+            };
         }
         assert!(Instant::now() < deadline, "no text stored for {capture}");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -357,4 +382,63 @@ async fn x106_a_lane_error_that_is_not_captured_leaves_no_key_in_text_db() {
     );
     assert!(text.answer.is_empty());
     assert_eq!(text.flags & 1, 1);
+}
+
+/// A message of `len` bytes of code and prose that differs from every other `n`.
+fn bulky(n: usize, len: usize) -> Value {
+    let unit = format!(
+        "fn handler_{n}(request: &Request) -> Result<Answer, Error> {{ let body = request.body()?; \
+         log::info!(\"handled request {n} with {{}} bytes\", body.len()); Ok(Answer::new(body)) }}\n\
+         The reviewer asked why handler {n} copies the body before it answers, and the author \
+         explained that the router needs the bytes after the lane has taken them.\n"
+    );
+    let text: String = unit.chars().cycle().take(len).collect();
+    user(&text)
+}
+
+#[tokio::test]
+async fn x115_the_same_text_in_two_turns_is_still_one_part() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    let long = bulky(1, 5000);
+    post(&r, &turn(vec![long.clone()])).await;
+    let one = row(&r, 0).await;
+    stored(&r, &one).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    post(&r, &turn(vec![long.clone(), user("and one more")])).await;
+    let two = row(&r, 1).await;
+    let second = stored(&r, &two).await;
+    assert_eq!(json_of(&second.messages[0]), long);
+    let mut store = TextStore::open(&r.text).expect("open");
+    let report = store
+        .prune(i64::try_from(two.at_ms).expect("ms"), u64::MAX)
+        .expect("prune");
+    assert_eq!(
+        (report.texts, report.parts),
+        (1, 0),
+        "the packed message, system, tools and answer are shared: nothing else to drop"
+    );
+}
+
+#[tokio::test]
+async fn x115_a_700_kb_conversation_stores_in_under_half_its_size() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    let messages: Vec<Value> = (0..70).map(|n| bulky(n, 10_000)).collect();
+    post(&r, &turn(messages)).await;
+    let row = row(&r, 0).await;
+    stored(&r, &row).await;
+    let store = TextStore::open_read(&r.text).expect("open");
+    let text = store
+        .get(row.capture.expect("capture id"))
+        .expect("get")
+        .expect("text");
+    let parts: Vec<&StoredPart> = [&text.system, &text.tools, &text.messages, &text.answer]
+        .into_iter()
+        .flatten()
+        .collect();
+    let plain: u64 = parts.iter().map(|part| part.raw_len).sum();
+    let kept: u64 = parts.iter().map(|part| part.body.len() as u64).sum();
+    assert!(plain >= 700_000, "plain text is {plain} bytes");
+    assert!(kept * 2 < plain, "{kept} stored bytes for {plain} plain");
 }

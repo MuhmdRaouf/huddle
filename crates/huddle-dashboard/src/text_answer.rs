@@ -2,7 +2,9 @@
 //!
 //! One captured request's stored text as JSON, read from `text.db` on a blocking thread. The
 //! store is opened read-only and only when the file exists, so a read never creates anything.
-//! A message is cut at 1 MiB and the whole answer at 8 MiB; at most two reads run at once.
+//! A message is cut at 1 MiB and the whole answer at 8 MiB, counted on the plain text; at most
+//! two reads run at once. Compressed parts are unpacked here; one that does not unpack reads
+//! `[not readable]` and sets the `UNREADABLE` flag.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::dashboard::plain;
 use huddle_history::{BoundedPart, BoundedText, TextStore};
+use huddle_router::capture::zip::unpack_prefix;
 use huddle_router::server::{RespBody, json_answer};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
@@ -22,6 +25,11 @@ use tokio::time::timeout;
 const PART_CAP: usize = 1024 * 1024;
 /// The most bytes of text the whole answer carries.
 const ANSWER_CAP: usize = 8 * 1024 * 1024;
+
+/// `flags` bit: a stored part did not unpack, so it reads `[not readable]`.
+const UNREADABLE: u8 = 16;
+/// What a part that does not unpack reads as.
+const NOT_READABLE: &str = "[not readable]";
 
 /// Limits the reads that run at once: a read past the limit waits for a slot, then gives up.
 pub struct TextReads {
@@ -67,8 +75,18 @@ fn capture_of(query: &str) -> Option<u64> {
 fn strings(parts: &[BoundedPart]) -> Vec<String> {
     parts
         .iter()
-        .map(|part| String::from_utf8_lossy(&part.bytes).into_owned())
+        .map(|part| match part.unreadable {
+            true => NOT_READABLE.to_string(),
+            false => String::from_utf8_lossy(&part.bytes).into_owned(),
+        })
         .collect()
+}
+
+fn any_unreadable(text: &BoundedText) -> bool {
+    [&text.system, &text.tools, &text.messages, &text.answer]
+        .into_iter()
+        .flatten()
+        .any(|part| part.unreadable)
 }
 
 /// One `{in, index, bytes}` entry for each part that was cut: `bytes` is its full length.
@@ -98,7 +116,7 @@ fn body_of(text: &BoundedText) -> String {
         "tools": strings(&text.tools),
         "messages": strings(&text.messages),
         "answer": strings(&text.answer),
-        "flags": text.flags,
+        "flags": text.flags | if any_unreadable(text) { UNREADABLE } else { 0 },
         "cut": !cuts.is_empty(),
         "cuts": cuts,
     })
@@ -116,7 +134,12 @@ fn read(db: &Path, capture: u64) -> Result<Found, huddle_history::HistoryError> 
         return Ok(Found::Nothing);
     }
     Ok(
-        match TextStore::open_read(db)?.get_bounded(capture, PART_CAP, ANSWER_CAP)? {
+        match TextStore::open_read(db)?.get_bounded(
+            capture,
+            PART_CAP,
+            ANSWER_CAP,
+            &unpack_prefix,
+        )? {
             Some(text) => Found::Text(text),
             None => Found::Nothing,
         },

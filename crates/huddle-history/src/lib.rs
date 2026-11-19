@@ -23,6 +23,9 @@ pub use query::{
 };
 pub use row::{Credit, Range, Row};
 pub use schema::{COLUMNS, STEPS, VERSION};
-pub use text::{BoundedPart, BoundedText, FetchedText, Hash, StoredText, TextStore, text_path};
+pub use text::{
+    BoundedPart, BoundedText, FetchedText, Hash, StoredPart, StoredText, TextStore, Unpack,
+    text_path,
+};
 pub use unknown::UnknownCounts;
 pub use writer::Writer;

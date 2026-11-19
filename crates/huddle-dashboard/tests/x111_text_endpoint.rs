@@ -5,8 +5,9 @@ mod admin_support;
 
 use huddle_config::{env::Env, paths::Paths};
 use huddle_dashboard::dashboard::DashboardInputs;
-use huddle_history::{Hash, StoredText, TextStore, text_path};
+use huddle_history::{Hash, StoredPart, StoredText, TextStore, text_path};
 use huddle_router::{
+    capture::zip::pack,
     dispatch::{Router, RouterConfig},
     server::{ServerLimits, bind, serve},
 };
@@ -54,11 +55,11 @@ fn seed(db: &std::path::Path) {
             answer: vec![hash(5)],
             flags: 3,
             parts: vec![
-                (hash(1), b"system text".to_vec()),
-                (hash(2), b"tools text".to_vec()),
-                (hash(3), CANARY.as_bytes().to_vec()),
-                (hash(4), vec![b'o', b'k', 0xff]),
-                (hash(5), b"answer text".to_vec()),
+                (hash(1), StoredPart::plain(b"system text".to_vec())),
+                (hash(2), StoredPart::plain(b"tools text".to_vec())),
+                (hash(3), StoredPart::plain(CANARY.as_bytes().to_vec())),
+                (hash(4), StoredPart::plain(vec![b'o', b'k', 0xff])),
+                (hash(5), StoredPart::plain(b"answer text".to_vec())),
             ],
         })
         .expect("put");
@@ -348,7 +349,10 @@ async fn x112_a_huge_message_is_cut_not_loaded() {
             capture: 8,
             at_ms: 2_000,
             messages: vec![hash(9), hash(10)],
-            parts: vec![(hash(9), big), (hash(10), b"tail".to_vec())],
+            parts: vec![
+                (hash(9), StoredPart::plain(big)),
+                (hash(10), StoredPart::plain(b"tail".to_vec())),
+            ],
             ..StoredText::default()
         })
         .expect("put");
@@ -369,8 +373,8 @@ async fn x112_a_huge_message_is_cut_not_loaded() {
 async fn x112_a_whole_answer_stops_at_eight_mib() {
     let r = rig(true).await;
     let mut store = TextStore::open(&r.text_db).expect("open");
-    let parts: Vec<(Hash, Vec<u8>)> = (20u8..30)
-        .map(|b| (hash(b), vec![b'y'; 1024 * 1024]))
+    let parts: Vec<(Hash, StoredPart)> = (20u8..30)
+        .map(|b| (hash(b), StoredPart::plain(vec![b'y'; 1024 * 1024])))
         .collect();
     store
         .put(&StoredText {
@@ -403,4 +407,70 @@ async fn x111_a_read_leaves_no_log_line() {
         lines.iter().all(|l| !l.contains("/huddle-router/text")),
         "{lines:?}"
     );
+}
+
+fn packed(plain: &[u8]) -> StoredPart {
+    let (body, z) = pack(plain);
+    StoredPart {
+        body,
+        z,
+        raw_len: plain.len() as u64,
+    }
+}
+
+fn seed_one(db: &std::path::Path, part: StoredPart) {
+    TextStore::open(db)
+        .expect("open")
+        .put(&StoredText {
+            capture: 9,
+            at_ms: 1,
+            messages: vec![hash(1)],
+            parts: vec![(hash(1), part)],
+            ..StoredText::default()
+        })
+        .expect("put");
+}
+
+#[tokio::test]
+async fn x115_the_endpoint_returns_plain_text_for_a_packed_part() {
+    let r = rig(false).await;
+    let plain = "a packed message ".repeat(200);
+    let part = packed(plain.as_bytes());
+    assert!(part.z, "the fixture is packed");
+    seed_one(&r.text_db, part);
+    let a = get_text(&r, "?capture=9").await;
+    assert_eq!(a.status(), 200, "{}", a.head);
+    assert_eq!(a.json()["messages"], serde_json::json!([plain]));
+    assert_eq!(a.json()["cut"], false);
+}
+
+#[tokio::test]
+async fn x115_a_4_mib_packed_message_is_cut_at_1_mib_on_a_char_boundary() {
+    let r = rig(false).await;
+    let plain = "é and prose ".repeat(4 * 1024 * 1024 / 13);
+    let part = packed(plain.as_bytes());
+    assert!(part.z && part.body.len() < 1024 * 1024);
+    seed_one(&r.text_db, part);
+    let a = get_text(&r, "?capture=9").await;
+    assert_eq!(a.status(), 200, "{}", a.head);
+    let json = a.json();
+    let message = json["messages"][0].as_str().expect("a string");
+    assert!(message.len() <= 1024 * 1024 && message.len() > 1024 * 1024 - 4);
+    assert!(!message.contains('\u{fffd}'), "cut on a char boundary");
+    assert_eq!(json["cut"], true);
+    assert_eq!(json["cuts"][0]["bytes"], plain.len());
+}
+
+#[tokio::test]
+async fn x115_a_part_that_does_not_unpack_reads_not_readable_and_sets_the_flag() {
+    let r = rig(false).await;
+    let mut part = packed("a corrupt message ".repeat(200).as_bytes());
+    let mid = part.body.len() / 2;
+    part.body[mid] ^= 0xff;
+    part.body.truncate(part.body.len() - 3);
+    seed_one(&r.text_db, part);
+    let a = get_text(&r, "?capture=9").await;
+    assert_eq!(a.status(), 200, "{}", a.head);
+    assert_eq!(a.json()["messages"], serde_json::json!(["[not readable]"]));
+    assert_eq!(a.json()["flags"], 16);
 }

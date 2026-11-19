@@ -5,6 +5,7 @@ pub mod ids;
 pub mod parse;
 pub mod recorder;
 pub mod tap;
+pub mod zip;
 
 use hyper::body::Bytes;
 

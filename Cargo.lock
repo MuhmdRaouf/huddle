@@ -719,6 +719,7 @@ version = "0.0.9"
 name = "huddle-router"
 version = "0.0.9"
 dependencies = [
+ "flate2",
  "h2",
  "http-body-util",
  "huddle-catalog",

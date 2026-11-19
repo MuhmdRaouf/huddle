@@ -3,7 +3,7 @@
 //! tap never delays, changes or fails a request.
 
 use huddle_config::{env::Env, paths::Paths};
-use huddle_history::{StoredText, TextStore};
+use huddle_history::{StoredPart, StoredText, TextStore};
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
 use huddle_router::{
     capture::{CaptureMsg, CaptureSink, PER_REQUEST_BYTES, TOTAL_BYTES, budget::Budget},
@@ -603,7 +603,7 @@ fn x103_a_repeated_capture_id_never_joins_two_requests() {
         capture: 5,
         at_ms: 1,
         messages: vec![hash],
-        parts: vec![(hash, b"first".to_vec())],
+        parts: vec![(hash, StoredPart::plain(b"first".to_vec()))],
         ..StoredText::default()
     };
     store.put(&first).expect("first write");
@@ -612,12 +612,12 @@ fn x103_a_repeated_capture_id_never_joins_two_requests() {
         capture: 5,
         at_ms: 2,
         messages: vec![other],
-        parts: vec![(other, b"second".to_vec())],
+        parts: vec![(other, StoredPart::plain(b"second".to_vec()))],
         ..StoredText::default()
     };
     assert!(store.put(&second).is_err(), "the second write is refused");
     let kept = store.get(5).expect("get").expect("stored");
-    assert_eq!(kept.messages, vec![b"first".to_vec()]);
+    assert_eq!(kept.messages, vec![StoredPart::plain(b"first".to_vec())]);
 }
 
 #[tokio::test]

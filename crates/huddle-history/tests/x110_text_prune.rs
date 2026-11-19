@@ -1,6 +1,6 @@
 use std::fs;
 
-use huddle_history::{Hash, StoredText, TextStore, text_path};
+use huddle_history::{Hash, StoredPart, StoredText, TextStore, text_path};
 use huddle_testkit::temp_home::TempHome;
 
 fn hash(n: u16) -> Hash {
@@ -17,7 +17,7 @@ fn text(capture: u64, at_ms: u64, ids: &[u16], size: usize) -> StoredText {
         messages: ids.iter().map(|id| hash(*id)).collect(),
         parts: ids
             .iter()
-            .map(|id| (hash(*id), vec![(*id % 251) as u8; size]))
+            .map(|id| (hash(*id), StoredPart::plain(vec![(*id % 251) as u8; size])))
             .collect(),
         ..StoredText::default()
     }

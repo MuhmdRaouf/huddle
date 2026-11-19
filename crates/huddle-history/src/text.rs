@@ -16,7 +16,7 @@ use crate::error::HistoryError;
 use crate::history::{from_db, to_db};
 use huddle_config::files::{PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, create_dir};
 
-const STEPS: &[&str] = &[CREATE_V1];
+const STEPS: &[&str] = &[CREATE_V1, ADD_Z];
 const VERSION: i64 = STEPS.len() as i64;
 const HASH_LEN: usize = 32;
 
@@ -37,6 +37,8 @@ CREATE TABLE texts (
     flags INTEGER NOT NULL
 );";
 
+const ADD_Z: &str = "ALTER TABLE parts ADD COLUMN z INTEGER NOT NULL DEFAULT 0;";
+
 /// The content hash of one part.
 pub type Hash = [u8; HASH_LEN];
 
@@ -45,8 +47,28 @@ pub fn text_path(state_dir: &Path) -> PathBuf {
     state_dir.join("text").join("text.db")
 }
 
-/// One request's text: the hash lists and the bodies of the parts the store may not hold yet.
-/// A body is stored as given; hashing and compression belong to the caller.
+/// One part as the store keeps it: the bytes as given, whether they are zlib-compressed (`z`),
+/// and the length of the plain text (`raw_len`). Hashing and compression belong to the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoredPart {
+    pub body: Vec<u8>,
+    pub z: bool,
+    pub raw_len: u64,
+}
+
+impl StoredPart {
+    /// A part stored as it is.
+    pub fn plain(body: Vec<u8>) -> StoredPart {
+        let raw_len = body.len() as u64;
+        StoredPart {
+            body,
+            z: false,
+            raw_len,
+        }
+    }
+}
+
+/// One request's text: the hash lists and the parts the store may not hold yet.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StoredText {
     pub capture: u64,
@@ -56,26 +78,32 @@ pub struct StoredText {
     pub messages: Vec<Hash>,
     pub answer: Vec<Hash>,
     pub flags: u8,
-    pub parts: Vec<(Hash, Vec<u8>)>,
+    pub parts: Vec<(Hash, StoredPart)>,
 }
 
-/// One request's text with every hash resolved to its stored body.
+/// One request's text with every hash resolved to its stored part.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FetchedText {
     pub at_ms: u64,
-    pub system: Vec<Vec<u8>>,
-    pub tools: Vec<Vec<u8>>,
-    pub messages: Vec<Vec<u8>>,
-    pub answer: Vec<Vec<u8>>,
+    pub system: Vec<StoredPart>,
+    pub tools: Vec<StoredPart>,
+    pub messages: Vec<StoredPart>,
+    pub answer: Vec<StoredPart>,
     pub flags: u8,
 }
 
-/// One part cut to a read's budget: the bytes kept and the part's full length in bytes.
+/// One part cut to a read's budget: the plain bytes kept and the part's full plain length. An
+/// `unreadable` part is a compressed one that did not unpack: it keeps no bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BoundedPart {
     pub bytes: Vec<u8>,
     pub len: u64,
+    pub unreadable: bool,
 }
+
+/// Unpacks the plain text of a compressed part: the stored bytes, the plain length and the most
+/// plain bytes wanted. None when the part is corrupt.
+pub type Unpack<'a> = &'a dyn Fn(&[u8], u64, usize) -> Option<Vec<u8>>;
 
 impl BoundedPart {
     /// True when the part is longer than the bytes kept.
@@ -161,14 +189,15 @@ impl TextStore {
         let tx = self.conn.transaction()?;
         {
             let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO parts (hash, body, raw_len, last_seen_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR IGNORE INTO parts (hash, body, z, raw_len, last_seen_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
-            for (hash, body) in &text.parts {
+            for (hash, part) in &text.parts {
                 insert.execute(params![
                     hash.as_slice(),
-                    body,
-                    to_db(body.len() as u64),
+                    part.body,
+                    part.z,
+                    to_db(part.raw_len),
                     to_db(text.at_ms)
                 ])?;
             }
@@ -209,14 +238,22 @@ impl TextStore {
         let Some(row) = self.text_row(capture)? else {
             return Ok(None);
         };
-        let mut body = self
+        let mut part = self
             .conn
-            .prepare("SELECT body FROM parts WHERE hash = ?1")?;
-        let mut resolve = |blob: &[u8]| -> Result<Vec<Vec<u8>>, HistoryError> {
+            .prepare("SELECT body, z, raw_len FROM parts WHERE hash = ?1")?;
+        let mut resolve = |blob: &[u8]| -> Result<Vec<StoredPart>, HistoryError> {
             blob.as_chunks::<HASH_LEN>()
                 .0
                 .iter()
-                .map(|hash| Ok(body.query_row([hash.as_slice()], |r| r.get::<_, Vec<u8>>(0))?))
+                .map(|hash| {
+                    Ok(part.query_row([hash.as_slice()], |r| {
+                        Ok(StoredPart {
+                            body: r.get(0)?,
+                            z: r.get(1)?,
+                            raw_len: from_db(r.get(2)?),
+                        })
+                    })?)
+                })
                 .collect()
         };
         Ok(Some(FetchedText {
@@ -229,22 +266,27 @@ impl TextStore {
         }))
     }
 
-    /// Like `get`, but Rust never holds more than `per_part` bytes of one part or `total` bytes of
-    /// the whole text: SQL returns each part's `length` and `substr` up to what the budget still
-    /// allows, parts are taken in the order system, tools, messages, answer, and a part past the
-    /// budget is returned empty with its full length. A cut part ends on a UTF-8 boundary.
+    /// Like `get`, but the plain text is cut to a budget: no part keeps more than `per_part` bytes
+    /// and the whole text no more than `total`. Parts are taken in the order system, tools,
+    /// messages, answer, and a part past the budget is returned empty with its full length. A cut
+    /// part ends on a UTF-8 boundary. A plain part is cut in SQL with `substr`; a compressed part
+    /// is read whole (never longer than its plain text) and `unpack` inflates only the bytes kept.
     pub fn get_bounded(
         &self,
         capture: u64,
         per_part: usize,
         total: usize,
+        unpack: Unpack<'_>,
     ) -> Result<Option<BoundedText>, HistoryError> {
         let Some(row) = self.text_row(capture)? else {
             return Ok(None);
         };
-        let mut body = self
-            .conn
-            .prepare("SELECT length(body), substr(body, 1, ?2) FROM parts WHERE hash = ?1")?;
+        let mut body = self.conn.prepare(
+            "SELECT z, raw_len,
+                    CASE WHEN z = 0 THEN substr(body, 1, ?2)
+                         WHEN ?2 = 0 THEN x'' ELSE body END
+             FROM parts WHERE hash = ?1",
+        )?;
         let mut left = total;
         let mut resolve = |blob: &[u8]| -> Result<Vec<BoundedPart>, HistoryError> {
             blob.as_chunks::<HASH_LEN>()
@@ -252,16 +294,34 @@ impl TextStore {
                 .iter()
                 .map(|hash| {
                     let take = per_part.min(left);
-                    let (len, mut bytes) = body
-                        .query_row(params![hash.as_slice(), to_db(take as u64)], |r| {
-                            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+                    let (z, len, stored) =
+                        body.query_row(params![hash.as_slice(), to_db(take as u64)], |r| {
+                            Ok((
+                                r.get::<_, bool>(0)?,
+                                from_db(r.get(1)?),
+                                r.get::<_, Vec<u8>>(2)?,
+                            ))
                         })?;
-                    let len = from_db(len);
-                    if (bytes.len() as u64) < len {
-                        trim_to_char_boundary(&mut bytes);
+                    let mut part = BoundedPart {
+                        bytes: stored,
+                        len,
+                        unreadable: false,
+                    };
+                    if z {
+                        match (take, unpack(&part.bytes, len, take)) {
+                            (0, _) => part.bytes.clear(),
+                            (_, Some(plain)) => part.bytes = plain,
+                            (_, None) => {
+                                part.bytes.clear();
+                                part.unreadable = true;
+                            }
+                        }
                     }
-                    left = left.saturating_sub(bytes.len());
-                    Ok(BoundedPart { bytes, len })
+                    if (part.bytes.len() as u64) < part.len {
+                        trim_to_char_boundary(&mut part.bytes);
+                    }
+                    left = left.saturating_sub(part.bytes.len());
+                    Ok(part)
                 })
                 .collect()
         };

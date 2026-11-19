@@ -1,6 +1,6 @@
 use huddle_config::capture::CaptureSettings;
 use huddle_daemon::text_upkeep::prune_once;
-use huddle_history::{StoredText, TextStore, text_path};
+use huddle_history::{StoredPart, StoredText, TextStore, text_path};
 use huddle_testkit::temp_home::TempHome;
 
 const DAY_MS: u64 = 86_400_000;
@@ -18,7 +18,7 @@ fn text(capture: u64, at_ms: u64, id: u8, body: &[u8]) -> StoredText {
         capture,
         at_ms,
         messages: vec![[id; 32]],
-        parts: vec![([id; 32], body.to_vec())],
+        parts: vec![([id; 32], StoredPart::plain(body.to_vec()))],
         ..StoredText::default()
     }
 }

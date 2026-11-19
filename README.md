@@ -332,6 +332,8 @@ host can read the stored text. A missing id or store answers 404. A message is c
 at 8 MiB (`cut` and `cuts` say what was shortened), two reads run at once, and a third waits up to 5 s, then gets 503.
 A request's drawer on the Requests page loads this text when it opens and shows it as plain text, with a copy button for
 the input and for the output.
+Stored text is compressed: parts of 256 bytes or more are kept zlib-compressed in `text.db`, and the endpoint
+answers plain text (a part that does not unpack reads `[not readable]` and sets flag 16).
 
 ### Open it at your own domain
 

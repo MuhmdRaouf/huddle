@@ -1,7 +1,8 @@
 mod e2e_support;
 
 use e2e_support::{Daemon, request, scan_home_for};
-use huddle_history::{TextStore, text_path};
+use huddle_history::{Filter, History, Page, Range, StoredPart, TextStore, text_path};
+use huddle_router::capture::zip::unpack;
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use serde_json::Value;
 use std::fs;
@@ -414,10 +415,11 @@ fn live_head(port: u16) -> String {
     String::from_utf8_lossy(&raw).into_owned()
 }
 
-fn contains(parts: &[Vec<u8>], needle: &str) -> bool {
-    parts
-        .iter()
-        .any(|part| String::from_utf8_lossy(part).contains(needle))
+fn contains(parts: &[StoredPart], needle: &str) -> bool {
+    parts.iter().any(|part| {
+        let bytes = unpack(&part.body, part.z, part.raw_len).expect("a part unpacks");
+        String::from_utf8_lossy(&bytes).contains(needle)
+    })
 }
 
 fn row_is(row: &Value, lane: &str, status: u64) -> bool {
@@ -456,6 +458,17 @@ fn x107_a_canary_reaches_only_text_db_when_capture_is_on() {
         }
     }
     assert_eq!(answers_read, 4, "{rows:?}");
+    let packed = rows.iter().any(|row| {
+        let id = row["capture"].as_u64().expect("a capture id");
+        let text = store.get(id).expect("read text").expect("a stored text");
+        [&text.system, &text.messages, &text.answer]
+            .iter()
+            .any(|parts| parts.iter().any(|part| part.z))
+    });
+    assert!(
+        packed,
+        "the positive control reads at least one packed part"
+    );
 
     // Text a prompt or an answer holds is in text.db and in no other file.
     for needle in needles(&c.stored()) {
@@ -540,4 +553,89 @@ fn x107_a_leak_cut_to_40_chars_is_found_by_the_short_needle() {
     assert!(short.contains(&copy), "{short:?}");
     let whole = run.leaks_outside_text_db(&run.canaries.request.full);
     assert!(!whole.contains(&copy), "the full needle misses a cut leak");
+}
+
+/// A body whose system prompt and message are long enough to be stored compressed.
+fn body(canary: &str) -> Vec<u8> {
+    let padding = "the reviewer asked why the router copies the body. ".repeat(20);
+    serde_json::json!({
+        "model": "glm-5.3",
+        "system": [{"type": "text", "text": format!("{canary} {padding}")}],
+        "messages": [{"role": "user", "content": format!("{canary} {padding}")}],
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[test]
+fn x115_the_canary_is_found_in_text_db_after_unpacking_and_nowhere_else() {
+    let canary = format!("CANARY-x115-{}", std::process::id());
+    let zai = e2e_support::upstream("{\"from\":\"zai\"}");
+    let daemon = Daemon::start(
+        &["zai"],
+        &[
+            ("ZAI_BASE_URL", zai.url()),
+            ("ZAI_API_KEY", "abcdefghijklmnop".to_string()),
+        ],
+    );
+    fs::write(
+        daemon.config_dir.join("config.toml"),
+        "[capture]\nenabled = true\n",
+    )
+    .expect("turn capture on");
+    let state = daemon.home.root().join(".local/state/huddle");
+    let json = ("content-type", "application/json");
+    // The router reads the setting on its next poll: send until a request leaves a stored text.
+    let deadline = Instant::now() + WAIT;
+    let text = loop {
+        let reply = request(daemon.port, "POST", "/v1/messages", &[json], &body(&canary));
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        std::thread::sleep(Duration::from_millis(300));
+        let capture = History::open(&state.join("huddle.db"))
+            .and_then(|history| {
+                history.search(
+                    Filter::new(Range {
+                        from_ms: 0,
+                        to_ms: u64::MAX / 2,
+                    }),
+                    Page {
+                        limit: 100,
+                        offset: 0,
+                    },
+                )
+            })
+            .ok()
+            .and_then(|found| found.rows.iter().find_map(|row| row.capture));
+        let stored = capture.and_then(|capture| {
+            TextStore::open_read(&text_path(&state))
+                .ok()
+                .and_then(|store| store.get(capture).ok().flatten())
+        });
+        if let Some(text) = stored {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "no text was stored in 10 s");
+    };
+
+    let plain = |part: &huddle_history::StoredPart| {
+        String::from_utf8(unpack(&part.body, part.z, part.raw_len).expect("a part unpacks"))
+            .expect("utf8")
+    };
+    assert!(
+        text.system[0].z && text.messages[0].z,
+        "long parts are packed"
+    );
+    assert!(plain(&text.system[0]).contains(&canary));
+    assert!(plain(&text.messages[0]).contains(&canary));
+
+    let elsewhere: Vec<_> = scan_home_for(daemon.home.root(), &canary)
+        .into_iter()
+        .filter(|path| {
+            !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("text.db"))
+        })
+        .collect();
+    assert!(elsewhere.is_empty(), "the canary reached {elsewhere:?}");
 }

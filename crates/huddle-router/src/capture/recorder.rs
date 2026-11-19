@@ -14,10 +14,11 @@ use ring::digest::{SHA256, digest};
 
 use super::budget::Budget;
 use super::parse::split;
+use super::zip::pack;
 use super::{CaptureMsg, CaptureSink, TOTAL_BYTES};
 use crate::lane::Logger;
 use crate::live::HistorySink;
-use huddle_history::{Credit, Hash, Row, StoredText, TextStore};
+use huddle_history::{Credit, Hash, Row, StoredPart, StoredText, TextStore};
 
 /// `StoredText::flags`: the capture is incomplete (its budget ran out, a message was lost, or it
 /// was cut short).
@@ -456,7 +457,8 @@ fn hash_of(bytes: &[u8]) -> Hash {
     hash
 }
 
-/// The record as the store keeps it: each element hashed with SHA-256, each distinct body once.
+/// The record as the store keeps it: each element hashed with SHA-256 on its plain bytes, each
+/// distinct body packed and stored once.
 fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool) -> StoredText {
     let mut text = StoredText {
         capture,
@@ -466,10 +468,18 @@ fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool) -> StoredT
             | (if record.encoded { FLAG_ENCODED } else { 0 }),
         ..StoredText::default()
     };
-    let add = |parts: &mut Vec<(Hash, Vec<u8>)>, list: &mut Vec<Hash>, body: Vec<u8>| {
-        let hash = hash_of(&body);
+    let add = |parts: &mut Vec<(Hash, StoredPart)>, list: &mut Vec<Hash>, plain: Vec<u8>| {
+        let hash = hash_of(&plain);
         if !parts.iter().any(|(known, _)| *known == hash) {
-            parts.push((hash, body));
+            let (body, z) = pack(&plain);
+            parts.push((
+                hash,
+                StoredPart {
+                    body,
+                    z,
+                    raw_len: plain.len() as u64,
+                },
+            ));
         }
         list.push(hash);
     };
