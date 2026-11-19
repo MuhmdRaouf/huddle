@@ -309,7 +309,10 @@ impl Lane {
                             status,
                             headers,
                             body,
-                        } => plain_answer(status, &headers, body, false),
+                        } => {
+                            events.capture_whole(status, &headers, &body);
+                            plain_answer(status, &headers, body, false)
+                        }
                         Judged::Oversize { prefix, answer } => {
                             self.note(
                                 method,
@@ -321,14 +324,16 @@ impl Lane {
                                     telemetry_tail(&events)
                                 ),
                             );
+                            let tap = events.capture_tap_withheld(
+                                answer.status.as_u16(),
+                                &answer.headers,
+                                events.live_tap(None),
+                            );
                             stream_answer(
                                 *answer,
                                 self.client.idle(),
                                 done,
-                                StreamShape {
-                                    prefix,
-                                    tap: events.live_tap(None),
-                                },
+                                StreamShape { prefix, tap },
                             )
                         }
                     }
@@ -349,13 +354,21 @@ impl Lane {
                     } else {
                         None
                     };
+                    // An error that reaches here was not judged (it is compressed), so its key
+                    // was not blanked.
+                    let live = events.live_tap(tap);
+                    let tap = if may_refuse(status) {
+                        events.capture_tap_withheld(status, &answer.headers, live)
+                    } else {
+                        events.capture_tap(status, &answer.headers, live)
+                    };
                     stream_answer(
                         answer,
                         self.client.idle(),
                         done,
                         StreamShape {
                             prefix: Bytes::new(),
-                            tap: events.live_tap(tap),
+                            tap,
                         },
                     )
                 }
@@ -515,12 +528,9 @@ impl Lane {
                 ),
             );
             events.emit(status.as_u16(), Some("key redacted".to_owned()));
-            return Judged::Replaced(plain_answer(
-                status.as_u16(),
-                &headers,
-                Bytes::from(redacted),
-                true,
-            ));
+            let redacted = Bytes::from(redacted);
+            events.capture_whole(status.as_u16(), &headers, &redacted);
+            return Judged::Replaced(plain_answer(status.as_u16(), &headers, redacted, true));
         }
         let tail = reason
             .as_deref()

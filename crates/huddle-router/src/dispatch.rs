@@ -13,12 +13,12 @@ use crate::anthropic::{
 use crate::body::model_of;
 use crate::capture::CaptureSink;
 use crate::capture::ids::CaptureIds;
-use crate::capture::tap::RequestTap;
+use crate::capture::tap::{AnswerCaptureTap, AnswerHead, RequestTap};
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
 use crate::keycache::sources_for;
-use crate::lane::{Lane, LaneError, Logger};
+use crate::lane::{Lane, LaneError, Logger, compressed};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
@@ -775,6 +775,62 @@ impl RequestEvents {
         }))
     }
 
+    /// The answer's tap with the capture in front of it: when capture is on for this request
+    /// and a sink exists, the capture sees every frame, then `inner` does. Otherwise the tap is
+    /// `inner` unchanged.
+    pub fn capture_tap(
+        &self,
+        status: u16,
+        headers: &HeaderMap,
+        inner: Option<Box<dyn AnswerTap>>,
+    ) -> Option<Box<dyn AnswerTap>> {
+        let Some(head) = self.answer_capture(status, headers) else {
+            return inner;
+        };
+        Some(Box::new(head.into_tap(inner)))
+    }
+
+    /// Like `capture_tap`, for an answer that leaves without the router blanking its key (an
+    /// error past the inspect limit, a compressed error): the capture is marked dropped and no
+    /// answer byte reaches the sink.
+    pub fn capture_tap_withheld(
+        &self,
+        status: u16,
+        headers: &HeaderMap,
+        inner: Option<Box<dyn AnswerTap>>,
+    ) -> Option<Box<dyn AnswerTap>> {
+        let Some(head) = self.answer_capture(status, headers) else {
+            return inner;
+        };
+        Some(Box::new(AnswerCaptureTap::withholding(
+            head.capture,
+            head.sink,
+            head.head,
+            inner,
+        )))
+    }
+
+    /// Sends an answer the router read whole and serves again (a judged lane error): its bytes,
+    /// as they leave, then its end.
+    pub fn capture_whole(&self, status: u16, headers: &HeaderMap, body: &Bytes) {
+        if let Some(head) = self.answer_capture(status, headers) {
+            head.into_tap(None).chunk(body);
+        }
+    }
+
+    fn answer_capture(&self, status: u16, headers: &HeaderMap) -> Option<AnswerCapture> {
+        let context = self.context.as_ref()?;
+        Some(AnswerCapture {
+            capture: context.capture?,
+            sink: context.capture_sink.clone()?,
+            head: AnswerHead {
+                status,
+                sse: is_event_stream(headers),
+                encoded: compressed(headers),
+            },
+        })
+    }
+
     /// Keeps the `request-id` and plan numbers an Anthropic answer's head carries.
     pub fn note_answer(&self, headers: &HeaderMap) {
         if let Some(context) = &self.context {
@@ -849,6 +905,19 @@ impl RequestEvents {
     }
 }
 
+/// What an answer's capture tap is built from.
+struct AnswerCapture {
+    capture: u64,
+    sink: Arc<dyn CaptureSink>,
+    head: AnswerHead,
+}
+
+impl AnswerCapture {
+    fn into_tap(self, inner: Option<Box<dyn AnswerTap>>) -> AnswerCaptureTap {
+        AnswerCaptureTap::new(self.capture, self.sink, self.head, inner)
+    }
+}
+
 /// Reads every frame of an answer for the live feed, then hands it to the usage tap behind it.
 struct LiveTap {
     state: Arc<LiveState>,
@@ -878,6 +947,12 @@ impl AnswerTap for LiveTap {
     fn end(&mut self) {
         if let Some(inner) = &mut self.inner {
             inner.end();
+        }
+    }
+
+    fn prefix(&mut self, chunk: &Bytes) {
+        if let Some(inner) = &mut self.inner {
+            inner.prefix(chunk);
         }
     }
 }

@@ -140,6 +140,10 @@ struct Rig {
 struct CountSink {
     budget: Budget,
     sends: AtomicUsize,
+    /// The `Request` messages among the sends.
+    requests: AtomicUsize,
+    /// The `Answer` and `End` messages among the sends.
+    answers: AtomicUsize,
 }
 
 impl CountSink {
@@ -147,6 +151,8 @@ impl CountSink {
         Arc::new(CountSink {
             budget: Budget::new(TOTAL_BYTES),
             sends: AtomicUsize::new(0),
+            requests: AtomicUsize::new(0),
+            answers: AtomicUsize::new(0),
         })
     }
 }
@@ -158,8 +164,19 @@ impl CaptureSink for CountSink {
 
     fn send(&self, msg: CaptureMsg) {
         self.sends.fetch_add(1, Relaxed);
-        if let CaptureMsg::Request { data, .. } = msg {
-            self.budget.release(data.len() as u64);
+        match msg {
+            CaptureMsg::Request { data, .. } => {
+                self.requests.fetch_add(1, Relaxed);
+                self.budget.release(data.len() as u64);
+            }
+            CaptureMsg::Answer { data, .. } => {
+                self.answers.fetch_add(1, Relaxed);
+                self.budget.release(data.len() as u64);
+            }
+            CaptureMsg::End { .. } => {
+                self.answers.fetch_add(1, Relaxed);
+            }
+            CaptureMsg::Dropped { .. } => {}
         }
     }
 }
@@ -604,7 +621,7 @@ fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
     println!("alive tasks per captured request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
     assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
     assert_eq!(
-        sink.sends.load(Relaxed),
+        sink.requests.load(Relaxed),
         HELD,
         "a one-frame body is one send"
     );
@@ -612,17 +629,55 @@ fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
     let counting = CountSink::new();
     let (captured, _) =
         run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
-    println!(
-        "allocations per captured request: {captured} (budget {})",
-        BUDGET_ALLOCATIONS_PER_REQUEST + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
-    );
+    // The answer tap's box is part of a captured request too, so its budget counts here.
+    let budget = BUDGET_ALLOCATIONS_PER_REQUEST
+        + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
+        + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
+    println!("allocations per captured request: {captured} (budget {budget})");
     assert!(
-        captured <= BUDGET_ALLOCATIONS_PER_REQUEST + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST,
+        captured <= budget,
         "allocations per captured request: {captured}"
     );
     assert_eq!(
-        counting.sends.load(Relaxed),
+        counting.requests.load(Relaxed),
         1 + 2 * REQUESTS,
-        "one send per request"
+        "one request send per request"
+    );
+}
+
+// Caps the allocations the answer tap adds to one captured request, on top of the request
+// tap's: the tap itself is one box, and every frame is a reference-count clone sent to the
+// sink. Measured +1 over capture off (the tap's box; three runs: 1, 1, 1), plus 10%, rounded
+// up. Capture off adds none.
+const BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER: usize = 2;
+
+#[test]
+// The frame budget is 0: a captured frame allocates nothing, so any allocation is over.
+#[allow(clippy::absurd_extreme_comparisons)]
+fn x104_capture_on_adds_no_task_per_answer() {
+    let _serial = serial();
+    let sink = CountSink::new();
+    let per_request = held_tasks_per_request(Some(sink.clone()));
+    println!("alive tasks per captured answer: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
+    assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
+
+    let counting = CountSink::new();
+    let (captured, per_frame) =
+        run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    let budget = BUDGET_ALLOCATIONS_PER_REQUEST
+        + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
+        + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
+    println!("allocations per captured answer: {captured} (budget {budget})");
+    println!(
+        "allocations per captured answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+    );
+    assert!(
+        captured <= budget,
+        "allocations per captured answer: {captured}"
+    );
+    assert!(per_frame <= BUDGET_ALLOCATIONS_PER_FRAME);
+    assert!(
+        counting.answers.load(Relaxed) >= 2 * REQUESTS,
+        "every answer sends frames and one End"
     );
 }

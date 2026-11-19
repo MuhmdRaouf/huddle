@@ -68,7 +68,10 @@ impl Collect {
             .unwrap()
             .iter()
             .map(|msg| match msg {
-                CaptureMsg::Request { capture, .. } | CaptureMsg::Dropped { capture } => *capture,
+                CaptureMsg::Request { capture, .. }
+                | CaptureMsg::Answer { capture, .. }
+                | CaptureMsg::End { capture, .. }
+                | CaptureMsg::Dropped { capture } => *capture,
             })
             .collect();
         ids.sort_unstable();
@@ -83,7 +86,7 @@ impl Collect {
             .iter()
             .filter_map(|msg| match msg {
                 CaptureMsg::Dropped { capture } => Some(*capture),
-                CaptureMsg::Request { .. } => None,
+                _ => None,
             })
             .collect()
     }
@@ -551,12 +554,38 @@ fn x103_the_message_type_has_no_header_field() {
             capture: 1,
             data: Bytes::new(),
         },
+        CaptureMsg::Answer {
+            capture: 1,
+            data: Bytes::new(),
+            encoded: false,
+        },
+        CaptureMsg::End {
+            capture: 1,
+            bytes: 0,
+            sse: false,
+            status: 200,
+        },
         CaptureMsg::Dropped { capture: 1 },
     ];
     for msg in msgs {
         match msg {
             CaptureMsg::Request { capture, data } => {
                 let _: (u64, Bytes) = (capture, data);
+            }
+            CaptureMsg::Answer {
+                capture,
+                data,
+                encoded,
+            } => {
+                let _: (u64, Bytes, bool) = (capture, data, encoded);
+            }
+            CaptureMsg::End {
+                capture,
+                bytes,
+                sse,
+                status,
+            } => {
+                let _: (u64, u64, bool, u16) = (capture, bytes, sse, status);
             }
             CaptureMsg::Dropped { capture } => {
                 let _: u64 = capture;
@@ -623,6 +652,12 @@ async fn x103_a_plain_http_body_is_sent_once() {
     let ids = sink.captures();
     assert_eq!(ids.len(), 1, "{ids:?}");
     assert!(sink.bytes_of(ids[0]) == body);
-    let messages = sink.calls.load(Ordering::SeqCst);
+    let messages = sink
+        .msgs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|msg| matches!(msg, CaptureMsg::Request { .. }))
+        .count();
     assert_eq!(messages, 1, "one pass over the whole body");
 }

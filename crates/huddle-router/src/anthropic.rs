@@ -484,7 +484,11 @@ fn answer_shape(
         .then(|| Box::new(LaneTap::new(&answer.headers, usage_out)) as Box<dyn AnswerTap>);
     StreamShape {
         prefix: Bytes::new(),
-        tap: events.live_tap(tap),
+        tap: events.capture_tap(
+            answer.status.as_u16(),
+            &answer.headers,
+            events.live_tap(tap),
+        ),
     }
 }
 
@@ -611,13 +615,16 @@ pub trait AnswerTap: Send {
     fn chunk(&mut self, chunk: &Bytes);
     /// Called once when the upstream ended (not on a cut).
     fn end(&mut self);
+    /// Reads bytes a judge held back before releasing the answer; they are sent to the client
+    /// ahead of the frames. Taps that read the answer's content only (usage) ignore them.
+    fn prefix(&mut self, _chunk: &Bytes) {}
 }
 
 /// How one answer is shaped on its way out: bytes a judge read first, then a tap that only
 /// reads.
 #[derive(Default)]
 pub struct StreamShape {
-    /// Bytes already read from the upstream, sent first (they are not re-tapped).
+    /// Bytes already read from the upstream, sent first (the tap reads them through `prefix`).
     pub prefix: Bytes,
     pub tap: Option<Box<dyn AnswerTap>>,
 }
@@ -657,10 +664,13 @@ async fn pump(
     let mut tail = BoundaryTail::new();
     let mut bytes = 0u64;
     // Bytes the judge held back before releasing the answer reach the client first, as they
-    // arrived; the tap sees only what the pump reads itself.
+    // arrived; the tap sees them once, as a prefix, and then what the pump reads itself.
     let prefix = shape.prefix;
     if !prefix.is_empty() {
         bytes += prefix.len() as u64;
+        if let Some(tap) = shape.tap.as_mut() {
+            tap.prefix(&prefix);
+        }
         if tx.send(Ok(Frame::data(prefix))).await.is_err() {
             done.finish(AnswerOutcome::ClientClosed { bytes });
             return;
