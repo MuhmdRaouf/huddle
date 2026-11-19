@@ -179,6 +179,9 @@ fn x96_d12_names_every_column() {
             "attempts" => &["attempts"],
             "capture" => &["capture id"],
             "cache_write_1h" => &["one-hour cache writes"],
+            "msgs" | "tools" | "tool_uses" | "tool_results" | "system_bytes"
+            | "last_user_bytes" | "images" | "docs" | "max_tokens" | "thinking"
+            | "thinking_budget" | "answer_tool_calls" => &["shape numbers"],
             other => panic!("no D12 words for column {other}"),
         };
         for word in words {

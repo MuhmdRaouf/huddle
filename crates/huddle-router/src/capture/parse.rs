@@ -14,7 +14,12 @@ pub struct Split {
 
 /// Splits `body`; `None` when it is not a JSON object.
 pub fn split(body: &[u8]) -> Option<Split> {
-    let Value::Object(mut root) = serde_json::from_slice(body).ok()? else {
+    split_value(serde_json::from_slice(body).ok()?)
+}
+
+/// Splits a body already parsed; `None` when it is not a JSON object.
+pub fn split_value(body: Value) -> Option<Split> {
+    let Value::Object(mut root) = body else {
         return None;
     };
     Some(Split {
@@ -71,6 +76,15 @@ mod tests {
         assert_eq!(split.system, vec![br#""be brief""#.to_vec()]);
         assert_eq!(split.tools.len(), 2);
         assert!(split.messages.is_empty());
+    }
+
+    #[test]
+    fn x109_split_value_gives_what_split_gives() {
+        let body =
+            br#"{"system":"s","tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}"#;
+        let value = serde_json::from_slice(body).expect("json");
+        assert_eq!(split_value(value), split(body));
+        assert!(split_value(Value::Null).is_none());
     }
 
     #[test]

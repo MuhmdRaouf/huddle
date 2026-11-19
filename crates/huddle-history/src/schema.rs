@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use crate::error::HistoryError;
 
 /// The columns of the `requests` table, in order. Each is a field of `Row` plus the row id.
-pub const COLUMNS: [&str; 26] = [
+pub const COLUMNS: [&str; 38] = [
     "id",
     "at_ms",
     "session",
@@ -30,6 +30,18 @@ pub const COLUMNS: [&str; 26] = [
     "dial_ms",
     "capture",
     "cache_write_1h",
+    "msgs",
+    "tools",
+    "tool_uses",
+    "tool_results",
+    "system_bytes",
+    "last_user_bytes",
+    "images",
+    "docs",
+    "max_tokens",
+    "thinking",
+    "thinking_budget",
+    "answer_tool_calls",
 ];
 
 const CREATE_V1: &str = "
@@ -84,10 +96,26 @@ const UPGRADE_V7: &str = "
 ALTER TABLE requests ADD COLUMN cache_write_1h INTEGER;
 ";
 
+const UPGRADE_V8: &str = "
+ALTER TABLE requests ADD COLUMN msgs INTEGER;
+ALTER TABLE requests ADD COLUMN tools INTEGER;
+ALTER TABLE requests ADD COLUMN tool_uses INTEGER;
+ALTER TABLE requests ADD COLUMN tool_results INTEGER;
+ALTER TABLE requests ADD COLUMN system_bytes INTEGER;
+ALTER TABLE requests ADD COLUMN last_user_bytes INTEGER;
+ALTER TABLE requests ADD COLUMN images INTEGER;
+ALTER TABLE requests ADD COLUMN docs INTEGER;
+ALTER TABLE requests ADD COLUMN max_tokens INTEGER;
+ALTER TABLE requests ADD COLUMN thinking INTEGER;
+ALTER TABLE requests ADD COLUMN thinking_budget INTEGER;
+ALTER TABLE requests ADD COLUMN answer_tool_calls INTEGER;
+CREATE INDEX requests_capture ON requests (capture);
+";
+
 /// The schema as an ordered list: step `n` takes a file from version `n` to `n + 1`. A merged
 /// step is never edited; a new column is a new step at the end.
 pub const STEPS: &[&str] = &[
-    CREATE_V1, UPGRADE_V2, UPGRADE_V3, UPGRADE_V4, UPGRADE_V5, UPGRADE_V6, UPGRADE_V7,
+    CREATE_V1, UPGRADE_V2, UPGRADE_V3, UPGRADE_V4, UPGRADE_V5, UPGRADE_V6, UPGRADE_V7, UPGRADE_V8,
 ];
 
 pub const VERSION: i64 = STEPS.len() as i64;

@@ -41,6 +41,37 @@ pub struct Row {
     pub cache_write_1h: Option<u64>,
 }
 
+/// Counts of what a captured request held and asked for, kept in the request's history row.
+/// Numbers only: no text, name or hash. `None` is unknown: the body was not JSON or the request
+/// has no answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Shape {
+    /// Messages in the conversation.
+    pub msgs: Option<i64>,
+    /// Tools offered.
+    pub tools: Option<i64>,
+    /// `tool_use` blocks in the messages.
+    pub tool_uses: Option<i64>,
+    /// `tool_result` blocks in the messages.
+    pub tool_results: Option<i64>,
+    /// Serialized length of the system prompt.
+    pub system_bytes: Option<i64>,
+    /// Serialized length of the last user message.
+    pub last_user_bytes: Option<i64>,
+    /// `image` blocks in the messages.
+    pub images: Option<i64>,
+    /// `document` blocks in the messages.
+    pub docs: Option<i64>,
+    /// The request's `max_tokens`.
+    pub max_tokens: Option<i64>,
+    /// 1 when extended thinking was asked for, 0 when not.
+    pub thinking: Option<i64>,
+    /// The request's `thinking.budget_tokens`.
+    pub thinking_budget: Option<i64>,
+    /// `tool_use` blocks in the answer.
+    pub answer_tool_calls: Option<i64>,
+}
+
 impl Row {
     /// Whether any token count of the row is known. This is the one meaning of "usage known":
     /// the history queries, the credit pass and the dashboard's note all agree with it.

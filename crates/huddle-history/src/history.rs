@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::error::HistoryError;
-use crate::row::{Credit, Row};
+use crate::row::{Credit, Row, Shape};
 use crate::schema;
 use huddle_config::files::DIR_MODE;
 
@@ -195,6 +195,58 @@ impl History {
             .query_map([to_db(since_ms)], |r| r.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
+    }
+
+    /// Writes the shape numbers of the row that holds `capture`. Returns how many rows changed:
+    /// 0 when the row is not in the file yet.
+    pub fn set_shape(&mut self, capture: u64, shape: &Shape) -> Result<usize, HistoryError> {
+        Ok(self.conn.execute(
+            "UPDATE requests SET msgs = ?1, tools = ?2, tool_uses = ?3, tool_results = ?4,
+                system_bytes = ?5, last_user_bytes = ?6, images = ?7, docs = ?8, max_tokens = ?9,
+                thinking = ?10, thinking_budget = ?11, answer_tool_calls = ?12
+             WHERE capture = ?13",
+            params![
+                shape.msgs,
+                shape.tools,
+                shape.tool_uses,
+                shape.tool_results,
+                shape.system_bytes,
+                shape.last_user_bytes,
+                shape.images,
+                shape.docs,
+                shape.max_tokens,
+                shape.thinking,
+                shape.thinking_budget,
+                shape.answer_tool_calls,
+                to_db(capture),
+            ],
+        )?)
+    }
+
+    /// The shape numbers of the row that holds `capture`; `None` when no row does.
+    pub fn shape(&self, capture: u64) -> Result<Option<Shape>, HistoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT msgs, tools, tool_uses, tool_results, system_bytes, last_user_bytes, images,
+                    docs, max_tokens, thinking, thinking_budget, answer_tool_calls
+             FROM requests WHERE capture = ?1",
+        )?;
+        let mut rows = stmt.query_map([to_db(capture)], |r| {
+            Ok(Shape {
+                msgs: r.get(0)?,
+                tools: r.get(1)?,
+                tool_uses: r.get(2)?,
+                tool_results: r.get(3)?,
+                system_bytes: r.get(4)?,
+                last_user_bytes: r.get(5)?,
+                images: r.get(6)?,
+                docs: r.get(7)?,
+                max_tokens: r.get(8)?,
+                thinking: r.get(9)?,
+                thinking_budget: r.get(10)?,
+                answer_tool_calls: r.get(11)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
     }
 
     /// The highest capture id any row holds, `None` when no row has one.

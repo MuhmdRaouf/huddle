@@ -97,6 +97,10 @@ time (`dial_ms`: DNS, connect and TLS together, empty on a reused socket), reque
 capture id (an integer the router gives the request while capture is on, empty otherwise; the daemon's boot number
 is its high half, so two starts never share one), and one-hour cache writes (`cache_write_1h`: the part of the cache
 writes the answer says is kept for an hour, empty when it gives no split).
+With capture on, the row of a captured request also keeps twelve shape numbers, all integers and empty otherwise: `msgs`,
+`tools`, `tool_uses`, `tool_results`, `system_bytes`, `last_user_bytes`, `images`, `docs`, `max_tokens`, `thinking`,
+`thinking_budget` and `answer_tool_calls`. The recorder counts them from the request body and the answer and writes them
+to the row, retrying every 2 s for 60 s while the row is not yet in the file.
 `huddle.db` holds no prompt, key or header value, and `text.db` is
 where text lives: with capture on (`[capture] enabled`, off by default) the file `text/text.db` under the state folder
 (mode 0600, in its own 0700 folder) holds each captured request's system prompt, tools, messages and answer. Each

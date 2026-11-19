@@ -11,14 +11,16 @@ use std::time::{Duration, Instant};
 
 use hyper::body::Bytes;
 use ring::digest::{SHA256, digest};
+use serde_json::Value;
 
 use super::budget::Budget;
-use super::parse::split;
+use super::parse::split_value;
+use super::shape::shape_of;
 use super::zip::pack;
 use super::{CaptureMsg, CaptureSink, TOTAL_BYTES};
 use crate::lane::Logger;
 use crate::live::HistorySink;
-use huddle_history::{Credit, Hash, Row, StoredPart, StoredText, TextStore};
+use huddle_history::{Credit, Hash, History, Row, Shape, StoredPart, StoredText, TextStore};
 
 /// `StoredText::flags`: the capture is incomplete (its budget ran out, a message was lost, or it
 /// was cut short).
@@ -47,6 +49,10 @@ pub struct Limits {
     pub end_wait: Duration,
     /// How long a record that has its `End` waits for its history row.
     pub row_wait: Duration,
+    /// How often a shape whose row is not in the history file yet is written again.
+    pub shape_retry: Duration,
+    /// How long a shape keeps being retried before it is dropped.
+    pub shape_give_up: Duration,
 }
 
 impl Default for Limits {
@@ -56,6 +62,8 @@ impl Default for Limits {
             queue: 4096,
             end_wait: Duration::from_secs(10 * 60),
             row_wait: Duration::from_secs(30),
+            shape_retry: Duration::from_secs(2),
+            shape_give_up: Duration::from_secs(60),
         }
     }
 }
@@ -158,6 +166,8 @@ fn offer(shared: &Shared, tx: Option<&SyncSender<Msg>>, msg: Msg) {
 pub struct RecorderSink {
     shared: Arc<Shared>,
     path: PathBuf,
+    /// The history file the shape numbers are written to; none means they are not written.
+    history: Option<PathBuf>,
     limits: Limits,
     tx: OnceLock<Option<SyncSender<Msg>>>,
 }
@@ -175,9 +185,16 @@ impl RecorderSink {
                 log,
             }),
             path,
+            history: None,
             limits,
             tx: OnceLock::new(),
         }
+    }
+
+    /// Writes the shape numbers of each stored request into its row of the history file at `db`.
+    pub fn write_shapes_to(mut self, db: PathBuf) -> RecorderSink {
+        self.history = Some(db);
+        self
     }
 
     /// The queue to the thread, which the first call starts.
@@ -185,11 +202,19 @@ impl RecorderSink {
         self.tx
             .get_or_init(|| {
                 let (tx, rx) = sync_channel(self.limits.queue);
-                let (shared, path, limits) =
-                    (Arc::clone(&self.shared), self.path.clone(), self.limits);
+                let (shared, path, history, limits) = (
+                    Arc::clone(&self.shared),
+                    self.path.clone(),
+                    self.history.clone(),
+                    self.limits,
+                );
                 thread::Builder::new()
                     .name("huddle-capture-recorder".into())
-                    .spawn(move || Recorder::new(shared, path, limits).run(&rx))
+                    .spawn(move || {
+                        Recorder::new(shared, path, limits)
+                            .with_history(history)
+                            .run(&rx)
+                    })
                     .ok()
                     .map(|_| tx)
             })
@@ -297,9 +322,20 @@ impl Closed {
     }
 }
 
+/// A shape whose history row was not there when it was first written.
+struct PendingShape {
+    capture: u64,
+    shape: Shape,
+    since: Instant,
+    next_try: Instant,
+}
+
 struct Recorder {
     shared: Arc<Shared>,
     path: PathBuf,
+    history_path: Option<PathBuf>,
+    history: Option<History>,
+    shapes: Vec<PendingShape>,
     limits: Limits,
     store: Option<TextStore>,
     pending: HashMap<u64, Record>,
@@ -320,6 +356,9 @@ impl Recorder {
         Recorder {
             shared,
             path,
+            history_path: None,
+            history: None,
+            shapes: Vec::new(),
             limits,
             store: None,
             pending: HashMap::new(),
@@ -328,23 +367,38 @@ impl Recorder {
         }
     }
 
+    fn with_history(mut self, db: Option<PathBuf>) -> Recorder {
+        self.history_path = db;
+        self
+    }
+
     /// Handles messages until the queue closes. An idle recorder with nothing pending sleeps in
-    /// `recv`; pending records wake it for the sweep.
+    /// `recv`; pending records and shapes wake it for the sweep and the retries.
     fn run(mut self, rx: &Receiver<Msg>) {
-        let sweep = self.limits.end_wait.min(self.limits.row_wait) / 2;
         loop {
-            let next = if self.pending.is_empty() {
+            let next = if self.pending.is_empty() && self.shapes.is_empty() {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
-                rx.recv_timeout(sweep.max(Duration::from_millis(10)))
+                rx.recv_timeout(self.wake_after())
             };
             match next {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            self.sweep(Instant::now());
+            let now = Instant::now();
+            self.sweep(now);
+            self.retry_shapes(now);
         }
+    }
+
+    /// How long a busy recorder waits for a message before it sweeps and retries.
+    fn wake_after(&self) -> Duration {
+        let mut wait = self.limits.end_wait.min(self.limits.row_wait) / 2;
+        if !self.shapes.is_empty() {
+            wait = wait.min(self.limits.shape_retry);
+        }
+        wait.max(Duration::from_millis(10))
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -419,10 +473,80 @@ impl Recorder {
         if let (Some(at_ms), true) = (record.at_ms, whole || store) {
             let lost = self.shared.take_lost(capture);
             let incomplete = lost || record.dropped || !whole;
-            let text = build(capture, at_ms, &record, incomplete);
+            // The request is joined and parsed once: the shape and the stored elements both come
+            // from this value. A cut answer would undercount its tool calls, so an incomplete
+            // record counts none.
+            let request = record.request.concat();
+            let answer = record.answer.concat();
+            let parsed = serde_json::from_slice::<Value>(&request).ok();
+            let shape = parsed
+                .as_ref()
+                .map(|value| shape_of(value, if incomplete { &[] } else { &answer }));
+            let body = Body {
+                request,
+                answer,
+                parsed,
+            };
+            let text = build(capture, at_ms, &record, incomplete, body);
             self.put(&text);
+            if let Some(shape) = shape {
+                self.keep_shape(capture, shape);
+            }
         }
         self.shared.budget.release(record.held);
+    }
+
+    /// Writes the request's shape to its history row; a row not yet in the file gets the shape on
+    /// a later retry. A shape with no number is not written.
+    fn keep_shape(&mut self, capture: u64, shape: Shape) {
+        if self.history_path.is_none() || shape == Shape::default() {
+            return;
+        }
+        let now = Instant::now();
+        if !self.write_shape(capture, &shape) {
+            self.shapes.push(PendingShape {
+                capture,
+                shape,
+                since: now,
+                next_try: now + self.limits.shape_retry,
+            });
+        }
+    }
+
+    /// Writes one shape; true when a row took it.
+    fn write_shape(&mut self, capture: u64, shape: &Shape) -> bool {
+        if self.history.is_none() {
+            self.history = self
+                .history_path
+                .as_deref()
+                .and_then(|path| History::open_existing(path).ok());
+        }
+        let Some(history) = &mut self.history else {
+            return false;
+        };
+        match history.set_shape(capture, shape) {
+            Ok(changed) => changed > 0,
+            Err(_) => {
+                self.history = None;
+                false
+            }
+        }
+    }
+
+    /// Writes again the shapes that are due, and drops the ones that waited past the give-up time.
+    fn retry_shapes(&mut self, now: Instant) {
+        let give_up = self.limits.shape_give_up;
+        let due: Vec<PendingShape> = std::mem::take(&mut self.shapes);
+        for mut pending in due {
+            if now < pending.next_try {
+                self.shapes.push(pending);
+            } else if self.write_shape(pending.capture, &pending.shape) {
+                continue;
+            } else if now.duration_since(pending.since) < give_up {
+                pending.next_try = now + self.limits.shape_retry;
+                self.shapes.push(pending);
+            }
+        }
     }
 
     fn put(&mut self, text: &StoredText) {
@@ -462,9 +586,16 @@ fn hash_of(bytes: &[u8]) -> Hash {
     hash
 }
 
+/// A record's joined bytes, and the request parsed once when it is JSON.
+struct Body {
+    request: Vec<u8>,
+    answer: Vec<u8>,
+    parsed: Option<Value>,
+}
+
 /// The record as the store keeps it: each element hashed with SHA-256 on its plain bytes, each
 /// distinct body packed and stored once.
-fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool) -> StoredText {
+fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool, body: Body) -> StoredText {
     let mut text = StoredText {
         capture,
         at_ms,
@@ -488,9 +619,13 @@ fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool) -> StoredT
         }
         list.push(hash);
     };
-    let request = record.request.concat();
+    let Body {
+        request,
+        answer,
+        parsed,
+    } = body;
     if !request.is_empty() {
-        match split(&request) {
+        match parsed.and_then(split_value) {
             Some(elements) => {
                 for body in elements.system {
                     add(&mut text.parts, &mut text.system, body);
@@ -508,7 +643,6 @@ fn build(capture: u64, at_ms: u64, record: &Record, incomplete: bool) -> StoredT
             }
         }
     }
-    let answer = record.answer.concat();
     if !answer.is_empty() {
         add(&mut text.parts, &mut text.answer, answer);
     }
@@ -665,6 +799,46 @@ mod tests {
         assert!(
             !path.exists(),
             "nothing was stored, so the file was never opened"
+        );
+    }
+
+    #[test]
+    fn x109_one_parse_feeds_text_and_shape() {
+        let home = TempHome::new();
+        let (shared, _) = shared(1000);
+        let (recorder, path) = recorder(&home, &shared);
+        let db = home.root().join("history/huddle.db");
+        let mut history = History::open(&db).expect("history");
+        history
+            .insert(&[Row {
+                capture: Some(5),
+                model: "claude-opus-5-5".into(),
+                lane: "anthropic".into(),
+                status: 200,
+                ..Row::default()
+            }])
+            .expect("insert");
+        let mut recorder = recorder.with_history(Some(db.clone()));
+        recorder.handle(request(
+            &shared,
+            5,
+            br#"{"max_tokens":9,"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}"#,
+        ));
+        recorder.handle(end(5));
+        recorder.handle(Msg::Row {
+            capture: 5,
+            at_ms: 7,
+        });
+        let text = TextStore::open_read(&path)
+            .unwrap()
+            .get(5)
+            .unwrap()
+            .unwrap();
+        assert_eq!((text.tools.len(), text.messages.len()), (1, 1));
+        let shape = history.shape(5).unwrap().unwrap();
+        assert_eq!(
+            (shape.msgs, shape.tools, shape.max_tokens),
+            (Some(1), Some(1), Some(9))
         );
     }
 }

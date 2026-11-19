@@ -536,10 +536,13 @@ async fn engine(
         log(format!("huddle-router: capture ids off: {error}"));
         None
     });
-    let recorder = Arc::new(RecorderSink::new(
-        huddle_history::text_path(&paths.state_dir),
-        Arc::clone(&log),
-    ));
+    let recorder = Arc::new(
+        RecorderSink::new(
+            huddle_history::text_path(&paths.state_dir),
+            Arc::clone(&log),
+        )
+        .write_shapes_to(history_db.clone()),
+    );
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),

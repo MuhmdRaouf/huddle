@@ -83,6 +83,18 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
         "dial_ms",
         "capture",
         "cache_write_1h",
+        "msgs",
+        "tools",
+        "tool_uses",
+        "tool_results",
+        "system_bytes",
+        "last_user_bytes",
+        "images",
+        "docs",
+        "max_tokens",
+        "thinking",
+        "thinking_budget",
+        "answer_tool_calls",
     ];
     assert_eq!(columns, documented);
     assert_eq!(COLUMNS.to_vec(), documented);

@@ -21,7 +21,7 @@ pub use query::{
     Bounds, Bucket, Cursor, Facet, FacetCounts, Filter, GroupBy, ModelUsage, Narrow, Page,
     SearchResult, Sort, SortKey, StatusClass, Total, Values,
 };
-pub use row::{Credit, Range, Row};
+pub use row::{Credit, Range, Row, Shape};
 pub use schema::{COLUMNS, STEPS, VERSION};
 pub use text::{
     BoundedPart, BoundedText, FetchedText, Hash, StoredPart, StoredText, TextStore, Unpack,
