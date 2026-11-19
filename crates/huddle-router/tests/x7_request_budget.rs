@@ -29,7 +29,7 @@ use hyper::Uri;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::TcpStream,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -46,21 +46,33 @@ use tokio::{
 
 // Allocations counted on flagged threads since the last reset.
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+// Of those, the allocations and reallocations of `BIG_SIZE` bytes or more: read buffers.
+static BIG: AtomicUsize = AtomicUsize::new(0);
+// Of those, the allocations of exactly `SHARED_SIZE` bytes: the `Shared` box `bytes` makes
+// when a `BytesMut` is split or frozen.
+static SHARED: AtomicUsize = AtomicUsize::new(0);
+const BIG_SIZE: usize = 4096;
+const SHARED_SIZE: usize = 40;
 thread_local! {
     static COUNTED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Counting;
 
-fn bump() {
+fn bump(size: usize) {
     if COUNTED.try_with(Cell::get).unwrap_or(false) {
         ALLOCS.fetch_add(1, Relaxed);
+        if size >= BIG_SIZE {
+            BIG.fetch_add(1, Relaxed);
+        } else if size == SHARED_SIZE {
+            SHARED.fetch_add(1, Relaxed);
+        }
     }
 }
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        bump();
+        bump(layout.size());
         unsafe { System.alloc(layout) }
     }
 
@@ -69,7 +81,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        bump();
+        bump(new_size);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -192,6 +204,13 @@ async fn rig_capturing(
     lane: Option<String>,
     sink: Option<Arc<CountSink>>,
 ) -> Rig {
+    let url = anthropic.url();
+    std::mem::forget(anthropic);
+    rig_at(url, lane, sink).await
+}
+
+// The rig with its Anthropic upstream at `anthropic_url`.
+async fn rig_at(anthropic_url: String, lane: Option<String>, sink: Option<Arc<CountSink>>) -> Rig {
     let home = TempHome::new();
     let root = home.root().to_str().expect("utf8").to_string();
     let mut vars = vec![("HOME", root.as_str())];
@@ -208,7 +227,7 @@ async fn rig_capturing(
         env,
         paths,
         port,
-        anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
+        anthropic_url: anthropic_url.parse::<Uri>().expect("uri"),
         log: Arc::new(|_| {}),
         history: Some(rows.clone()),
         dashboard_hosts: Arc::new(Vec::new),
@@ -228,7 +247,6 @@ async fn rig_capturing(
             .await
             .expect("serve")
     });
-    std::mem::forget(anthropic);
     Rig { rows, port, stop }
 }
 
@@ -829,4 +847,234 @@ fn x104_capture_on_adds_no_task_per_answer() {
         counting.answers.load(Relaxed) >= 2 * REQUESTS,
         "every answer sends frames and one End"
     );
+}
+
+// X148: where an answer's read allocations come from. One answer of `FRAMES` frames is
+// delivered three ways, each with and without `content-encoding: gzip` (the Anthropic path
+// skips the usage tracker for a compressed answer), and the counter splits by size: the
+// big bucket holds read buffers, the 40 B bucket the `Shared` boxes of split buffers.
+//
+// `FakeUpstream`'s `Step::sse` takes no headers, so a local fake serves these answers. It
+// writes the way `Step::sse` and `Step::raw` do: one unbuffered write of the head, then per
+// frame the size line, the frame and its line end, each its own write, with the gap after.
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    // Every frame its own chunk, written back to back.
+    Burst,
+    // Every frame its own chunk, `SPACED_GAP` after each.
+    Spaced,
+    // The whole answer as one write, with a `content-length`.
+    OneWrite,
+}
+
+const SPACED_GAP: Duration = Duration::from_millis(1);
+
+#[derive(Clone, Copy)]
+struct AnswerPlan {
+    name: &'static str,
+    delivery: Delivery,
+    gzip: bool,
+}
+
+const ANSWER_PLANS: [AnswerPlan; 6] = [
+    AnswerPlan {
+        name: "burst",
+        delivery: Delivery::Burst,
+        gzip: false,
+    },
+    AnswerPlan {
+        name: "spaced",
+        delivery: Delivery::Spaced,
+        gzip: false,
+    },
+    AnswerPlan {
+        name: "one-write",
+        delivery: Delivery::OneWrite,
+        gzip: false,
+    },
+    AnswerPlan {
+        name: "burst gzip",
+        delivery: Delivery::Burst,
+        gzip: true,
+    },
+    AnswerPlan {
+        name: "spaced gzip",
+        delivery: Delivery::Spaced,
+        gzip: true,
+    },
+    AnswerPlan {
+        name: "one-write gzip",
+        delivery: Delivery::OneWrite,
+        gzip: true,
+    },
+];
+
+// Reads one request head and its `content-length` body off `stream`; false at the end of
+// the connection.
+fn read_request(stream: &mut TcpStream, pending: &mut Vec<u8>) -> bool {
+    let mut chunk = [0u8; 16 * 1024];
+    let head_end = loop {
+        if let Some(at) = pending.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return false,
+            Ok(count) => pending.extend_from_slice(&chunk[..count]),
+        }
+    };
+    let head = String::from_utf8_lossy(&pending[..head_end]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while pending.len() < head_end + length {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return false,
+            Ok(count) => pending.extend_from_slice(&chunk[..count]),
+        }
+    }
+    pending.drain(..head_end + length);
+    true
+}
+
+fn write_answer(stream: &mut TcpStream, plan: AnswerPlan, frames: &[String]) -> io::Result<()> {
+    let gzip = if plan.gzip {
+        "content-encoding: gzip\r\n"
+    } else {
+        ""
+    };
+    let head = |framing: String| {
+        format!("HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\n{gzip}{framing}\r\n")
+    };
+    let gap = match plan.delivery {
+        Delivery::OneWrite => {
+            let body = frames.concat();
+            stream.write_all(head(format!("content-length: {}\r\n", body.len())).as_bytes())?;
+            stream.flush()?;
+            stream.write_all(body.as_bytes())?;
+            return stream.flush();
+        }
+        Delivery::Burst => Duration::ZERO,
+        Delivery::Spaced => SPACED_GAP,
+    };
+    stream.write_all(head("transfer-encoding: chunked\r\n".to_string()).as_bytes())?;
+    stream.flush()?;
+    for frame in frames {
+        stream.write_all(format!("{:x}\r\n", frame.len()).as_bytes())?;
+        stream.write_all(frame.as_bytes())?;
+        stream.write_all(b"\r\n")?;
+        stream.flush()?;
+        thread::sleep(gap);
+    }
+    stream.write_all(b"0\r\n\r\n")?;
+    stream.flush()
+}
+
+// Serves `plan` on every request of every connection, on plain threads that are never
+// counted; returns its url. The threads end with their connections.
+fn start_answer_fake(plan: AnswerPlan) -> String {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind fake");
+    let port = listener.local_addr().expect("fake addr").port();
+    let frames: Arc<Vec<String>> = Arc::new((0..FRAMES).map(frame).collect());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+            let frames = frames.clone();
+            thread::spawn(move || {
+                let mut pending = Vec::new();
+                while read_request(&mut stream, &mut pending) {
+                    if write_answer(&mut stream, plan, &frames).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+// What one request allocated on the router thread, as averages over `REQUESTS`.
+struct ReadCounts {
+    all: f64,
+    big: f64,
+    shared: f64,
+}
+
+// Runs the warm-up and `REQUESTS` requests whose answers follow `plan`; returns the
+// allocations per request.
+fn read_counts(plan: AnswerPlan) -> ReadCounts {
+    let url = start_answer_fake(plan);
+    let router = run_router_thread(move || rig_at(url, None, None));
+    let port = router.rig.port;
+    let rows = router.rig.rows.clone();
+    let body = r#"{"model":"claude-opus-5-5","messages":[]}"#;
+    post_whole(port, body, CLOSE, FRAMES);
+    wait_rows(&rows, WARMUPS);
+    settle();
+    ALLOCS.store(0, Relaxed);
+    BIG.store(0, Relaxed);
+    SHARED.store(0, Relaxed);
+    for _ in 0..REQUESTS {
+        post_whole(port, body, CLOSE, FRAMES);
+    }
+    wait_rows(&rows, WARMUPS + REQUESTS);
+    settle();
+    let per_request = |count: &AtomicUsize| count.load(Relaxed) as f64 / REQUESTS as f64;
+    let counts = ReadCounts {
+        all: per_request(&ALLOCS),
+        big: per_request(&BIG),
+        shared: per_request(&SHARED),
+    };
+    stop_router_thread(router);
+    println!(
+        "x148 {}: all {:.1} big {:.1} shared {:.1}",
+        plan.name, counts.all, counts.big, counts.shared
+    );
+    counts
+}
+
+fn all_read_counts() -> Vec<(AnswerPlan, ReadCounts)> {
+    ANSWER_PLANS
+        .iter()
+        .map(|plan| (*plan, read_counts(*plan)))
+        .collect()
+}
+
+fn big_of(counts: &[(AnswerPlan, ReadCounts)], name: &str) -> f64 {
+    counts
+        .iter()
+        .find(|(plan, _)| plan.name == name)
+        .map(|(_, counts)| counts.big)
+        .expect("plan measured")
+}
+
+// A read of a frame that cannot reuse hyper's buffer costs a fresh buffer and a `Shared`
+// box, so an answer that arrives in one read per frame costs more than a burst that packs
+// many frames into each read.
+#[test]
+fn x148_spaced_reads_cost_more_big_buffers_than_burst_reads() {
+    let _serial = serial();
+    let counts = all_read_counts();
+    let burst = big_of(&counts, "burst");
+    let spaced = big_of(&counts, "spaced");
+    assert!(
+        spaced > burst,
+        "big allocations per request: burst {burst:.1}, spaced {spaced:.1}"
+    );
+}
+
+#[test]
+fn x148_the_big_bucket_counts_the_server_buffers() {
+    let _serial = serial();
+    for (plan, counts) in all_read_counts() {
+        assert!(
+            counts.big >= 2.0,
+            "big allocations per request of {}: {:.1}",
+            plan.name,
+            counts.big
+        );
+    }
 }
