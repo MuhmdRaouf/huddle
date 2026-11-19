@@ -95,7 +95,8 @@ status, reason, tokens and cache, time to first token, duration, stop reason, up
 router time in microseconds, connection kind (`conn`: 0 fresh, 1 reused; the connection that carried the answer), dial
 time (`dial_ms`: DNS, connect and TLS together, empty on a reused socket), request and answer bytes, attempts, and a
 capture id (an integer the router gives the request while capture is on, empty otherwise; the daemon's boot number
-is its high half, so two starts never share one). No prompt, key or header value is stored.
+is its high half, so two starts never share one), and one-hour cache writes (`cache_write_1h`: the part of the cache
+writes the answer says is kept for an hour, empty when it gives no split). No prompt, key or header value is stored.
 A writer thread batches the inserts off the request path, and rows older than `[history] keep_days` in `config.toml`
 (90 by default) are pruned once a day. Rows without usage are filled from Claude Code's session logs when a page is
 open and when a history query runs. `huddle provider <p> usage` and the dashboard's history views read the database.

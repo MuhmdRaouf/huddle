@@ -768,6 +768,7 @@ fn row_json(row: &Row, now_ms: u64) -> Value {
         "req_bytes": row.req_bytes, "resp_bytes": row.resp_bytes,
         "attempts": row.attempts, "conn": row.conn, "dial_ms": row.dial_ms,
         "capture": row.capture,
+        "cache_write_1h": row.cache_write_1h,
         "cost_usd": row_cost(row),
     })
 }

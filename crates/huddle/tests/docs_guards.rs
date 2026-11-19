@@ -178,6 +178,7 @@ fn x96_d12_names_every_column() {
             "req_bytes" | "resp_bytes" => &["request and answer bytes"],
             "attempts" => &["attempts"],
             "capture" => &["capture id"],
+            "cache_write_1h" => &["one-hour cache writes"],
             other => panic!("no D12 words for column {other}"),
         };
         for word in words {

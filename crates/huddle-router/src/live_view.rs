@@ -193,6 +193,8 @@ pub struct RecentRow {
     pub capture: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
+    #[serde(skip)]
+    pub cache_write_1h: Option<u64>,
     pub stop: Option<String>,
     /// The upstream's `request-id`, the key that joins a request to a session log line.
     pub upstream_id: Option<String>,

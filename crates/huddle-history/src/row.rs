@@ -36,6 +36,9 @@ pub struct Row {
     pub dial_ms: Option<u64>,
     /// The id the router gave the request while capture was on; `None` when capture was off.
     pub capture: Option<u64>,
+    /// Cache-write tokens kept for one hour, a part of `cache_write`; `None` when the answer
+    /// gave no split.
+    pub cache_write_1h: Option<u64>,
 }
 
 impl Row {

@@ -14,6 +14,9 @@ pub struct Usage {
     pub cache_creation_input_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read_input_tokens: Option<i64>,
+    /// The part of the cache writes kept for one hour, when the answer splits them by lifetime.
+    #[serde(skip)]
+    pub cache_write_1h: Option<i64>,
     /// Why the answer stopped; the dashboard's, never part of a route event.
     #[serde(skip)]
     pub stop_reason: Option<String>,
@@ -276,6 +279,10 @@ fn usage_from(object: &serde_json::Map<String, serde_json::Value>) -> Usage {
         output_tokens: integer_of(object, "output_tokens"),
         cache_creation_input_tokens: integer_of(object, "cache_creation_input_tokens"),
         cache_read_input_tokens: integer_of(object, "cache_read_input_tokens"),
+        cache_write_1h: object
+            .get("cache_creation")
+            .and_then(|split| split.as_object())
+            .and_then(|split| integer_of(split, "ephemeral_1h_input_tokens")),
         stop_reason: None,
     }
 }
@@ -298,6 +305,9 @@ fn merge_into(usage: &mut Option<Usage>, found: Option<Usage>) {
     if found.cache_read_input_tokens.is_some() {
         usage.cache_read_input_tokens = found.cache_read_input_tokens;
     }
+    if found.cache_write_1h.is_some() {
+        usage.cache_write_1h = found.cache_write_1h;
+    }
     if found.stop_reason.is_some() {
         usage.stop_reason = found.stop_reason;
     }
@@ -306,6 +316,37 @@ fn merge_into(usage: &mut Option<Usage>, found: Option<Usage>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x129_the_split_is_read_from_a_stream_and_from_a_json_answer() {
+        let mut tracker = SseUsageTracker::new();
+        tracker.feed(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":300,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":200}}}}\n\n");
+        assert_eq!(
+            tracker.usage().and_then(|usage| usage.cache_write_1h),
+            Some(200)
+        );
+        tracker.feed(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n");
+        assert_eq!(
+            tracker.usage().and_then(|usage| usage.cache_write_1h),
+            Some(200),
+            "a later delta without the split keeps it"
+        );
+
+        let mut json = JsonUsageTracker::new();
+        json.feed(b"{\"usage\":{\"cache_creation_input_tokens\":300,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":200}}}");
+        assert_eq!(
+            json.finish().and_then(|usage| usage.cache_write_1h),
+            Some(200)
+        );
+
+        let mut plain = JsonUsageTracker::new();
+        plain.feed(b"{\"usage\":{\"cache_creation_input_tokens\":300}}");
+        assert_eq!(plain.finish().and_then(|usage| usage.cache_write_1h), None);
+
+        let mut odd = JsonUsageTracker::new();
+        odd.feed(b"{\"usage\":{\"cache_creation\":{\"ephemeral_1h_input_tokens\":\"x\"}}}");
+        assert_eq!(odd.finish().and_then(|usage| usage.cache_write_1h), None);
+    }
 
     #[test]
     fn stream_usage_merges_message_start_and_delta() {

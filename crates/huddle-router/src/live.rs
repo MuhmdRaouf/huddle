@@ -619,6 +619,11 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         .as_ref()
         .and_then(|usage| usage.cache_creation_input_tokens)
         .map(non_negative);
+    let cache_write_1h = finish
+        .usage
+        .as_ref()
+        .and_then(|usage| usage.cache_write_1h)
+        .map(non_negative);
     let stop = finish
         .usage
         .as_ref()
@@ -709,6 +714,7 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         capture: finish.capture,
         cache_read,
         cache_write,
+        cache_write_1h,
         stop,
         upstream_id: finish.upstream_id,
         pending_reads: 0,
@@ -765,6 +771,7 @@ fn history_row(row: &RecentRow) -> Row {
         }),
         dial_ms: row.stats.attempts.and(row.dial_ms),
         capture: row.capture,
+        cache_write_1h: row.cache_write_1h,
     }
 }
 
@@ -1231,6 +1238,7 @@ pub(crate) mod tests {
                     cache_creation_input_tokens: Some(100),
                     cache_read_input_tokens: Some(1000),
                     stop_reason: Some("end_turn".into()),
+                    ..Usage::default()
                 }),
                 upstream_id: Some("req_011CV".into()),
                 router_us: Some(2_400),
@@ -1631,6 +1639,7 @@ pub(crate) mod tests {
                     cache_creation_input_tokens: Some(100),
                     cache_read_input_tokens: Some(1000),
                     stop_reason: Some("end_turn".into()),
+                    ..Usage::default()
                 }),
                 upstream_id: Some("req_1".into()),
                 ..end(200, None, T0 + 1500)

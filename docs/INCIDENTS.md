@@ -869,3 +869,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   new dial. Each stream gets a 512 KiB window and the connection one stream window per stream it
   may carry (100, so 50 MiB); a ping after 30 s of silence, unanswered for 10 s, closes the
   connection; the handshake gives up when the upstream's first frame is not in within 5 s.
+
+## 2026-11-19, one-hour cache writes were priced at the five-minute rate
+
+- **What happened:** a request row held one `cache_write` count, the sum of the five-minute and
+  the one-hour cache writes. The answer's `usage.cache_creation` object splits them, and no code
+  read it, so a cost computed from the row had to price every write at the five-minute rate and
+  came out too low for a one-hour write.
+- **Cause:** the usage tap read `cache_creation_input_tokens` only, and the history table had no
+  column for the one-hour part.
+- **Guard:** crates/huddle-router/src/sse.rs:x129_the_split_is_read_from_a_stream_and_from_a_json_answer,
+  crates/huddle-history/tests/x129_cache_write_1h.rs:x129_the_upgrade_adds_the_column_as_null,
+  crates/huddle-router/tests/x129_cache_split_row.rs:x129_an_answer_with_the_split_stores_the_one_hour_part
+- **Rule:** the row keeps the one-hour part in `cache_write_1h`, empty when the answer gives no
+  split. A price counts that part at the one-hour rate and the rest of `cache_write` at the
+  five-minute rate, and never prices an unknown split as if it were known.
