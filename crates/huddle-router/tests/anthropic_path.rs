@@ -7,8 +7,8 @@ use huddle_router::anthropic::{AnthropicPath, STREAM_HEAD_BYTES};
 use huddle_router::connect::{ConnectCtx, Decrypt, TUNNEL_IDLE, TunnelTracker, connect_handler};
 use huddle_router::server::{BODY_LIMIT, Handler, ServerLimits, bind, full_body, serve};
 use huddle_router::upstream::{
-    IDLE_TIMEOUT, REPLAY_PREFIX, RequestBody, SEND_WINDOW, StreamedBody, UpstreamClient,
-    UpstreamConfig, UpstreamRequest, forward_headers,
+    IDLE_TIMEOUT, REPLAY_PREFIX, RequestBody, SEND_WINDOW, StreamedBody, UPLOAD_READ_CHUNK_MAX,
+    UpstreamClient, UpstreamConfig, UpstreamRequest, forward_headers,
 };
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use huddle_testkit::temp_home::TempHome;
@@ -424,46 +424,56 @@ async fn l5_the_stub_lane_drains_a_body_past_the_send_window() {
     assert!(seen[0].body == body, "the lane relayed the whole body");
 }
 
-/// A plain HTTP upstream that answers 400 as soon as a request head is in and closes, the way an
-/// upstream refuses a request early; it reads nothing past the head.
-async fn early_refusal() -> String {
+/// A plain HTTP upstream that reads a request head, holds its answer until the returned sender
+/// fires, then answers 400 and closes the way an upstream refuses a request early. It drains what
+/// is in flight until the router closes, so the close is a FIN, not a reset.
+async fn early_refusal() -> (String, tokio::sync::oneshot::Sender<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut head = Vec::new();
-                let mut byte = [0u8; 1];
-                while !head.ends_with(b"\r\n\r\n") {
-                    if socket.read_exact(&mut byte).await.is_err() {
-                        return;
-                    }
-                    head.push(byte[0]);
-                }
-                let answer = "HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad request";
-                let _ = socket.write_all(answer.as_bytes()).await;
-                let _ = socket.shutdown().await;
-                // Drains what is in flight so the close is a FIN, not a reset.
-                let mut sink = vec![0u8; 64 * 1024];
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-                while let Ok(Ok(read)) =
-                    tokio::time::timeout_at(deadline, socket.read(&mut sink)).await
-                {
-                    if read == 0 {
-                        break;
-                    }
-                }
-            });
+        let Ok(Ok((mut socket, _))) =
+            tokio::time::timeout(Duration::from_secs(10), listener.accept()).await
+        else {
+            return;
+        };
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            let Ok(Ok(_)) =
+                tokio::time::timeout(Duration::from_secs(10), socket.read_exact(&mut byte)).await
+            else {
+                return;
+            };
+            head.push(byte[0]);
         }
+        if tokio::time::timeout(Duration::from_secs(10), released)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let answer = "HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nbad request";
+        let _ = socket.write_all(answer.as_bytes()).await;
+        let _ = socket.shutdown().await;
+        let mut sink = vec![0u8; 64 * 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Ok(read) = socket.read(&mut sink).await {
+                if read == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), release)
 }
 
 #[tokio::test]
-async fn l36_fast_4xx_does_not_buffer_the_upload() {
-    let lane = early_refusal().await;
+async fn x139_an_early_400_empties_the_body_whatever_the_load() {
+    let (lane, release) = early_refusal().await;
     let rig = rig_with_lane(
         |_, _| Step::answer(200, "ok"),
         IDLE_TIMEOUT,
@@ -478,29 +488,46 @@ async fn l36_fast_4xx_does_not_buffer_the_upload() {
         .write_all(&post_head(body.len()).into_bytes())
         .await
         .expect("head");
-    // A push that waits has already added its frame, so the body holds one frame more until it
-    // returns.
-    let limit = REPLAY_PREFIX + SEND_WINDOW + 64 * 1024;
-    let mut most = 0;
-    for part in body.chunks(256 * 1024) {
-        write_half.write_all(part).await.expect("body");
-        if let Some(stream) = rig.streams.lock().unwrap().first() {
-            most = most.max(stream.retained_bytes());
+    // The writer sends the whole upload; the lane holds its answer, so the window fills first.
+    let writer = tokio::spawn(async move {
+        for part in body.chunks(256 * 1024) {
+            write_half.write_all(part).await.expect("body");
         }
-    }
-    write_half.flush().await.expect("flush");
-    let stream = rig
-        .streams
-        .lock()
-        .unwrap()
-        .first()
-        .cloned()
-        .expect("relayed");
-    wait_for(Duration::from_secs(10), || stream.is_whole()).await;
-    most = most.max(stream.retained_bytes());
-    let resp = answer.await.expect("answer");
-    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        write_half.flush().await.expect("flush");
+        write_half
+    });
+    let ten = Duration::from_secs(10);
+    wait_for(ten, || !rig.streams.lock().unwrap().is_empty()).await;
+    let stream = rig.streams.lock().unwrap()[0].clone();
+    // A push that waits has already added its chunk, so the body holds one read chunk more
+    // until it returns.
+    let limit = REPLAY_PREFIX + SEND_WINDOW + UPLOAD_READ_CHUNK_MAX as u64;
+    let mut most = 0;
+    wait_for(ten, || {
+        most = most.max(stream.retained_bytes());
+        stream.filled() >= REPLAY_PREFIX + SEND_WINDOW
+    })
+    .await;
     assert!(most <= limit, "held {most} bytes of an upload nobody reads");
+    release.send(()).expect("lane waits");
+    // The prefix stays held until the body is abandoned, so the body only empties on the 400.
+    wait_for(ten, || stream.retained_bytes() == 0).await;
+    assert!(!stream.replayable(), "the 400 abandons the body");
+    let _write_half = tokio::time::timeout(ten, writer)
+        .await
+        .expect("the upload ends")
+        .expect("writer");
+    wait_for(ten, || stream.is_whole()).await;
+    assert_eq!(
+        stream.retained_bytes(),
+        0,
+        "the rest is dropped as it comes"
+    );
+    let resp = tokio::time::timeout(ten, answer)
+        .await
+        .expect("the answer ends")
+        .expect("answer");
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
 }
 
 #[tokio::test]

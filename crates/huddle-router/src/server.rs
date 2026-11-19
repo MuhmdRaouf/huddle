@@ -21,7 +21,7 @@ use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
 use crate::health::{FdGauge, HEALTH_PATH, health_answer};
-use crate::upstream::IDLE_TIMEOUT;
+use crate::upstream::{IDLE_TIMEOUT, MAX_BUF_SIZE};
 
 /// The path of the page.
 pub const PAGE_PATH: &str = "/";
@@ -511,6 +511,7 @@ pub async fn serve_tracked(
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(limits.header_read)
                         .keep_alive(true)
+                        .max_buf_size(MAX_BUF_SIZE)
                         .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                         .with_upgrades();
                     drive_through_drain(&mut conn, phase_rx, |conn| conn.graceful_shutdown()).await;

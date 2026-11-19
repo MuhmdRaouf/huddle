@@ -265,6 +265,21 @@ pub(crate) enum NextChunk {
 pub const REPLAY_PREFIX: u64 = 1024 * 1024;
 /// How far past the replay prefix the client may run ahead of the upstream before `push` waits.
 pub const SEND_WINDOW: u64 = 256 * 1024;
+/// The read and write buffer limit both server connections set with `max_buf_size`: hyper 1.12.0's
+/// own default (`DEFAULT_MAX_BUFFER_SIZE`, `proto/h1/io.rs`), written out so an upgrade cannot
+/// change it.
+pub const MAX_BUF_SIZE: usize = 8192 + 4096 * 100;
+/// The most one read from a client connection hands `push` as one chunk: `2 * MAX_BUF_SIZE`.
+/// `max_buf_size` caps only what hyper reserves before a read (`poll_read_from_io` reserves
+/// `min(next, max - len)`), and the read then fills all the spare capacity of the buffer
+/// (`read_buf.chunk_mut()`, hyper 1.12.0 `proto/h1/io.rs`). `BytesMut::reserve_inner` (bytes 1.12.1
+/// `bytes_mut.rs`) reclaims the whole earlier allocation of a unique buffer or doubles it, so the
+/// spare capacity stays under one more `MAX_BUF_SIZE`. The test
+/// `x139_the_read_chunk_bound_matches_the_pinned_hyper_and_bytes` fails when either version in
+/// `Cargo.lock` changes, so this proof is read again on an upgrade.
+/// The worst case one in-flight upload holds is `REPLAY_PREFIX + SEND_WINDOW +
+/// UPLOAD_READ_CHUNK_MAX` = 2,146,304 B.
+pub const UPLOAD_READ_CHUNK_MAX: usize = 2 * MAX_BUF_SIZE;
 
 struct StreamState {
     /// The chunks still held, from chunk number `first` on.
@@ -2815,6 +2830,49 @@ mod tests {
         assert!(!stream.replayable());
         let mut late = stream.reader();
         assert!(matches!(late.next_chunk().await, NextChunk::NotReplayable));
+    }
+
+    #[test]
+    fn x139_the_read_chunk_bound_matches_the_pinned_hyper_and_bytes() {
+        let lock = include_str!("../../../Cargo.lock");
+        let version = |name: &str| {
+            let after = lock
+                .split(&format!("name = \"{name}\"\nversion = \""))
+                .nth(1)
+                .unwrap_or_default();
+            after.split('"').next().unwrap_or_default().to_owned()
+        };
+        assert_eq!(
+            (version("hyper").as_str(), version("bytes").as_str()),
+            ("1.12.0", "1.12.1"),
+            "read the proof on UPLOAD_READ_CHUNK_MAX against the new source, then update this pin"
+        );
+        assert_eq!(UPLOAD_READ_CHUNK_MAX, 835_584);
+        assert_eq!(
+            REPLAY_PREFIX + SEND_WINDOW + UPLOAD_READ_CHUNK_MAX as u64,
+            2_146_304
+        );
+    }
+
+    #[tokio::test]
+    async fn x139_one_push_never_holds_more_than_prefix_window_and_one_chunk() {
+        let stream = StreamedBody::new(20 * MIB);
+        let _routing = stream.hold();
+        let _never_reads = stream.reader();
+        let max_chunk = Bytes::from(vec![b'x'; UPLOAD_READ_CHUNK_MAX]);
+        let mut most = 0;
+        loop {
+            let mut push = std::pin::pin!(stream.push(max_chunk.clone()));
+            let waits = poll_once(push.as_mut()).is_pending();
+            most = most.max(stream.retained_bytes());
+            if waits {
+                break;
+            }
+        }
+        assert!(
+            most <= REPLAY_PREFIX + SEND_WINDOW + UPLOAD_READ_CHUNK_MAX as u64,
+            "held {most}"
+        );
     }
 
     #[tokio::test]

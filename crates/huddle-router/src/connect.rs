@@ -39,7 +39,7 @@ use crate::dial;
 use crate::lane::Logger;
 use crate::server::{Handler, RespBody, ServerLimits, anthropic_error, empty_body};
 use crate::trace::{Phase as DialPhase, Target, Trace};
-use crate::upstream::{FailureCode, IDLE_TIMEOUT};
+use crate::upstream::{FailureCode, IDLE_TIMEOUT, MAX_BUF_SIZE};
 use crate::watched::{Watched, quiet_for};
 
 /// A direct dial to a name that resolves nowhere gives up after this long.
@@ -260,6 +260,7 @@ async fn serve_decrypted(
         .timer(TokioTimer::new())
         .header_read_timeout(decrypt.limits.header_read)
         .keep_alive(true)
+        .max_buf_size(MAX_BUF_SIZE)
         .serve_connection(
             TokioIo::new(tls),
             service_fn(move |req| {
