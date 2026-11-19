@@ -1,6 +1,6 @@
 //! X100: the Requests list and drawer show every token count and the new facts.
 //! The list carries In, Cache read, Cache write and Out through one helper that says why a
-//! count is missing; the drawer adds a Handling block with the seven handling facts, and the
+//! count is missing; the drawer adds a Handling block whose facts read in plain words, and the
 //! kept history row maps every new endpoint field.
 
 use huddle_router::dashboard::PAGE;
@@ -85,7 +85,7 @@ fn x100_a_null_count_reads_not_recorded_with_its_reason() {
     );
     let drawer = between(" request(id){", "\n provider(id){");
     assert!(
-        drawer.contains("Not recorded: "),
+        drawer.contains("Tokens not recorded: "),
         "the drawer spells the reason out under the grid: {drawer}"
     );
     assert!(
@@ -108,7 +108,6 @@ fn x100_the_drawer_has_a_handling_block_with_seven_facts() {
         ">Streamed</dt>",
         ">Router time</dt>",
         ">Connection</dt>",
-        ">Dial time</dt>",
         ">Request size</dt>",
         ">Answer size</dt>",
         ">Attempts</dt>",
@@ -116,17 +115,17 @@ fn x100_the_drawer_has_a_handling_block_with_seven_facts() {
         assert!(drawer.contains(fact), "the Handling block lists {fact}");
     }
     assert!(
-        drawer.contains("r.st==null?'—':r.st?'yes':'no'"),
-        "streamed reads yes, no or a dash"
+        drawer.contains("r.st==null?'not recorded':r.st?'yes':'no'"),
+        "streamed reads yes, no or not recorded"
     );
     assert!(
-        drawer.contains("r.cn===1?'reused':'fresh'"),
-        "the connection kind reads fresh or reused"
+        drawer.contains("connWords(r)"),
+        "the connection kind reads as a sentence"
     );
     assert!(drawer.contains("msf(r.dl)"), "dial time reads through msf");
     for size in [
-        "qb==null?'—':r.qb>=1e6?mb(r.qb)",
-        "ab==null?'—':r.ab>=1e6?mb(r.ab)",
+        "qb==null?'not recorded':r.qb>=1e6?mb(r.qb)",
+        "ab==null?'not recorded':r.ab>=1e6?mb(r.ab)",
     ] {
         assert!(
             drawer.contains(size),
@@ -136,8 +135,8 @@ fn x100_the_drawer_has_a_handling_block_with_seven_facts() {
     assert!(drawer.contains("+' kB'"), "kilobytes read as N kB");
     assert!(drawer.contains("+' B'"), "bytes read as N B");
     assert!(
-        drawer.contains("r.at==null?'—':r.at"),
-        "attempts read a number or a dash"
+        drawer.contains("r.at==null?'not recorded':r.at"),
+        "attempts read a number or not recorded"
     );
     for fact in [
         "reqTok(r.in,r)",

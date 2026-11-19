@@ -32,6 +32,9 @@ const DRAWERS={
   </div>`},
  request(id){const r=REQS.find(x=>x.id===id)||HS.rows.find(x=>x.id===id)||EG.rows.find(x=>x.id===id);if(!r)return '';
   const total=r.dur!=null?r.dur:r.status==null?NOW-r.t:null,L=LANES.find(l=>l.id===r.lane);
+  /* every row shows the connection sentence and the router time; a history row adds the facts
+     only the history answer stores, and an unknown one reads not recorded */
+  const connWords=r=>r.cn==null?'Connection not recorded':r.cn==='reused'?'Reused connection':r.dl!=null?`New connection, dialled in ${r.dl<1?'&lt;1 ms':msf(r.dl)}`:'New connection';
   let wf='';
   if(total>0){const rt=n0(r.rt),tt=r.ttft!=null?r.ttft:r.status==null?Math.min(total,NOW-r.t):0;const s1=Math.min(100,rt/total*100),s2=Math.max(0,Math.min(100-s1,(tt-rt)/total*100)),s3=Math.max(0,100-s1-s2);
    wf=`<div><h4>Timing <span class="faint">${(total/1e3).toFixed(2)} s total</span></h4><div class="wf"><i data-css="width:${s1.toFixed(2)}%;background:var(--faint)"></i><i data-css="width:${s2.toFixed(2)}%;background:var(--warn)"></i><i data-css="width:${s3.toFixed(2)}%;background:${col(r.m)}"></i></div>
@@ -42,8 +45,8 @@ const DRAWERS={
     <div class="fact"><div class="k">Fresh input</div><div class="v">${reqTok(r.in,r)}</div></div><div class="fact"><div class="k">Cache write</div><div class="v">${reqTok(r.cw,r)}</div></div>
     <div class="fact"><div class="k">Cache read</div><div class="v">${reqTok(r.cr,r)}</div></div><div class="fact"><div class="k">Output</div><div class="v">${reqTok(r.out,r)}</div></div>
     <div class="fact"><div class="k">Output speed</div><div class="v">${speed(r)?Math.round(speed(r))+' tok/s':'—'}</div></div><div class="fact"><div class="k">Stop reason</div><div class="v mono">${esc(r.stop||'—')}</div></div></div>
-    ${r.tn&&r.tn.text?`<div class="cs faint">Not recorded: ${esc(r.tn.text)}</div>`:''}</div>
-   <div><h4>Handling</h4><dl class="kv"><dt>Streamed</dt><dd>${r.st==null?'—':r.st?'yes':'no'}</dd><dt>Router time</dt><dd>${r.rt==null?'—':r.rt<1?'&lt;1 ms':r.rt+' ms'}</dd><dt>Connection</dt><dd>${r.cn==null?'—':r.cn===1?'reused':'fresh'}</dd><dt>Dial time</dt><dd>${msf(r.dl)}</dd><dt>Request size</dt><dd>${r.qb==null?'—':r.qb>=1e6?mb(r.qb):r.qb>=1e3?Math.round(r.qb/1e3)+' kB':r.qb+' B'}</dd><dt>Answer size</dt><dd>${r.ab==null?'—':r.ab>=1e6?mb(r.ab):r.ab>=1e3?Math.round(r.ab/1e3)+' kB':r.ab+' B'}</dd><dt>Attempts</dt><dd>${r.at==null?'—':r.at}</dd></dl></div>
+    ${r.tn&&r.tn.text?`<div class="cs faint">Tokens not recorded: ${esc(r.tn.text)}</div>`:''}</div>
+   <div><h4>Handling</h4><dl class="kv"><dt>Connection</dt><dd>${connWords(r)}</dd><dt>Router time</dt><dd>${r.rt==null?'—':r.rt<1?'&lt;1 ms':r.rt+' ms'}</dd>${r.h?`<dt>Streamed</dt><dd>${r.st==null?'not recorded':r.st?'yes':'no'}</dd><dt>Request size</dt><dd>${r.qb==null?'not recorded':r.qb>=1e6?mb(r.qb):r.qb>=1e3?Math.round(r.qb/1e3)+' kB':r.qb+' B'}</dd><dt>Answer size</dt><dd>${r.ab==null?'not recorded':r.ab>=1e6?mb(r.ab):r.ab>=1e3?Math.round(r.ab/1e3)+' kB':r.ab+' B'}</dd><dt>Attempts</dt><dd>${r.at==null?'not recorded':r.at}</dd>`:''}</dl></div>
    <div><h4>Route</h4><dl class="kv"><dt>Session</dt><dd>${r.s?r.h?`<span class="mono">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:`<button class="cid" data-open="session:${esc(r.s.id)}">${esc(r.s.name)}</button> <span class="mono faint">${esc(r.s.sid)}</span>${fvBtn('session',r.s.id)}`:'—'}</dd><dt>Agent</dt><dd>${r.a?(r.a.type==='main'?'main':`<span class="mono">${esc(r.a.type)}</span> · ${esc(r.a.desc)}`):'—'}</dd>
     <dt>Lane</dt><dd>${L?`${esc(L.name)} <span class="mono faint">${esc(L.match)} → ${esc(L.id)}</span>`:esc(r.lane||'—')}${r.lane?fvBtn('lane',r.lane):''}</dd><dt>Upstream id</dt><dd>${cid(r.up)}</dd>
     ${r.status&&r.status!==200?`<dt>Cause</dt><dd>${esc(errDef(r.status,r.reason)[2])}</dd>`:''}</dl></div>
