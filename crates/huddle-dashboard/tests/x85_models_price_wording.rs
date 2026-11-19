@@ -2,7 +2,7 @@
 // A model with no list price reads no price in both columns, and the table names
 // the requests its totals could not price. The table lives on Usage's By-model
 // section since X69.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const USAGE_JS: &str = include_str!("../src/dashboard/pages/usage.js");
 

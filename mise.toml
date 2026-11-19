@@ -106,7 +106,7 @@ eval "cargo run -q -p huddle-testkit --bin huddle-test-guard -- $args --locked -
 description = "Parse the joined dashboard script and fail on a syntax error or a duplicate top-level name (DASHBOARD_PAGE=<file> checks another page)"
 dir = "{{config_root}}"
 run = [
-  "cargo build -q -p huddle-router",
+  "cargo build -q -p huddle-dashboard",
   '''bun -e '
 const fs = require("fs");
 const path = require("path");
@@ -116,11 +116,11 @@ const pages = () => {
   for (const profile of fs.readdirSync("target")) {
     const builds = path.join("target", profile, "build");
     if (!fs.existsSync(builds)) continue;
-    // cargo: build/huddle-router-<hash>/out; mbx: build/huddle-router/<hash>/out
+    // cargo: build/huddle-dashboard-<hash>/out; mbx: build/huddle-dashboard/<hash>/out
     const dirs = [];
     for (const dir of fs.readdirSync(builds)) {
-      if (dir.startsWith("huddle-router-")) dirs.push(path.join(builds, dir));
-      else if (dir === "huddle-router")
+      if (dir.startsWith("huddle-dashboard-")) dirs.push(path.join(builds, dir));
+      else if (dir === "huddle-dashboard")
         for (const hash of fs.readdirSync(path.join(builds, dir))) dirs.push(path.join(builds, dir, hash));
     }
     for (const dir of dirs) {
@@ -131,7 +131,7 @@ const pages = () => {
   return found.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
 };
 const file = explicit || pages()[0];
-if (!file) { console.error("no page.html found: run cargo build -p huddle-router"); process.exit(1); }
+if (!file) { console.error("no page.html found: run cargo build -p huddle-dashboard"); process.exit(1); }
 const html = fs.readFileSync(file, "utf8");
 const open = html.indexOf("<script>\n") + "<script>\n".length;
 const script = html.slice(open, html.lastIndexOf("</script>"));

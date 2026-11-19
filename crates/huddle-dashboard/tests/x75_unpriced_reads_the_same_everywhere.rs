@@ -1,6 +1,6 @@
 // X75: Providers and Usage show an unpriced share like Projects does.
 // A partial cost names how many requests it left out, with costCell's wording everywhere.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const PROVIDERS_JS: &str = include_str!("../src/dashboard/pages/providers.js");
 const USAGE_JS: &str = include_str!("../src/dashboard/pages/usage.js");

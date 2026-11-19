@@ -1,5 +1,5 @@
 // X90: every quota cell shows its age in words; a reading over 15 minutes reads stale.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
 const PROVIDERS_JS: &str = include_str!("../src/dashboard/pages/providers.js");

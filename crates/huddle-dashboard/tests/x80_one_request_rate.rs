@@ -2,7 +2,7 @@
 // rateNow() in core.js is the request rate: the average of the last 60 seconds of PS. The
 // sidebar badge, the Overview's Running row and the Router page all read it and every one of
 // them says "last minute"; no page averages its own window.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
 const ROUTER_JS: &str = include_str!("../src/dashboard/pages/router.js");

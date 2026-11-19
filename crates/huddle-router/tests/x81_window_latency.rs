@@ -2,12 +2,13 @@
 //! Overview reads them from the state instead of averaging the per-model rows.
 
 use http_body_util::BodyExt;
-use huddle_router::dashboard::{Dashboard, DashboardInputs, PAGE};
+use huddle_dashboard::PAGE;
+use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::live::{Finish, LiveState, RequestStart};
 use serde_json::Value;
 use std::sync::Arc;
 
-const OVERVIEW_JS: &str = include_str!("../src/dashboard/pages/overview.js");
+const OVERVIEW_JS: &str = include_str!("../../huddle-dashboard/src/dashboard/pages/overview.js");
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()

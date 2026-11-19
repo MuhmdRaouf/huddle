@@ -542,6 +542,7 @@ dependencies = [
  "huddle-catalog",
  "huddle-config",
  "huddle-daemon",
+ "huddle-dashboard",
  "huddle-harness",
  "huddle-history",
  "huddle-jobs",
@@ -603,6 +604,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "huddle-dashboard"
+version = "0.0.9"
+dependencies = [
+ "flate2",
+ "huddle-testkit",
+ "serde_json",
 ]
 
 [[package]]
@@ -697,11 +707,11 @@ version = "0.0.9"
 name = "huddle-router"
 version = "0.0.9"
 dependencies = [
- "flate2",
  "h2",
  "http-body-util",
  "huddle-catalog",
  "huddle-config",
+ "huddle-dashboard",
  "huddle-history",
  "huddle-keystore",
  "huddle-pki",

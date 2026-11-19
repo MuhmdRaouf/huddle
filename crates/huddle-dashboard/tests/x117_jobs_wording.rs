@@ -1,6 +1,6 @@
 //! The Jobs page and the sidebar badge say where a job runs and what the badge counts.
 
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const JOBS_JS: &str = include_str!("../src/dashboard/pages/jobs.js");
 

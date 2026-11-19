@@ -3,7 +3,7 @@
 //! count is missing; the drawer adds a Handling block whose facts read in plain words, and the
 //! kept history row maps every new endpoint field.
 
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 /// The text of the page between two markers.
 fn between(from: &str, to: &str) -> &'static str {

@@ -441,7 +441,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   is a cancel, not a failure; the session loop sat outside the window check that guards the other counts.
 - **Guard:** crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_failed_15m_leaves_out_a_cancelled_request,
   crates/huddle-router/tests/x9_cancelled_is_not_failed.rs:x9_by_session_counts_only_the_window,
-  crates/huddle-router/tests/dashboard_page.rs:x9_error_rows_leave_out_cancelled,
+  crates/huddle-dashboard/tests/dashboard_page.rs:x9_error_rows_leave_out_cancelled,
   crates/huddle-router/tests/k2_state_slim.rs:k2_client_left_count_matches_recent
 - **Rule:** the error rule (400 or more, not 499) lives in one place per side — the server's `is_error`
   and the page's `isErr` — and every count a page derives from the ring uses the same 15 minute window.
@@ -465,7 +465,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   looked identical.
 - **Cause:** the cell tested the file count for truthiness (`j.files?`), and in JavaScript `0` is
   falsy, so the count that means "none" took the unknown branch.
-- **Guard:** crates/huddle-router/tests/dashboard_page.rs:x28_zero_files_is_not_unknown
+- **Guard:** crates/huddle-dashboard/tests/dashboard_page.rs:x28_zero_files_is_not_unknown
 - **Rule:** a count cell branches on presence (`!= null`), never on truthiness; `null` alone
   means unknown.
 
@@ -548,8 +548,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   while the Models page said 311 for the same lane: the row mixed two windows under one label.
 - **Cause:** the live branch of `laneNumbers` read the snapshot's lane stats, which count since the
   router started, while the Models page and the page's own latency buckets count the window.
-- **Guard:** crates/huddle-router/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_counts_come_from_the_window_rows,
-  crates/huddle-router/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_percentiles_are_not_since_start
+- **Guard:** crates/huddle-dashboard/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_counts_come_from_the_window_rows,
+  crates/huddle-dashboard/tests/x83_provider_counts_use_the_window.rs:x83_live_lane_percentiles_are_not_since_start
 - **Rule:** every number under a range label counts that range; a lane's live counts are summed from
   the window's model rows, and the since-start lane stats never show under a range label.
 
@@ -559,7 +559,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   serving requests now" whenever any lane was live, so an unreadable or empty `providers.toml` was shown
   as passing while lanes from an earlier read kept serving.
 - **Cause:** the page upgraded the check from the live lane list instead of showing the daemon's verdict.
-- **Guard:** crates/huddle-router/tests/x89_router_check_is_not_overridden.rs:x89_a_failing_providers_check_stays_failing
+- **Guard:** crates/huddle-dashboard/tests/x89_router_check_is_not_overridden.rs:x89_a_failing_providers_check_stays_failing
 - **Rule:** a page renders a check as the daemon reported it; live lanes may add detail to a pass, never
   upgrade a fail or warn.
 
@@ -572,8 +572,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   returned at once for that range.
 - **Cause:** the page read two sources, the ring for the table and the history buckets for the chart, and
   skipped its history load entirely in the 15 minute range.
-- **Guard:** crates/huddle-router/tests/x76_errors_page_reads_one_source.rs:x76_errors_are_not_read_from_the_ring,
-  crates/huddle-router/tests/x76_errors_page_reads_one_source.rs:x76_the_chart_reads_the_same_history_as_the_table
+- **Guard:** crates/huddle-dashboard/tests/x76_errors_page_reads_one_source.rs:x76_errors_are_not_read_from_the_ring,
+  crates/huddle-dashboard/tests/x76_errors_page_reads_one_source.rs:x76_the_chart_reads_the_same_history_as_the_table
 - **Rule:** the Errors page reads the history database in every range: groups, chart and Recent come from
   the same rows, and the server's error rule (499 is a cancel) decides what an error is.
 
@@ -587,8 +587,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   counted unpriced rows with `num(t.cost_usd)==null`, so the count was always 0. The shared cost
   cell keyed on `priced` alone: a partly priced group showed either the bare sum or "no price",
   never what the sum left out.
-- **Guard:** crates/huddle-router/tests/x74_partial_cost_says_so.rs:x74_overview_counts_unpriced_by_the_flag,
-  crates/huddle-router/tests/x74_partial_cost_says_so.rs:x74_a_partial_cost_cell_names_the_unpriced_count
+- **Guard:** crates/huddle-dashboard/tests/x74_partial_cost_says_so.rs:x74_overview_counts_unpriced_by_the_flag,
+  crates/huddle-dashboard/tests/x74_partial_cost_says_so.rs:x74_a_partial_cost_cell_names_the_unpriced_count
 - **Rule:** a cost that leaves out unpriced requests says so with the count from the row's
   `unpriced_n`; a group with nothing priced says "no price"; a missing price is never inferred
   from a zero cost.
@@ -628,9 +628,9 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** each page had its own cost wording. Providers' `priceCell` printed "unpriced model" only
   when a lane had requests, input tokens and a zero cost, and `laneNumbers` dropped `priced` and
   `unpriced_n` from the lane row before the cell was drawn. Usage's total summed `cost_usd` alone.
-- **Guard:** crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_provider_price_cell_uses_cost_cell,
-  crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_lane_numbers_keep_the_priced_flag,
-  crates/huddle-router/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_usage_total_names_the_unpriced_requests
+- **Guard:** crates/huddle-dashboard/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_provider_price_cell_uses_cost_cell,
+  crates/huddle-dashboard/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_lane_numbers_keep_the_priced_flag,
+  crates/huddle-dashboard/tests/x75_unpriced_reads_the_same_everywhere.rs:x75_the_usage_total_names_the_unpriced_requests
 - **Rule:** one cost wording everywhere (`costCell`): a partial cost names how many requests it left
   out, from the row's `unpriced_n`; a group with nothing priced says "no price".
 
@@ -672,9 +672,9 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   is page-dependent and falls back until totals arrive; the card counted `sstate(s)!=='idle'`, and
   `sstate` folds `your_turn` into waiting, so a session waiting for the user counted as working,
   and idle-for-days sessions counted too.
-- **Guard:** crates/huddle-router/tests/x77_open_sessions_count.rs:x77_the_badge_does_not_depend_on_the_page,
-  crates/huddle-router/tests/x77_open_sessions_count.rs:x77_open_sessions_are_the_four_waiting_or_busy_states,
-  crates/huddle-router/tests/x77_open_sessions_count.rs:x77_overview_counts_working_only
+- **Guard:** crates/huddle-dashboard/tests/x77_open_sessions_count.rs:x77_the_badge_does_not_depend_on_the_page,
+  crates/huddle-dashboard/tests/x77_open_sessions_count.rs:x77_open_sessions_are_the_four_waiting_or_busy_states,
+  crates/huddle-dashboard/tests/x77_open_sessions_count.rs:x77_overview_counts_working_only
 - **Rule:** one helper (`openSessions`, the states `needs_you`, `working`, `background`,
   `your_turn`) decides what is open now; the sidebar badge counts it on every page, and the
   Overview's Running row shows working sessions of the open ones and names those waiting.
@@ -689,7 +689,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** `histLatency` combined the latency buckets' own percentiles, but percentiles of groups
   cannot be combined from the groups' percentiles, while the lane totals row already carried the
   true row-level p50 and p95.
-- **Guard:** crates/huddle-router/tests/x82_provider_percentiles.rs:x82_lane_latency_reads_the_totals_row,
+- **Guard:** crates/huddle-dashboard/tests/x82_provider_percentiles.rs:x82_lane_latency_reads_the_totals_row,
   crates/huddle-router/tests/history_endpoint.rs:x82_the_totals_row_has_row_level_percentiles
 - **Rule:** the Providers table reads a lane's p50 and p95 from its totals row
   (`view=totals&by=lane`), which ranks the range's rows in one pass; no page derives a percentile
@@ -718,7 +718,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** each page worded waiting its own way. `agents.js` `agentStatePill` hardcoded
   "Waiting on you" for the agent's own `waiting` state, `sessions.js` `sessPill` worded the
   session's state, and nothing tied the two to one table.
-- **Guard:** crates/huddle-router/tests/x84_waiting_has_one_wording.rs:x84_one_wording_table
+- **Guard:** crates/huddle-dashboard/tests/x84_waiting_has_one_wording.rs:x84_one_wording_table
 - **Rule:** one wording table (`WAIT_WORD` in `core.js`) words a session state on every page;
   `agentStatePill` words a waiting agent from its session's state, so the agent row and the
   session row always agree.
@@ -731,7 +731,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** history totals are keyed by the project name the request's session carried, and rows
   written from a worktree carry the worktree's folder name; the page looked a project's totals up
   by its display name, so every old folder-name key stayed a separate total.
-- **Guard:** crates/huddle-router/tests/x88_projects_by_repository.rs:x88_project_totals_sum_every_member_key
+- **Guard:** crates/huddle-dashboard/tests/x88_projects_by_repository.rs:x88_project_totals_sum_every_member_key
 - **Rule:** a project carries `keys`, every history key its sessions, worktrees and jobs were filed
   under, and `hOfProject` sums all of them; percentiles cannot merge across keys, so they read
   `null` when more than one key contributes.
@@ -745,8 +745,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** each place computed its own rate over its own window: the badge averaged
   `PS.slice(-10)`, the Overview card divided history buckets by their span, and the Router page
   averaged `PS.slice(-60)`.
-- **Guard:** crates/huddle-router/tests/x80_one_request_rate.rs:x80_the_rate_helper_lives_in_core,
-  crates/huddle-router/tests/x80_one_request_rate.rs:x80_badge_and_overview_use_it
+- **Guard:** crates/huddle-dashboard/tests/x80_one_request_rate.rs:x80_the_rate_helper_lives_in_core,
+  crates/huddle-dashboard/tests/x80_one_request_rate.rs:x80_badge_and_overview_use_it
 - **Rule:** one helper (`rateNow`, the average of the last 60 seconds of `PS`) is the request
   rate; the sidebar badge, the Overview's Running row and the Router page all read it, and each
   one says "last minute".
@@ -757,7 +757,7 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   early) showed `0` tokens and `$0.00`. Zero means "none used"; here it meant "unknown".
 - **Cause:** the totals query summed the unknown token columns as zeros, and the page cells had
   no way to say "not recorded", so a row with no recorded usage read like a row that used none.
-- **Guard:** crates/huddle-router/tests/x87_not_recorded.rs:x87_a_token_cell_has_a_not_recorded_branch,
+- **Guard:** crates/huddle-dashboard/tests/x87_not_recorded.rs:x87_a_token_cell_has_a_not_recorded_branch,
   crates/huddle-router/tests/history_endpoint.rs:x87_a_row_without_usage_is_flagged
 - **Rule:** a token cell prints a number only when the row recorded tokens; an unknown count
   reads "not recorded", and a recorded zero still reads 0. Totals rows carry an `n_unknown`
@@ -802,8 +802,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   under a 24-hour range without naming a window.
 - **Cause:** the head described its buffer, not its data. The range picker was the only window
   word on the page, so every number under it inherited a range it did not follow.
-- **Guard:** crates/huddle-router/tests/x92_window_labels.rs:x92_the_requests_head_names_its_span,
-  crates/huddle-router/tests/x92_window_labels.rs:x92_a_card_whose_window_differs_says_so
+- **Guard:** crates/huddle-dashboard/tests/x92_window_labels.rs:x92_the_requests_head_names_its_span,
+  crates/huddle-dashboard/tests/x92_window_labels.rs:x92_a_card_whose_window_differs_says_so
 - **Rule:** a head or a card names the window its numbers cover. Requests is a server-filtered
   table, so its head says `Every request in ${rangeText()}`; a card whose source stays at a fixed
   window, like the health row's 15 minutes, says so in its detail line whenever the picked range
@@ -817,8 +817,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   page 15 rows in the audit of 2026-11-18.
 - **Cause:** the head described an isolation huddle does not provide, and the badge title did not
   say which jobs its count holds.
-- **Guard:** crates/huddle-router/tests/x117_jobs_wording.rs:x117_the_jobs_head_does_not_claim_a_worktree,
-  crates/huddle-router/tests/x117_jobs_wording.rs:x117_the_badge_title_says_unfinished
+- **Guard:** crates/huddle-dashboard/tests/x117_jobs_wording.rs:x117_the_jobs_head_does_not_claim_a_worktree,
+  crates/huddle-dashboard/tests/x117_jobs_wording.rs:x117_the_badge_title_says_unfinished
 - **Rule:** a head claims only behaviour huddle has, and a badge title names the set its count
   covers, so the badge never reads as if it agreed with the whole page.
 

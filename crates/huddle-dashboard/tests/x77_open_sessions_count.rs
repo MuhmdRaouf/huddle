@@ -1,7 +1,7 @@
 // X77: one count of open sessions on every page.
 // The sidebar badge counts open sessions (needs you, working, background, your turn) the same
 // way on every page, and the Overview's Running row shows working sessions of the open ones.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
 const OVERVIEW_JS: &str = include_str!("../src/dashboard/pages/overview.js");

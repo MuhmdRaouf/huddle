@@ -2,7 +2,7 @@
 //! One sentence per connection state, `not recorded` where the history answer holds no fact,
 //! and a live row shows only the connection and router facts `/state` sends.
 
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 /// The text of the page between two markers.
 fn between(from: &str, to: &str) -> &'static str {

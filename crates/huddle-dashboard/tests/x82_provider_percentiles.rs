@@ -1,5 +1,5 @@
 // X82: a provider's p50 and p95 come from its lane totals row, not from the latency buckets.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const PROVIDERS_JS: &str = include_str!("../src/dashboard/pages/providers.js");
 

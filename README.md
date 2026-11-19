@@ -538,7 +538,8 @@ huddle/
 │   ├── huddle/                 # the binary
 │   │   ├── src/words/          #   one file per word
 │   │   └── tests/              #   one e2e file per area
-│   ├── huddle-router/          # the proxy, its lanes and the dashboard page
+│   ├── huddle-router/          # the proxy, its lanes and the dashboard admin handler
+│   ├── huddle-dashboard/       # the dashboard page files and their build
 │   ├── huddle-daemon/          # the run loop, singleton, handover, start, stop, watchers, `/mcp` mount, dashboard checks
 │   ├── huddle-setup/           # the install, the settings patch and its undo
 │   ├── huddle-jobs/            # the job model and records

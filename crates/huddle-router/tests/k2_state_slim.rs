@@ -2,7 +2,7 @@
 //! from them come from the server in both forms.
 
 use http_body_util::BodyExt;
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 use huddle_router::dashboard::{Dashboard, DashboardInputs};
 use huddle_router::live::{Finish, LiveState, RequestStart};
 use serde_json::Value;

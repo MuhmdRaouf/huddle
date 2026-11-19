@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use flate2::read::GzDecoder;
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 use huddle_testkit::temp_home::TempHome;
 use std::io::Read;
 const FIXTURE: &str = include_str!("fixtures/state-v2.json");

@@ -1,6 +1,6 @@
 //! X118: a `hide-sm` column stays out of a phone card, and every card label is plain text.
 
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const STYLE: &str = include_str!("../src/dashboard/style.css");
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");

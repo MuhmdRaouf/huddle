@@ -249,7 +249,7 @@ fn e7_dashboard_is_served_gzipped() {
     assert!(lower.contains("vary: accept-encoding"), "{head}");
     // The served page is the joined page, its CSS and JS minified when the build had esbuild.
     let served = gunzip(&body);
-    let page = huddle_router::dashboard::PAGE;
+    let page = huddle_dashboard::PAGE;
     let markup = |text: &str| -> String {
         let from = text.find("<body>").expect("body");
         let to = text.find("<script>").expect("script");
@@ -258,7 +258,7 @@ fn e7_dashboard_is_served_gzipped() {
     assert_eq!(markup(&served), markup(page));
     assert!(served.len() <= page.len());
     assert!(
-        body.len() < huddle_router::dashboard::PAGE.len() / 2,
+        body.len() < huddle_dashboard::PAGE.len() / 2,
         "{} bytes",
         body.len()
     );

@@ -1,6 +1,6 @@
 // X88: projects roll worktrees up to their repository, and one project's history totals
 // sum every key its rows were filed under, not just the display name.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
 const PROJECTS_JS: &str = include_str!("../src/dashboard/pages/projects.js");

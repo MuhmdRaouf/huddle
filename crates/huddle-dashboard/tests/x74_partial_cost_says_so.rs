@@ -1,7 +1,7 @@
 // X74: a partial cost says how much it left out.
 // The Overview card counts unpriced requests by the totals row's priced flag,
 // and a partly priced totals cell names how many requests its sum left out.
-use huddle_router::dashboard::PAGE;
+use huddle_dashboard::PAGE;
 
 const CORE_JS: &str = include_str!("../src/dashboard/core.js");
 const OVERVIEW_JS: &str = include_str!("../src/dashboard/pages/overview.js");
