@@ -151,3 +151,25 @@ The router offers `h2` by ALPN to the Anthropic host alone, and only when `[rout
 - One stream's failure never ends the shared connection; a connection that is no longer ready leaves the pool and the next request dials a new one.
 - A request body that stops short (a cancelled or stalled upload) ends its stream with a reset, never with `END_STREAM`, so the API host never takes a cut body for a whole one.
 - The pre-dial when a decrypted tunnel opens leads the host's dial too: the requests that arrive meanwhile ride its connection.
+
+### HTTP/2 to Anthropic: measured
+
+`router_overhead` (release build, `cargo test --release -p huddle --test router_overhead`) holds its limits with HTTP/2 on: 5 ms added first byte and 1 ms per chunk. Each cell is the median of three runs on a quiet machine (load 10 to 20 at each start), in ms, before and after interleaved. "Before" is `f09a6f87`, the commit before the HTTP/2 client; "after" is `58d599a0`, the HTTP/2 client with its error handling.
+
+| Added first byte (ms) | before lane | after lane | before CONNECT | after CONNECT |
+|---|---|---|---|---|
+| 0 B | 0.06 | 0.07 | 0.06 | 0.06 |
+| 100 KiB | 0.17 | 0.20 | 0.03 | 0.06 |
+| 2 MiB | 0.65 | 0.79 | -0.71 | -1.13 |
+
+| Added per chunk (ms) | before lane | after lane | before CONNECT | after CONNECT |
+|---|---|---|---|---|
+| 0 B | 0.022 | 0.021 | 0.024 | 0.026 |
+| 100 KiB | 0.020 | 0.020 | 0.021 | 0.023 |
+| 2 MiB | 0.023 | 0.019 | 0.024 | 0.022 |
+
+- No cell rises more than 0.14 ms for first byte or 0.002 ms for a chunk. A machine running many other jobs moved the same cells by up to 0.5 ms between runs, so a comparison needs a quiet one.
+- Allocations per request and per answer frame, from `x7_request_budget`, are the same on both sides: 127 to 129 per request, 0 per frame, 3 live tasks per held request. That test's upstream speaks plain HTTP/1.1, so it shows that negotiation adds no allocation to the HTTP/1.1 path; it does not run HTTP/2.
+- The reference upstream is a plain TLS server without `h2`, so the client falls back to HTTP/1.1 on it. The numbers show that offering `h2` and keeping the shared pool add no time on that path.
+- Loopback has no round trip, so it cannot show what HTTP/2 saves on a real network: one handshake instead of one per burst.
+- Real traffic settles it: the `conn` and `dial_ms` of each history row. The fresh share of Anthropic requests should fall, and the first-byte time of fresh requests should sit above that of reused ones by about one dial.
