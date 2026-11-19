@@ -3,8 +3,10 @@
 
 use serde_json::Value;
 
+use flate2::read::GzDecoder;
 use huddle_router::dashboard::PAGE;
 use huddle_testkit::temp_home::TempHome;
+use std::io::Read;
 const FIXTURE: &str = include_str!("fixtures/state-v2.json");
 
 const PAGE_IDS: [&str; 12] = [
@@ -184,6 +186,32 @@ fn x55_the_served_page_stays_under_62_kib() {
         SERVED_GZIP.len() <= 62 * 1024,
         "the served page is {} bytes gzipped, over the 62 KiB cap",
         SERVED_GZIP.len()
+    );
+}
+
+/// Rules no page file or test uses stay out of the served css.
+#[test]
+fn x140_the_page_carries_no_unused_css_rule() {
+    for rule in [".sharebar", ".g2{", ".g2,", ".pill.na", ".tsp{"] {
+        assert!(!PAGE.contains(rule), "unused css rule {rule}");
+    }
+}
+
+/// The served page is utf-8: the characters themselves ride in the bytes, not `\u` escapes.
+#[test]
+fn x140_the_served_page_keeps_utf8_text_unescaped() {
+    let mut served = String::new();
+    GzDecoder::new(SERVED_GZIP)
+        .read_to_string(&mut served)
+        .expect("the served bytes are gzip");
+    assert!(served.contains("⌘K"), "the command hint reads ⌘K");
+    assert!(
+        !served.contains("\\u2318"),
+        "⌘ is escaped in the served page"
+    );
+    assert!(
+        !served.contains("\\u2026"),
+        "… is escaped in the served page"
     );
 }
 

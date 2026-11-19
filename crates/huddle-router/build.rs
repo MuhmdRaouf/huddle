@@ -66,10 +66,12 @@ fn join(css: &str, markup: &str, script: &str) -> String {
     [HEAD, css, AFTER_STYLE, markup, SCRIPT_OPEN, script, TAIL].concat()
 }
 
-/// Runs `source` through `esbuild --minify` as the given loader (`css` or `js`).
+/// Runs `source` through `esbuild --minify` as the given loader (`css` or `js`). `--charset=utf8`
+/// keeps the page's non-ASCII characters as themselves: the page is served as utf-8, so the
+/// escaped `…` forms would only cost bytes.
 fn minify(esbuild: &str, loader: &str, source: &str) -> Result<String, String> {
     let mut child = Command::new(esbuild)
-        .args(["--minify", &format!("--loader={loader}")])
+        .args(["--minify", "--charset=utf8", &format!("--loader={loader}")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
