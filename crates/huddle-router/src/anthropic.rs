@@ -617,8 +617,8 @@ pub(crate) fn stream_answer(
 
 /// Reads the upstream body under the same silence budget the request had, and forwards every
 /// frame the moment it arrives. Ends: the body ends, the client leaves (which ends the
-/// upstream call too), or the upstream breaks, when an event stream ends with the terminal
-/// error event and any other answer is cut.
+/// upstream call too, at once, even while the upstream is silent), or the upstream breaks,
+/// when an event stream ends with the terminal error event and any other answer is cut.
 async fn pump(
     answer: UpstreamAnswer,
     idle: Duration,
@@ -643,8 +643,20 @@ async fn pump(
             return;
         }
     }
+    let closed = tx.closed();
+    tokio::pin!(closed);
     loop {
-        match tokio::time::timeout(idle, body.frame()).await {
+        let next = tokio::select! {
+            biased;
+            // The client's side of the channel closes when its connection ends, so a silent
+            // upstream does not hold the request until the idle limit.
+            () = &mut closed => {
+                done.finish(AnswerOutcome::ClientClosed { bytes });
+                return;
+            }
+            next = tokio::time::timeout(idle, body.frame()) => next,
+        };
+        match next {
             Ok(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     bytes += data.len() as u64;

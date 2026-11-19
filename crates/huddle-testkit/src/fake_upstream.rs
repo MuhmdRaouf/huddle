@@ -36,6 +36,9 @@ pub enum Step {
         cut: bool,
     },
     SseHeadThenSilence,
+    /// Writes an event-stream head and one event, then stays silent. On h2 a stream the peer
+    /// resets marks its request `aborted`.
+    SseChunkThenSilence,
     JsonThenCut {
         status: u16,
         partial: String,
@@ -126,6 +129,10 @@ impl Step {
 
     pub fn sse_head_then_silence() -> Step {
         Step::SseHeadThenSilence
+    }
+
+    pub fn sse_chunk_then_silence() -> Step {
+        Step::SseChunkThenSilence
     }
 
     /// Declares `declared_len` body bytes, writes `partial`, closes.
@@ -238,8 +245,8 @@ impl FakeUpstream {
     }
 
     /// A TLS server like `start_tls` that offers `h2` and `http/1.1` by ALPN and serves the
-    /// protocol each connection settles on. It runs `Step::Answer`, `Sse`, `SseHeadThenSilence`
-    /// and `ReadAllThenHold`; any other step answers 501.
+    /// protocol each connection settles on. It runs `Step::Answer`, `Sse`, `SseHeadThenSilence`,
+    /// `SseChunkThenSilence` and `ReadAllThenHold`; any other step answers 501.
     pub async fn start_tls_h2<F>(plan: F) -> FakeUpstream
     where
         F: Fn(usize, usize) -> Step + Send + Sync + 'static,
@@ -655,6 +662,12 @@ fn run_step<S: Read + Write>(
             hold(stream);
             Ok(false)
         }
+        Step::SseChunkThenSilence => {
+            write_head(stream, 200, &sse_headers(), None)?;
+            write_chunk(stream, SILENT_EVENT.as_bytes())?;
+            hold(stream);
+            Ok(false)
+        }
         Step::JsonThenCut {
             status,
             partial,
@@ -770,6 +783,9 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// How long a held h2 stream or a silent answer waits before the fake lets it go.
 const H2_HOLD: Duration = Duration::from_secs(30);
+
+/// The one event `Step::SseChunkThenSilence` sends.
+const SILENT_EVENT: &str = "data: hi\n\n";
 
 fn start_h2_server(plan: Box<Plan>, config: Arc<ServerConfig>, ca_der: Vec<u8>) -> FakeUpstream {
     let listener = match TcpListener::bind("127.0.0.1:0") {
@@ -928,9 +944,16 @@ async fn answer_h2(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(recorded);
+    let index = {
+        let requests = alive
+            .requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        requests.len() - 1
+    };
     // A held answer must not keep the server alive past its last handle.
     drop(alive);
-    Ok(respond_h2(step).await)
+    Ok(respond_h2(step, inner, index).await)
 }
 
 /// An error and its sources, joined with ": ".
@@ -945,7 +968,7 @@ fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-async fn respond_h2(step: Step) -> Response<FakeBody> {
+async fn respond_h2(step: Step, inner: Weak<Inner>, index: usize) -> Response<FakeBody> {
     match step {
         Step::Answer {
             status,
@@ -977,6 +1000,28 @@ async fn respond_h2(step: Step) -> Response<FakeBody> {
             tokio::spawn(async move {
                 tokio::select! {
                     _ = tx.closed() => {}
+                    _ = tokio::time::sleep(H2_HOLD) => {}
+                }
+            });
+            response(200, &sse_headers(), FakeBody { rx })
+        }
+        Step::SseChunkThenSilence => {
+            let (tx, rx) = mpsc::channel::<Result<Bytes, io::Error>>(1);
+            let _ = tx.try_send(Ok(Bytes::from_static(SILENT_EVENT.as_bytes())));
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tx.closed() => {
+                        // The body dropped before the fake ended it: the peer reset the stream.
+                        if let Some(alive) = inner.upgrade()
+                            && let Some(request) = alive
+                                .requests
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .get_mut(index)
+                        {
+                            request.aborted = true;
+                        }
+                    }
                     _ = tokio::time::sleep(H2_HOLD) => {}
                 }
             });

@@ -821,3 +821,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-router/tests/x117_jobs_wording.rs:x117_the_badge_title_says_unfinished
 - **Rule:** a head claims only behaviour huddle has, and a badge title names the set its count
   covers, so the badge never reads as if it agreed with the whole page.
+
+## 2026-11-19, a client that left a silent answer held its request for 600 s
+
+- **What happened:** a client that left while the upstream was silent after the answer head kept
+  its in-flight row, its upstream connection and its pool permit until the idle limit (600 s). The
+  X52 review found it on HTTP/1.1 and h2.
+- **Cause:** `pump` waited on the upstream body without watching the client. It learned the client
+  had left only when a send to the client failed, and no send happens while the upstream is silent.
+- **Guard:** crates/huddle-router/tests/x136_client_gone.rs:x136_a_client_gone_mid_stream_frees_the_anthropic_request,
+  crates/huddle-router/tests/x136_client_gone.rs:x136_a_client_gone_mid_stream_frees_the_lane_request,
+  crates/huddle-router/tests/x136_client_gone.rs:x136_a_client_gone_mid_stream_frees_the_h2_request
+  (the before-the-head and upload cases in the same file hold the paths that already freed the
+  request, and `x136_a_slow_client_is_not_cut` holds that a slow but live client keeps its answer)
+- **Rule:** every wait on the upstream races the client's side of the channel, so a client that
+  leaves frees the request within a second whether the upstream talks or not.
