@@ -156,6 +156,12 @@ fn jwt_end(rest: &[u8]) -> Option<usize> {
 struct EndScan {
     /// No `-----END ` starts before this offset of the body.
     no_end_before: usize,
+    /// The offset of the last `-----END ` found. A header before it, with no `-----END ` between,
+    /// ends there without another search.
+    known_end: Option<usize>,
+    /// The bytes searched for an end so far, for tests.
+    #[cfg(test)]
+    steps: usize,
 }
 
 /// The end offset of a key block at `at`: its header, `-----BEGIN ... PRIVATE KEY-----` on one
@@ -174,13 +180,28 @@ fn key_block_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
         return None;
     }
     let header = start + dashes + DASHES.len();
-    let from = header.max(scan.no_end_before);
     let limit = body.len().min(header + BLOCK_WINDOW);
-    let Some(end) = body.get(from..limit).and_then(|span| find(span, END)) else {
-        scan.no_end_before = scan.no_end_before.max(limit);
-        return Some(header);
+    let known = scan
+        .known_end
+        .filter(|&end| end >= header && end + END.len() <= limit);
+    let end_at = match known {
+        Some(end) => end,
+        None => {
+            let from = header.max(scan.no_end_before);
+            let span = body.get(from..limit).unwrap_or_default();
+            #[cfg(test)]
+            {
+                scan.steps += span.len();
+            }
+            let Some(end) = find(span, END) else {
+                scan.no_end_before = scan.no_end_before.max(limit);
+                return Some(header);
+            };
+            scan.known_end = Some(from + end);
+            from + end
+        }
     };
-    let closing = from + end + END.len();
+    let closing = end_at + END.len();
     let tail = &body[closing..body.len().min(closing + HEADER_WINDOW)];
     Some(find(tail, DASHES).map_or(header, |close| closing + close + DASHES.len()))
 }
@@ -275,6 +296,40 @@ mod tests {
         assert_eq!(
             run(&text, &[]),
             format!("{OPEN}CERTIFICATE-----\nMIIC\n{CLOSE}CERTIFICATE-----\n[redacted]")
+        );
+    }
+
+    #[test]
+    fn x150_ordinary_hex_and_base64_text_is_unchanged() {
+        let text = "commit 9fceb02d0ae598e95dc970b74767f19372d61af8 id 123e4567-e89b-12d3-a456-426614174000 png iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4//8/w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggg==";
+        assert_eq!(redact(text.as_bytes(), &[]), text.as_bytes());
+    }
+
+    #[test]
+    fn x150_an_end_marker_without_dashes_is_scanned_once() {
+        // The first header's window ends before the marker; the headers after the gap all see
+        // it inside their window, so each would search the same bytes again.
+        let header = format!("{OPEN}RSA {KIND}-----\n");
+        let mut body = header.clone().into_bytes();
+        body.extend_from_slice(&[b'x'; 15_000]);
+        let starts: Vec<usize> = (0..450)
+            .map(|_| {
+                let at = body.len();
+                body.extend_from_slice(header.as_bytes());
+                at
+            })
+            .collect();
+        body.extend_from_slice(format!("{CLOSE}RSA {KIND}").as_bytes());
+        let mut scan = EndScan::default();
+        assert!(key_block_end(&body, 0, &mut scan).is_some());
+        for at in starts {
+            assert!(key_block_end(&body, at, &mut scan).is_some());
+        }
+        assert!(
+            scan.steps < 2 * body.len(),
+            "{} steps for {} bytes",
+            scan.steps,
+            body.len()
         );
     }
 

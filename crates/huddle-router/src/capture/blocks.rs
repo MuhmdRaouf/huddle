@@ -7,6 +7,7 @@
 //! are not kept.
 
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// A stream joined into text, and whether a frame was skipped because its data did not parse.
@@ -51,28 +52,43 @@ pub fn reassemble(stream: &[u8]) -> Option<Reassembled> {
     })
 }
 
-/// The joined `data:` lines of each frame that has any. A frame ends at a blank line; `\r\n`
-/// line ends count as `\n`; every other field is ignored.
-fn frames(stream: &[u8]) -> Vec<Vec<u8>> {
-    let mut found = Vec::new();
-    let mut data: Option<Vec<u8>> = None;
-    for line in stream.split(|&byte| byte == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.is_empty() {
-            found.extend(data.take());
-        } else if let Some(value) = line.strip_prefix(b"data:") {
-            let value = value.strip_prefix(b" ").unwrap_or(value);
-            match &mut data {
-                Some(joined) => {
-                    joined.push(b'\n');
-                    joined.extend_from_slice(value);
+/// The joined `data:` lines of each frame that has any, one frame at a time. A frame ends at a
+/// blank line; `\r\n` line ends count as `\n`; every other field is ignored. A frame with one
+/// `data:` line borrows it from the stream.
+///
+/// A secret split across a frame that does not parse is stored joined and not blanked: the
+/// reassembly skips that frame, so only a corrupt upstream produces it.
+fn frames(stream: &[u8]) -> impl Iterator<Item = Cow<'_, [u8]>> {
+    let mut lines = stream.split(|&byte| byte == b'\n');
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let mut data: Option<Cow<'_, [u8]>> = None;
+        loop {
+            let Some(line) = lines.next() else {
+                done = true;
+                return data;
+            };
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() {
+                if data.is_some() {
+                    return data;
                 }
-                None => data = Some(value.to_vec()),
+            } else if let Some(value) = line.strip_prefix(b"data:") {
+                let value = value.strip_prefix(b" ").unwrap_or(value);
+                match &mut data {
+                    Some(joined) => {
+                        let joined = joined.to_mut();
+                        joined.push(b'\n');
+                        joined.extend_from_slice(value);
+                    }
+                    None => data = Some(Cow::Borrowed(value)),
+                }
             }
         }
-    }
-    found.extend(data);
-    found
+    })
 }
 
 impl Answer {

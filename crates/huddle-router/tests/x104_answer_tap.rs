@@ -373,6 +373,23 @@ async fn x104_a_client_that_leaves_still_ends_the_capture() {
 }
 
 #[tokio::test]
+async fn x150_a_cut_upstream_still_ends_the_capture() {
+    let chunks: Vec<String> = (0..3)
+        .map(|n| format!("event: ping\ndata: {{\"n\":{n}}}\n\n"))
+        .collect();
+    let anthropic = FakeUpstream::start(move |_, _| {
+        Step::sse_then_cut(chunks.clone(), Duration::from_millis(15))
+    })
+    .await;
+    let sink = Collect::new();
+    let rig = rig(true, &sink, anthropic, idle_upstream().await).await;
+    post(&rig, "claude-haiku-5-5").await;
+    ended(&sink).await;
+    assert_eq!(sink.ends().len(), 1);
+    assert!(sink.end_is_last());
+}
+
+#[tokio::test]
 async fn x104_off_adds_nothing() {
     let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
     let zai = FakeUpstream::start(|_, _| Step::answer(500, "bad")).await;

@@ -38,8 +38,11 @@ pub const FLAG_RAW: u8 = 8;
 pub const FLAG_REASSEMBLED: u8 = 32;
 
 /// The capture ids whose messages a full queue lost, at most this many at once; past it the
-/// oldest id is forgotten.
+/// oldest id is forgotten. The order list holds at most twice this many ids, stale ones included.
 const MAX_LOST: usize = 65_536;
+/// The most ids one `Lost::insert` takes off the front of the order list, so a burst of stale ids
+/// is cleared over many calls and never inside one request's call.
+const CLEAR_STEP: usize = 64;
 /// The closed capture ids the recorder remembers, so a late message never opens a second record.
 const MAX_CLOSED: usize = 8_192;
 
@@ -131,7 +134,9 @@ impl Shared {
     }
 }
 
-/// The lost captures, oldest forgotten first once `MAX_LOST` are held.
+/// The lost captures, oldest forgotten first once `MAX_LOST` are held. `remove` leaves its id in
+/// `order`, so it does constant work under the lock; `insert` drops up to `CLEAR_STEP` ids from
+/// the front, stale ones first, so the caps hold again within a few calls of a burst.
 #[derive(Default)]
 struct Lost {
     set: HashSet<u64>,
@@ -144,20 +149,19 @@ impl Lost {
             return;
         }
         self.order.push_back(capture);
-        while self.set.len() > MAX_LOST {
-            match self.order.pop_front() {
-                Some(old) => self.set.remove(&old),
-                None => break,
+        for _ in 0..CLEAR_STEP {
+            if self.set.len() <= MAX_LOST && self.order.len() <= 2 * MAX_LOST {
+                break;
+            }
+            let Some(old) = self.order.pop_front() else {
+                break;
             };
+            self.set.remove(&old);
         }
     }
 
     fn remove(&mut self, capture: u64) -> bool {
-        let held = self.set.remove(&capture);
-        if held {
-            self.order.retain(|id| *id != capture);
-        }
-        held
+        self.set.remove(&capture)
     }
 }
 
@@ -757,6 +761,89 @@ mod tests {
             "the oldest id was forgotten to make room"
         );
         assert!(shared.take_lost(MAX_LOST as u64 + 9));
+    }
+
+    #[test]
+    fn x150_removing_a_lost_capture_never_scans_the_order() {
+        let (shared, _) = shared(1000);
+        let total = MAX_LOST as u64 + 10;
+        for capture in 0..total {
+            shared.mark_lost(capture);
+        }
+        for capture in 10..110 {
+            assert!(shared.take_lost(capture));
+        }
+        let lost = shared.lost.lock().unwrap();
+        assert_eq!(lost.set.len(), MAX_LOST - 100);
+        assert_eq!(
+            lost.order.len(),
+            MAX_LOST,
+            "a removal leaves the order alone"
+        );
+        assert!(lost.order.len() <= 2 * MAX_LOST);
+    }
+
+    #[test]
+    fn x150_a_churn_of_losses_and_takes_keeps_the_order_bounded() {
+        let (shared, _) = shared(1000);
+        for capture in 0..3 * MAX_LOST as u64 {
+            shared.mark_lost(capture);
+            assert!(shared.take_lost(capture));
+        }
+        let lost = shared.lost.lock().unwrap();
+        assert!(lost.set.is_empty());
+        assert!(lost.order.len() <= 2 * MAX_LOST, "{}", lost.order.len());
+    }
+
+    /// `order` at its cap with its older half stale, as the clear bench builds it.
+    fn stale_front(shared: &Shared) {
+        let cap = MAX_LOST as u64;
+        for capture in 0..cap {
+            shared.mark_lost(capture);
+        }
+        for capture in 0..cap {
+            assert!(shared.take_lost(capture));
+        }
+        for capture in cap..2 * cap {
+            shared.mark_lost(capture);
+        }
+    }
+
+    #[test]
+    fn x150_one_mark_clears_a_bounded_number_of_ids() {
+        let (shared, _) = shared(1000);
+        stale_front(&shared);
+        let before = shared.lost.lock().unwrap().order.len();
+        shared.mark_lost(2 * MAX_LOST as u64);
+        let after = shared.lost.lock().unwrap().order.len();
+        assert!(before + 1 - after <= CLEAR_STEP, "{before} to {after}");
+        for capture in 0..1100 {
+            shared.mark_lost(3 * MAX_LOST as u64 + capture);
+        }
+        let lost = shared.lost.lock().unwrap();
+        assert!(lost.order.len() <= 2 * MAX_LOST, "{}", lost.order.len());
+        assert!(lost.set.len() <= MAX_LOST, "{}", lost.set.len());
+    }
+
+    /// The one `mark_lost` call that clears the most stale ids: `order` at its cap, its older half
+    /// stale. Run with `--release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing bench"]
+    fn x150_bench_the_worst_clear_of_stale_ids() {
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let (shared, _) = shared(1000);
+            stale_front(&shared);
+            let started = Instant::now();
+            shared.mark_lost(2 * MAX_LOST as u64);
+            times.push(started.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "x150 worst clear: median {:?}, worst {:?}",
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
     }
 
     #[test]

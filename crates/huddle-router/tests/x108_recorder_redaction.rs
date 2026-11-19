@@ -249,3 +249,22 @@ async fn x108_a_provider_error_that_quotes_the_key_is_stored_blanked() {
     assert!(every_part(&text).iter().all(|part| !contains(part, KEY)));
     assert!(!raw_file_has(&r, KEY), "the key is in the file bytes");
 }
+
+#[tokio::test]
+async fn x150_a_held_key_in_a_recorder_only_answer_is_blanked() {
+    let zai = FakeUpstream::start(|_, _| {
+        Step::answer(
+            200,
+            format!(r#"{{"type":"message","text":"the key is {KEY}"}}"#),
+        )
+    })
+    .await;
+    let r = rig(true, idle().await, zai).await;
+    post(&r, &turn(vec![user("hello")])).await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    assert!(!text.answer.is_empty(), "the answer is stored");
+    assert!(every_part(&text).iter().all(|part| !contains(part, KEY)));
+    assert!(contains(&text.answer[0], "[redacted]"));
+    assert!(!raw_file_has(&r, KEY), "the key is in the file bytes");
+}
