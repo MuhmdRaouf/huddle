@@ -836,3 +836,36 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   request, and `x136_a_slow_client_is_not_cut` holds that a slow but live client keeps its answer)
 - **Rule:** every wait on the upstream races the client's side of the channel, so a client that
   leaves frees the request within a second whether the upstream talks or not.
+
+## 2026-11-19, an HTTP/2 GOAWAY or refused stream could end in a 502
+
+- **What happened:** with every session's requests on one HTTP/2 connection to the API host, a
+  request that met a connection going away, or a stream the upstream refused, failed with
+  `EUPSTREAM` although the upstream never started on it. A client that stopped reading could hold
+  up to 2 MiB of the 5 MiB connection window, so three of them starved every other stream. A
+  connection that went silent stayed in the pool, and an upstream that finished TLS and then sent
+  nothing held its requests until the 600 s idle limit.
+- **Cause:** the retry rule was written for HTTP/1.1 sockets: it needs a reused socket, no answer
+  byte on the socket and a body not fully handed over, none of which describe one stream of a
+  shared connection. A connection that received GOAWAY still reads as ready until its task next
+  runs, so the next request is queued on it and dropped unsent. The windows were hyper's defaults,
+  and the connection had no keep-alive ping and no handshake deadline.
+- **Guard:** crates/huddle-router/tests/x53_h2_errors.rs:x53_a_request_on_a_going_away_connection_is_sent_again,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_refused_stream_retries_on_a_new_connection,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_refused_stream_with_a_body_past_the_prefix_is_final,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_stalled_reader_never_blocks_another_stream,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_an_idle_dead_connection_is_not_reused,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_stalled_h2_handshake_gives_up,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_stream_reset_for_another_reason_is_final,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_stream_a_goaway_covers_is_final,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_burst_refused_together_rides_one_new_connection,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_stalled_clients_never_freeze_another_stream,
+  crates/huddle-router/tests/x53_h2_errors.rs:x53_a_protocol_error_from_the_upstream_is_final
+- **Rule:** on HTTP/2 a request is sent once more, on a fresh connection, only when the upstream
+  never processed its stream: hyper hands the request back unsent, the stream is reset with
+  `REFUSED_STREAM`, or it is above the last stream id of the upstream's GOAWAY. Every other HTTP/2
+  error is final, and a body that cannot replay keeps its failure. The retry leaves out the
+  connection that failed it and goes through the pool, so a burst of refused streams shares one
+  new dial. Each stream gets a 512 KiB window and the connection one stream window per stream it
+  may carry (100, so 50 MiB); a ping after 30 s of silence, unanswered for 10 s, closes the
+  connection; the handshake gives up when the upstream's first frame is not in within 5 s.

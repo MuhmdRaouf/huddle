@@ -4,7 +4,8 @@
 //! with every request a stream of one shared connection, and HTTP/1.1 everywhere else, one
 //! request per pooled socket. One request is one attempt on a pooled or fresh connection,
 //! retried once on a fresh connection when a reused socket died before the whole body was
-//! handed over; the body goes out in small frames so the last-byte moment is known; transport
+//! handed over, or when the upstream never processed the HTTP/2 stream; the body goes out in
+//! small frames so the last-byte moment is known; transport
 //! failures carry errno-style codes. The proxy environment applies: a target whose proxy
 //! variable names a proxy rides a CONNECT tunnel, and a value naming huddle-router itself is no
 //! proxy.
@@ -56,6 +57,22 @@ const IDLE_CONN_TTL: Duration = Duration::from_secs(90);
 const MAX_STREAMS_PER_CONN: usize = 100;
 /// The largest body slice handed to the wire in one frame.
 const FRAME: usize = 64 * 1024;
+/// The HTTP/2 receive window of one stream: an answer whose client stops reading pins at most
+/// this much of the shared connection, while 512 KiB still carries a stream at about 40 MB/s
+/// over a 100 ms round trip. A fixed window, never an adaptive one.
+const H2_STREAM_WINDOW: u32 = 512 * 1024;
+/// The HTTP/2 receive window of the whole connection: one stream window for every stream the
+/// connection carries, so even when every other stream's client stops reading, the last stream
+/// still has its whole window. 50 MiB is the most one connection buffers.
+const H2_CONN_WINDOW: u32 = MAX_STREAMS_PER_CONN as u32 * H2_STREAM_WINDOW;
+const _: () = assert!(H2_CONN_WINDOW as usize >= MAX_STREAMS_PER_CONN * H2_STREAM_WINDOW as usize);
+/// An HTTP/2 connection that reads nothing for this long is pinged, idle or not.
+const H2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
+/// A ping unanswered for this long closes the connection, so the pool never hands it out.
+const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The HTTP/2 handshake, from the client preface to the upstream's first frame (its SETTINGS),
+/// gives up after this long: an upstream that finishes TLS and then says nothing fails the dial.
+const H2_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The errno-style code a failure reports, with `ECERT` for certificate failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +119,9 @@ pub struct Failure {
 
 /// One failed attempt's verdict: the code a final report carries, whether the attempt ran on a
 /// pooled socket, whether the body's last byte was handed to the transport, whether the socket
-/// went away mid-request, whether a byte of an answer came back on it, and whether the body can
-/// still be read from byte 0 once the attempt has ended.
+/// went away mid-request, whether a byte of an answer came back on it, whether the upstream
+/// said it never processed the HTTP/2 stream, and whether the body can still be read from byte 0
+/// once the attempt has ended.
 struct AttemptFailure {
     code: FailureCode,
     trace: Trace,
@@ -111,6 +129,7 @@ struct AttemptFailure {
     handed_over: bool,
     closed_early: bool,
     answer_bytes: bool,
+    unprocessed: bool,
     replayable: bool,
 }
 
@@ -125,13 +144,16 @@ impl From<AttemptFailure> for Failure {
     }
 }
 
-/// A reused socket earns one retry on a fresh connection, and only while the body is not fully
-/// handed over and no byte of an answer came back: after the full send the upstream may hold the
-/// whole request, and after an answer byte it has started on it, so it is never asked twice. A
+/// A failed attempt earns one retry on a fresh connection in two cases. A reused HTTP/1.1 socket
+/// that closed while the body was not fully handed over and before any answer byte: after the
+/// full send the upstream may hold the whole request, and after an answer byte it has started on
+/// it, so it is never asked twice. An HTTP/2 stream the upstream never processed (RFC 9113
+/// section 8.7): refused, above a GOAWAY's last stream id, or never handed to the connection. A
 /// body that dropped a chunk past its replay prefix cannot be sent again from byte 0, so its
 /// failure is final and the client gets the cut.
 fn retryable(f: &AttemptFailure) -> bool {
-    f.reused && !f.handed_over && f.closed_early && !f.answer_bytes && f.replayable
+    f.replayable
+        && (f.unprocessed || (f.reused && !f.handed_over && f.closed_early && !f.answer_bytes))
 }
 
 /// A reused socket that closed after the whole body was handed over, before any answer byte:
@@ -767,10 +789,12 @@ impl UpstreamIo for TcpStream {}
 impl UpstreamIo for TlsStream<TcpStream> {}
 
 /// A socket that adds the length of every read to `read`, so an attempt can tell whether a byte
-/// of an answer came back before the socket failed.
+/// of an answer came back before the socket failed. With `first_read`, the socket's first bytes
+/// wake whoever waits on it: the HTTP/2 handshake waits there for the upstream's SETTINGS.
 struct CountedIo<T> {
     io: T,
     read: Arc<AtomicU64>,
+    first_read: Option<Arc<Notify>>,
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for CountedIo<T> {
@@ -784,7 +808,12 @@ impl<T: AsyncRead + Unpin> AsyncRead for CountedIo<T> {
         let polled = Pin::new(&mut this.io).poll_read(cx, buf);
         let got = buf.filled().len().saturating_sub(before);
         if got > 0 {
-            this.read.fetch_add(got as u64, Ordering::Relaxed);
+            let before = this.read.fetch_add(got as u64, Ordering::Relaxed);
+            if before == 0
+                && let Some(first) = &this.first_read
+            {
+                first.notify_one();
+            }
         }
         polled
     }
@@ -886,15 +915,39 @@ impl Sender {
         matches!(self, Sender::Http2(_))
     }
 
+    /// Sends one request. On HTTP/2 a failure says whether the request never reached the
+    /// connection: it closed or went away before it took the request.
     async fn send_request(
         &mut self,
         request: Request<AttemptBody>,
-    ) -> Result<Response<Incoming>, HyperError> {
+    ) -> Result<Response<Incoming>, SendFailure> {
         match self {
-            Sender::Http1(sender) => sender.send_request(request).await,
-            Sender::Http2(sender) => sender.send_request(request).await,
+            Sender::Http1(sender) => {
+                sender
+                    .send_request(request)
+                    .await
+                    .map_err(|error| SendFailure {
+                        error,
+                        unsent: false,
+                    })
+            }
+            Sender::Http2(sender) => {
+                sender
+                    .try_send_request(request)
+                    .await
+                    .map_err(|mut failed| SendFailure {
+                        unsent: failed.take_message().is_some(),
+                        error: failed.into_error(),
+                    })
+            }
         }
     }
+}
+
+/// A send that failed, and whether the request never left for the connection.
+struct SendFailure {
+    error: HyperError,
+    unsent: bool,
 }
 
 /// A connected socket's sender, the task that drives it, its pool permit and how it was dialled.
@@ -1557,6 +1610,23 @@ pub struct UpstreamClient {
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     resolver: Resolver,
     tls_deadline: Duration,
+    h2: H2Timing,
+}
+
+/// The HTTP/2 keep-alive ping interval and timeout, and the handshake deadline.
+#[derive(Debug, Clone, Copy)]
+struct H2Timing {
+    keep_alive_interval: Duration,
+    keep_alive_timeout: Duration,
+    handshake_deadline: Duration,
+}
+
+impl H2Timing {
+    const DEFAULT: H2Timing = H2Timing {
+        keep_alive_interval: H2_KEEP_ALIVE_INTERVAL,
+        keep_alive_timeout: H2_KEEP_ALIVE_TIMEOUT,
+        handshake_deadline: H2_HANDSHAKE_DEADLINE,
+    };
 }
 
 impl UpstreamClient {
@@ -1571,6 +1641,7 @@ impl UpstreamClient {
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
+            h2: H2Timing::DEFAULT,
         }
     }
 
@@ -1587,6 +1658,7 @@ impl UpstreamClient {
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
+            h2: H2Timing::DEFAULT,
         }
     }
 
@@ -1624,15 +1696,30 @@ impl UpstreamClient {
         self
     }
 
+    /// The same client pinging each HTTP/2 connection after `interval` without a read, and
+    /// closing it when no answer comes within `timeout`.
+    pub fn with_h2_keep_alive(mut self, interval: Duration, timeout: Duration) -> UpstreamClient {
+        self.h2.keep_alive_interval = interval;
+        self.h2.keep_alive_timeout = timeout;
+        self
+    }
+
+    /// The same client giving each HTTP/2 connection handshake `deadline`.
+    pub fn with_h2_handshake_deadline(mut self, deadline: Duration) -> UpstreamClient {
+        self.h2.handshake_deadline = deadline;
+        self
+    }
+
     /// The same client resolving host names through `resolver`.
     pub fn with_resolver(mut self, resolver: Resolver) -> UpstreamClient {
         self.resolver = resolver;
         self
     }
 
-    /// Sends one request upstream: one attempt, then one retry on a fresh, unpooled connection
-    /// when the failure says a reused socket died before the whole body was handed over and
-    /// before any answer byte, and the body still replays from byte 0.
+    /// Sends one request upstream: one attempt, then one retry when the body still replays from
+    /// byte 0 and either a reused socket died before the whole body was handed over and before
+    /// any answer byte (on a fresh, unpooled connection), or the upstream never processed the
+    /// HTTP/2 stream (through the pool, without the connection that failed it).
     pub async fn send(&self, req: UpstreamRequest) -> Result<UpstreamAnswer, Failure> {
         let first = match self.attempt(&req, false).await {
             Ok(answer) => return Ok(answer),
@@ -1650,8 +1737,12 @@ impl UpstreamClient {
             });
         }
         if retryable(&first) {
+            // An HTTP/2 stream the upstream never processed retries through the pool, so a burst
+            // of them leads or waits on one new dial; a stale HTTP/1.1 socket retries on a fresh,
+            // unpooled one.
+            let fresh = !first.unprocessed;
             return self
-                .attempt(&req, true)
+                .attempt(&req, fresh)
                 .await
                 .map(|mut answer| {
                     answer.attempts = 2;
@@ -1769,6 +1860,14 @@ impl UpstreamClient {
                 });
             }
             Sender::Http1(_) => host.http1_only = true,
+        }
+    }
+
+    /// Takes the shared connection whose task is `task` out of the pool: it refused a stream or
+    /// is going away, so the next request on the host dials instead of riding it.
+    fn evict_shared(&self, key: &str, task: tokio::task::Id) {
+        if let Some(host) = lock_pools(&self.pool).get_mut(key) {
+            host.shared.retain(|conn| conn.task.id() != task);
         }
     }
 
@@ -1909,24 +2008,18 @@ impl UpstreamClient {
                 ..dial_failure(FailureCode::EUpstream)
             })?;
         let read = Arc::new(AtomicU64::new(0));
+        let first_read = http2.then(|| Arc::new(Notify::new()));
         let io = CountedIo {
             io,
             read: Arc::clone(&read),
+            first_read: first_read.clone(),
         };
         let handshake_failed = |err: HyperError| AttemptFailure {
             trace: dial.trace(false, Phase::Send),
             ..dial_failure(classify(&err))
         };
-        let (sender, task) = if http2 {
-            let (sender, conn) = http2::Builder::new(TokioExecutor::new())
-                .timer(TokioTimer::new())
-                .handshake(TokioIo::new(io))
-                .await
-                .map_err(handshake_failed)?;
-            let task = tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            (Sender::Http2(sender), task.abort_handle())
+        let (sender, task) = if let Some(first_read) = first_read {
+            self.h2_handshake(io, &first_read, &dial).await?
         } else {
             let (sender, conn) = http1::handshake(TokioIo::new(io))
                 .await
@@ -1944,6 +2037,47 @@ impl UpstreamClient {
             read,
             stream: None,
         })
+    }
+
+    /// The HTTP/2 handshake on a dialled socket, with the receive windows and keep-alive pings
+    /// set: the client preface goes out, the connection task starts, and the upstream's first
+    /// frame must arrive before the deadline, or the dial fails with `ETIMEDOUT` and the task
+    /// ends.
+    async fn h2_handshake(
+        &self,
+        io: CountedIo<Box<dyn UpstreamIo>>,
+        first_read: &Notify,
+        dial: &Dial,
+    ) -> Result<(Sender, tokio::task::AbortHandle), AttemptFailure> {
+        let timed_out = || AttemptFailure {
+            trace: dial.trace(false, Phase::Send).toward(Target::Api),
+            ..dial_failure(FailureCode::ETimedOut)
+        };
+        let deadline = tokio::time::Instant::now() + self.h2.handshake_deadline;
+        let mut builder = http2::Builder::new(TokioExecutor::new());
+        builder
+            .timer(TokioTimer::new())
+            .initial_stream_window_size(H2_STREAM_WINDOW)
+            .initial_connection_window_size(H2_CONN_WINDOW)
+            .keep_alive_interval(self.h2.keep_alive_interval)
+            .keep_alive_timeout(self.h2.keep_alive_timeout)
+            .keep_alive_while_idle(true);
+        let (sender, conn) = tokio::time::timeout_at(deadline, builder.handshake(TokioIo::new(io)))
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|err| AttemptFailure {
+                trace: dial.trace(false, Phase::Send),
+                ..dial_failure(classify(&err))
+            })?;
+        let task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        // Aborts the connection task on every way out but a settled handshake.
+        let task = AttemptTask::new(task.abort_handle(), true);
+        tokio::time::timeout_at(deadline, first_read.notified())
+            .await
+            .map_err(|_| timed_out())?;
+        Ok((Sender::Http2(sender), task.release()))
     }
 
     /// Resolves the host, dials each address in turn and, for https, completes the TLS
@@ -2077,6 +2211,7 @@ impl UpstreamClient {
         // Any way out of this attempt but a healthy answer (an error, or the caller dropping the
         // future) ends an HTTP/1.1 connection's task. A shared connection carries other streams,
         // so one stream's end never ends it.
+        let conn_task = task.id();
         let task = AttemptTask::new(task, !shared);
         let total = match &req.body {
             RequestBody::Whole(bytes) => bytes.len() as u64,
@@ -2144,11 +2279,13 @@ impl UpstreamClient {
                 }
             };
             match first {
-                Some(answer) => answer.map_err(|err| hyper_failure(&err, &dial, reused, &handed)),
+                Some(answer) => {
+                    answer.map_err(|failed| hyper_failure(&failed, &dial, reused, &handed, shared))
+                }
                 // The last byte is out: the head's arrival ends a fresh idle budget.
                 None => match tokio::time::timeout(self.idle, head.as_mut()).await {
                     Ok(Ok(answer)) => Ok(answer),
-                    Ok(Err(err)) => Err(hyper_failure(&err, &dial, reused, &handed)),
+                    Ok(Err(failed)) => Err(hyper_failure(&failed, &dial, reused, &handed, shared)),
                     Err(_) => Err(timeout_failure(&dial, reused, &handed)),
                 },
             }
@@ -2165,6 +2302,9 @@ impl UpstreamClient {
                 // aborts when it drops here.
                 failure.replayable = replayable(&req.body);
                 failure.answer_bytes = read.load(Ordering::Relaxed) > read_before;
+                if failure.unprocessed {
+                    self.evict_shared(key, conn_task);
+                }
                 return Err(failure);
             }
         };
@@ -2423,28 +2563,56 @@ fn dial_failure(code: FailureCode) -> AttemptFailure {
         handed_over: false,
         closed_early: false,
         answer_bytes: false,
+        unprocessed: false,
         replayable: false,
     }
 }
 
-/// The attempt verdict for a transport error: the socket went away when hyper says the message
-/// was incomplete or canceled, or the code is a reset or a broken pipe. A timeout, a refused
-/// connection and a certificate failure are never a closed socket. The failure starts
-/// non-replayable and `drive` sets `replayable` once the attempt's pump has ended.
-fn hyper_failure(err: &HyperError, dial: &Dial, reused: bool, handed: &Handed) -> AttemptFailure {
+/// The attempt verdict for a transport error. On HTTP/1.1 the socket went away when hyper says
+/// the message was incomplete or canceled, or the code is a reset or a broken pipe; a timeout, a
+/// refused connection and a certificate failure are never a closed socket. On a shared HTTP/2
+/// connection only a stream the upstream never processed can be sent again; every other error is
+/// final. The failure starts non-replayable and `drive` sets `replayable` once the attempt's pump
+/// has ended.
+fn hyper_failure(
+    failed: &SendFailure,
+    dial: &Dial,
+    reused: bool,
+    handed: &Handed,
+    shared: bool,
+) -> AttemptFailure {
+    let err = &failed.error;
     let code = classify(err);
     AttemptFailure {
         code,
         trace: dial.trace(reused, silent_phase(handed)),
         reused,
         handed_over: handed.is_marked(),
-        closed_early: err.is_incomplete_message()
-            || err.is_canceled()
-            || code == FailureCode::EConnReset
-            || code == FailureCode::EPipe,
+        closed_early: !shared
+            && (err.is_incomplete_message()
+                || err.is_canceled()
+                || code == FailureCode::EConnReset
+                || code == FailureCode::EPipe),
         answer_bytes: false,
+        unprocessed: shared && (failed.unsent || h2_unprocessed(err)),
         replayable: false,
     }
+}
+
+/// Whether the upstream said it never processed an HTTP/2 stream: it reset the stream with
+/// `REFUSED_STREAM`, or the stream is above the last stream id of a GOAWAY it sent, which h2
+/// reports as a GOAWAY error from the remote. A GOAWAY the client itself raised is not one.
+fn h2_unprocessed(err: &HyperError) -> bool {
+    let mut source = err.source();
+    while let Some(current) = source {
+        if let Some(h2) = current.downcast_ref::<h2::Error>() {
+            return h2.is_remote()
+                && (h2.is_go_away()
+                    || (h2.is_reset() && h2.reason() == Some(h2::Reason::REFUSED_STREAM)));
+        }
+        source = current.source();
+    }
+    false
 }
 
 /// Silence is never a closed socket: no retry rides on a timeout. The failure starts
@@ -2457,6 +2625,7 @@ fn timeout_failure(dial: &Dial, reused: bool, handed: &Handed) -> AttemptFailure
         handed_over: handed.is_marked(),
         closed_early: false,
         answer_bytes: false,
+        unprocessed: false,
         replayable: false,
     }
 }
@@ -2471,6 +2640,7 @@ fn upload_stall(dial: &Dial, reused: bool) -> AttemptFailure {
         handed_over: false,
         closed_early: false,
         answer_bytes: false,
+        unprocessed: false,
         replayable: false,
     }
 }

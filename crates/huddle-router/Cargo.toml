@@ -15,6 +15,7 @@ huddle-history.workspace = true
 huddle-sessions.workspace = true
 tokio.workspace = true
 hyper.workspace = true
+h2.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
 rustls.workspace = true

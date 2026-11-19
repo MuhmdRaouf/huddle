@@ -1,6 +1,5 @@
 //! A scripted HTTP and TLS upstream that records what it receives.
 
-use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
@@ -65,6 +64,22 @@ pub enum Step {
     /// before any body byte is read, then ends its side of the socket and drops what the peer
     /// still sends until the peer closes.
     PartialHeadThenClose,
+    /// HTTP/2 only: answers `200 ok`, then shuts the connection down gracefully with GOAWAY;
+    /// streams already started finish, new ones are refused.
+    GoAwayAfterAnswer,
+    /// HTTP/2 only: sends a `200` event-stream head, then GOAWAY, and holds the body open until
+    /// the client leaves: the connection stays up but takes no new stream.
+    GoAwayDuringAnswer,
+    /// HTTP/2 only: reads the whole body, then resets the stream with `REFUSED_STREAM`.
+    RefuseStream,
+    /// HTTP/2 only: reads the whole body, then resets the stream with `INTERNAL_ERROR`.
+    ResetStream,
+    /// HTTP/2 only: reads the whole body, sends GOAWAY whose last stream id covers this stream,
+    /// then closes the connection before any answer head.
+    GoAwayCoveringThenClose,
+    /// HTTP/2 only: answers `200 ok`, then never reads the connection again, so pings go
+    /// unanswered while the socket stays open.
+    AnswerThenGoSilent,
 }
 
 impl Step {
@@ -246,7 +261,9 @@ impl FakeUpstream {
 
     /// A TLS server like `start_tls` that offers `h2` and `http/1.1` by ALPN and serves the
     /// protocol each connection settles on. It runs `Step::Answer`, `Sse`, `SseHeadThenSilence`,
-    /// `SseChunkThenSilence` and `ReadAllThenHold`; any other step answers 501.
+    /// `ReadAllThenHold`, `SseChunkThenSilence`, `GoAwayAfterAnswer`, `GoAwayDuringAnswer`,
+    /// `GoAwayCoveringThenClose`, `RefuseStream`, `ResetStream` and `AnswerThenGoSilent`; any other
+    /// step answers 501.
     pub async fn start_tls_h2<F>(plan: F) -> FakeUpstream
     where
         F: Fn(usize, usize) -> Step + Send + Sync + 'static,
@@ -257,7 +274,20 @@ impl FakeUpstream {
         };
         let mut config = (*config).clone();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        start_h2_server(Box::new(plan), Arc::new(config), der)
+        start_h2_server(Box::new(plan), Arc::new(config), der, H2Mode::Serve)
+    }
+
+    /// A TLS server that settles on `h2` by ALPN and then never reads or writes a byte: no
+    /// HTTP/2 settings, no answer. The socket stays open until the server stops.
+    pub async fn start_tls_h2_silent() -> FakeUpstream {
+        start_h2_only(H2Mode::Silent)
+    }
+
+    /// A TLS server that settles on `h2` by ALPN, sends its SETTINGS, reads each request to its
+    /// end and records it, then sends a DATA frame on stream 0, a protocol error that makes the
+    /// client's own h2 end the connection before any answer head.
+    pub async fn start_tls_h2_broken_frame() -> FakeUpstream {
+        start_h2_only(H2Mode::BrokenFrame)
     }
 
     /// The ALPN protocol each connection settled on, in connection order; an empty string for a
@@ -698,6 +728,17 @@ fn run_step<S: Read + Write>(
             Ok(false)
         }
         Step::ReadAllThenClose => Ok(false),
+        // HTTP/2-only steps: an HTTP/1.1 connection answers 501 and closes.
+        Step::GoAwayAfterAnswer
+        | Step::GoAwayDuringAnswer
+        | Step::RefuseStream
+        | Step::ResetStream
+        | Step::GoAwayCoveringThenClose
+        | Step::AnswerThenGoSilent => {
+            write_head(stream, 501, &[], Some(0))?;
+            stream.flush()?;
+            Ok(false)
+        }
         Step::PartialHeadThenClose => {
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-")?;
             stream.flush()?;
@@ -781,13 +822,44 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// What an h2-only fake does on each connection.
+#[derive(Clone, Copy)]
+enum H2Mode {
+    /// Serves each request as its step says.
+    Serve,
+    /// Never reads or writes a byte after TLS.
+    Silent,
+    /// Records the request, then breaks the protocol.
+    BrokenFrame,
+}
+
+fn start_h2_only(mode: H2Mode) -> FakeUpstream {
+    let (config, der) = match tls_config() {
+        Ok(pair) => pair,
+        Err(err) => panic!("fake tls upstream: {err}"),
+    };
+    let mut config = (*config).clone();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    start_h2_server(
+        Box::new(|_, _| Step::answer(501, "")),
+        Arc::new(config),
+        der,
+        mode,
+    )
+}
+
 /// How long a held h2 stream or a silent answer waits before the fake lets it go.
 const H2_HOLD: Duration = Duration::from_secs(30);
 
 /// The one event `Step::SseChunkThenSilence` sends.
 const SILENT_EVENT: &str = "data: hi\n\n";
 
-fn start_h2_server(plan: Box<Plan>, config: Arc<ServerConfig>, ca_der: Vec<u8>) -> FakeUpstream {
+fn start_h2_server(
+    plan: Box<Plan>,
+    config: Arc<ServerConfig>,
+    ca_der: Vec<u8>,
+    mode: H2Mode,
+) -> FakeUpstream {
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(listener) => listener,
         Err(err) => panic!("fake upstream bind: {err}"),
@@ -820,14 +892,14 @@ fn start_h2_server(plan: Box<Plan>, config: Arc<ServerConfig>, ca_der: Vec<u8>) 
         else {
             return;
         };
-        runtime.block_on(accept_h2(listener, accepting, acceptor));
+        runtime.block_on(accept_h2(listener, accepting, acceptor, mode));
     });
     FakeUpstream { inner }
 }
 
 /// Accepts until the server stops; each connection runs on its own task, which the runtime ends
 /// when this loop returns.
-async fn accept_h2(listener: TcpListener, inner: Weak<Inner>, acceptor: TlsAcceptor) {
+async fn accept_h2(listener: TcpListener, inner: Weak<Inner>, acceptor: TlsAcceptor, mode: H2Mode) {
     let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
         return;
     };
@@ -852,6 +924,7 @@ async fn accept_h2(listener: TcpListener, inner: Weak<Inner>, acceptor: TlsAccep
             Weak::clone(&inner),
             conn,
             acceptor.clone(),
+            mode,
         ));
     }
 }
@@ -861,11 +934,23 @@ async fn serve_h2_connection(
     inner: Weak<Inner>,
     conn: usize,
     acceptor: TlsAcceptor,
+    mode: H2Mode,
 ) {
     let _ = stream.set_nodelay(true);
     let Ok(tls) = acceptor.accept(stream).await else {
         return;
     };
+    match mode {
+        H2Mode::Serve => {}
+        H2Mode::Silent => {
+            // Holds the socket open with nothing read or written; the runtime ends this task.
+            std::future::pending::<()>().await;
+        }
+        H2Mode::BrokenFrame => {
+            let _ = break_h2(tls, &inner, conn).await;
+            return;
+        }
+    }
     let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
     let is_h2 = alpn.as_deref() == Some(b"h2".as_slice());
     let protocol = alpn
@@ -879,20 +964,101 @@ async fn serve_h2_connection(
             .push((conn, protocol));
     }
     let count = Arc::new(AtomicUsize::new(0));
+    let (control, mut actions) = mpsc::unbounded_channel();
     let service = service_fn(move |req| {
         let number = count.fetch_add(1, Ordering::SeqCst) + 1;
-        answer_h2(req, Weak::clone(&inner), conn, number)
+        answer_h2(req, Weak::clone(&inner), conn, number, control.clone())
     });
-    let io = TokioIo::new(tls);
+    let muted = Arc::new(AtomicBool::new(false));
+    let io = TokioIo::new(Mutable {
+        io: tls,
+        muted: Arc::clone(&muted),
+    });
     if is_h2 {
-        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-            .serve_connection(io, service)
-            .await;
+        let builder = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+        let mut serving = std::pin::pin!(builder.serve_connection(io, service));
+        loop {
+            tokio::select! {
+                _ = serving.as_mut() => return,
+                Some(action) = actions.recv() => match action {
+                    ConnAction::GoAway => serving.as_mut().graceful_shutdown(),
+                    ConnAction::GoAwayThenClose => {
+                        // GOAWAY names the open stream as processed; after the final GOAWAY has
+                        // gone out, the socket drops with the stream unanswered.
+                        serving.as_mut().graceful_shutdown();
+                        tokio::select! {
+                            _ = serving.as_mut() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        }
+                        return;
+                    }
+                    ConnAction::Mute => muted.store(true, Ordering::SeqCst),
+                },
+            }
+        }
     } else {
         let _ = hyper::server::conn::http1::Builder::new()
             .serve_connection(io, service)
             .await;
     }
+}
+
+/// The h2 frame types and flags `break_h2` reads.
+const FRAME_DATA: u8 = 0x0;
+const FRAME_HEADERS: u8 = 0x1;
+const FLAG_END_STREAM: u8 = 0x1;
+
+/// Speaks just enough raw HTTP/2 to take one request: sends an empty SETTINGS frame, reads the
+/// client preface and frames until a stream ends, records it, then writes a DATA frame on
+/// stream 0, which RFC 9113 makes a connection error, and holds the socket open.
+async fn break_h2<S>(mut tls: S, inner: &Weak<Inner>, conn: usize) -> io::Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // An empty SETTINGS frame: length 0, type 0x4, no flags, stream 0.
+    tls.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]).await?;
+    tls.flush().await?;
+    let mut preface = [0u8; 24];
+    tls.read_exact(&mut preface).await?;
+    let received_at = Instant::now();
+    loop {
+        let mut head = [0u8; 9];
+        tls.read_exact(&mut head).await?;
+        let len = usize::from(head[0]) << 16 | usize::from(head[1]) << 8 | usize::from(head[2]);
+        let mut payload = vec![0u8; len];
+        tls.read_exact(&mut payload).await?;
+        let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
+        let ends = head[4] & FLAG_END_STREAM != 0;
+        if stream != 0 && ends && (head[3] == FRAME_DATA || head[3] == FRAME_HEADERS) {
+            break;
+        }
+    }
+    if let Some(alive) = inner.upgrade() {
+        alive
+            .requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Recorded {
+                method: String::new(),
+                path: String::new(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                raw: Vec::new(),
+                complete: true,
+                aborted: false,
+                body_error: None,
+                received_at,
+                first_body_byte_at: None,
+                connection: conn,
+            });
+    }
+    // DATA on stream 0, one byte of payload.
+    tls.write_all(&[0, 0, 1, FRAME_DATA, 0, 0, 0, 0, 0, b'x'])
+        .await?;
+    tls.flush().await?;
+    std::future::pending::<()>().await;
+    Ok(())
 }
 
 /// Records one request with its whole body, then answers it as its step says.
@@ -901,7 +1067,8 @@ async fn answer_h2(
     inner: Weak<Inner>,
     conn: usize,
     number: usize,
-) -> Result<Response<FakeBody>, Infallible> {
+    control: mpsc::UnboundedSender<ConnAction>,
+) -> Result<Response<FakeBody>, h2::Error> {
     let Some(alive) = inner.upgrade() else {
         return Ok(status_only(503));
     };
@@ -953,7 +1120,78 @@ async fn answer_h2(
     };
     // A held answer must not keep the server alive past its last handle.
     drop(alive);
-    Ok(respond_h2(step, inner, index).await)
+    match step {
+        Step::RefuseStream => Err(h2::Error::from(h2::Reason::REFUSED_STREAM)),
+        Step::ResetStream => Err(h2::Error::from(h2::Reason::INTERNAL_ERROR)),
+        Step::GoAwayCoveringThenClose => {
+            let _ = control.send(ConnAction::GoAwayThenClose);
+            // The connection closes under this stream before it answers.
+            tokio::time::sleep(H2_HOLD).await;
+            Ok(status_only(503))
+        }
+        Step::GoAwayAfterAnswer => {
+            let _ = control.send(ConnAction::GoAway);
+            Ok(respond_h2(Step::answer(200, "ok"), inner, index).await)
+        }
+        Step::GoAwayDuringAnswer => {
+            let _ = control.send(ConnAction::GoAway);
+            Ok(respond_h2(Step::SseHeadThenSilence, inner, index).await)
+        }
+        Step::AnswerThenGoSilent => {
+            let _ = control.send(ConnAction::Mute);
+            Ok(respond_h2(Step::answer(200, "ok"), inner, index).await)
+        }
+        step => Ok(respond_h2(step, inner, index).await),
+    }
+}
+
+/// What a stream's step asks of its whole HTTP/2 connection.
+enum ConnAction {
+    /// Start a graceful shutdown: GOAWAY, then close once the open streams end.
+    GoAway,
+    /// GOAWAY covering the open streams, then close the socket with them unanswered.
+    GoAwayThenClose,
+    /// Stop reading the connection; writes still go out.
+    Mute,
+}
+
+/// A connection whose reads stop for good once `muted` is set: a read then stays pending and
+/// never wakes, as if the peer went silent.
+struct Mutable<T> {
+    io: T,
+    muted: Arc<AtomicBool>,
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Mutable<T> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.muted.load(Ordering::SeqCst) {
+            return Poll::Pending;
+        }
+        Pin::new(&mut this.io).poll_read(cx, buf)
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Mutable<T> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
 }
 
 /// An error and its sources, joined with ": ".

@@ -698,6 +698,7 @@ name = "huddle-router"
 version = "0.0.9"
 dependencies = [
  "flate2",
+ "h2",
  "http-body-util",
  "huddle-catalog",
  "huddle-config",
@@ -747,6 +748,7 @@ dependencies = [
 name = "huddle-testkit"
 version = "0.0.9"
 dependencies = [
+ "h2",
  "http-body-util",
  "hyper",
  "hyper-util",
