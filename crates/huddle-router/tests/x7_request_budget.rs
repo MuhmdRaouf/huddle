@@ -111,10 +111,10 @@ const HELD: usize = 10;
 const SETTLE_GAP: Duration = Duration::from_millis(20);
 
 // Caps the allocations of one whole request over the counted runtime (warm-up excluded):
-// measured 127 (three runs: 126, 127, 126); 10% over would be 140, and the guard holds
-// at 130 so the budget never loosens. The guard's requests are Claude models on a router
-// with no lane, so the route decision costs nothing here; `x51_route_table` guards the
-// decision itself.
+// measured 127 to 129 (40 readings on `feat/next`: lowest 127, median 129, highest 129);
+// 10% over would be 140, and the guard holds at 130 so the budget never loosens. The
+// guard's requests are Claude models on a router with no lane, so the route decision costs
+// nothing here; `x51_route_table` guards the decision itself.
 const BUDGET_ALLOCATIONS_PER_REQUEST: usize = 130;
 // Caps the allocations of one whole lane request over the counted runtime (warm-up
 // excluded): the request model `glm-5.3` travels through the zai lane to its own fake:
@@ -262,7 +262,8 @@ fn runtime() -> tokio::runtime::Runtime {
 
 // The router on its own plain thread with a current-thread runtime: one scheduler, no
 // work stealing and no blocking-pool threads, so the allocations of a request land on one
-// flagged thread.
+// flagged thread. A `spawn_blocking` call runs on a blocking-pool thread that is never
+// flagged, so its allocations are not counted.
 struct RouterThread {
     rig: Rig,
     // Whether the router thread was flagged as counted when it ran the setup.
@@ -610,14 +611,26 @@ fn per_request_allocations(connection: ConnectionLine) -> usize {
         println!("allocations per request with {connection:?}: {per_request}");
         per_request
     };
-    lowest_of(3, &mut run)
+    lowest_of(ARM_RUNS, &mut run)
 }
 
-// Two runs of the same request differ by one allocation from scheduling alone (118 and 119
-// with no header); a `Vec` plus a header name costs two or more.
+// The runs whose lowest reading stands for an arm; each run reads the lowest of `PHASES`
+// phases, so an arm's reading is the minimum over `ARM_RUNS * PHASES` phases.
+const ARM_RUNS: usize = 5;
+
+// The smallest regression the x122 tests guard: a `Vec` plus a header name costs two or
+// more allocations per request.
+const CONNECTION_REGRESSION: usize = 2;
+
+// Two minimums agree when they differ by less than the regression a test guards: noise
+// moves a minimum by one at most, a regression moves it by `regression` or more.
+fn agrees(old_min: usize, new_min: usize, regression: usize) -> bool {
+    new_min.abs_diff(old_min) < regression
+}
+
 fn assert_same_cost(with_header: usize, none: usize) {
     assert!(
-        with_header.abs_diff(none) <= 1,
+        agrees(with_header, none, CONNECTION_REGRESSION),
         "with the header {with_header}, without {none}"
     );
 }
@@ -636,6 +649,16 @@ fn x122_a_connection_token_list_allocates_as_much_as_none() {
     let listed = per_request_allocations(Some("keep-alive, x-hop"));
     let none = per_request_allocations(None);
     assert_same_cost(listed, none);
+}
+
+#[test]
+fn x151_noise_never_fails_and_a_regression_always_does() {
+    assert!(agrees(127, 127, 2));
+    assert!(agrees(127, 128, 2));
+    assert!(agrees(128, 127, 2));
+    assert!(!agrees(127, 129, 2));
+    assert!(!agrees(127, 131, 2));
+    assert!(!agrees(131, 127, 2));
 }
 
 #[test]
@@ -973,7 +996,8 @@ fn write_answer(stream: &mut TcpStream, plan: AnswerPlan, frames: &[String]) -> 
 }
 
 // Serves `plan` on every request of every connection, on plain threads that are never
-// counted; returns its url. The threads end with their connections.
+// counted; returns its url. The connection threads end with their connections; the accept
+// thread lives until the process ends.
 fn start_answer_fake(plan: AnswerPlan) -> String {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind fake");
     let port = listener.local_addr().expect("fake addr").port();
