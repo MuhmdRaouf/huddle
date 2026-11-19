@@ -5,10 +5,9 @@
 //! request per pooled socket. One request is one attempt on a pooled or fresh connection,
 //! retried once on a fresh connection when a reused socket died before the whole body was
 //! handed over, or when the upstream never processed the HTTP/2 stream; the body goes out in
-//! small frames so the last-byte moment is known; transport
-//! failures carry errno-style codes. The proxy environment applies: a target whose proxy
-//! variable names a proxy rides a CONNECT tunnel, and a value naming huddle-router itself is no
-//! proxy.
+//! small frames so the last-byte moment is known; transport failures carry errno-style codes.
+//! The proxy environment applies: a target whose proxy variable names a proxy rides a CONNECT
+//! tunnel, and a value naming huddle-router itself is no proxy.
 
 use std::collections::{HashMap, VecDeque};
 use std::error::Error as StdError;
@@ -293,14 +292,15 @@ pub const SEND_WINDOW: u64 = 256 * 1024;
 pub const MAX_BUF_SIZE: usize = 8192 + 4096 * 100;
 /// The most one read from a client connection hands `push` as one chunk: `2 * MAX_BUF_SIZE`.
 /// `max_buf_size` caps only what hyper reserves before a read (`poll_read_from_io` reserves
-/// `min(next, max - len)`), and the read then fills all the spare capacity of the buffer
-/// (`read_buf.chunk_mut()`, hyper 1.12.0 `proto/h1/io.rs`). `BytesMut::reserve_inner` (bytes 1.12.1
-/// `bytes_mut.rs`) reclaims the whole earlier allocation of a unique buffer or doubles it, so the
+/// `min(next, max - len)`, which doubles the buffer only below `max_buf_size`), and the read then
+/// fills all the spare capacity of the buffer (`read_buf.chunk_mut()`, hyper 1.12.0
+/// `proto/h1/io.rs`). `BytesMut::reserve_inner` (bytes 1.12.1 `bytes_mut.rs`) reclaims the whole earlier allocation of a unique buffer or doubles it, so the
 /// spare capacity stays under one more `MAX_BUF_SIZE`. The test
 /// `x139_the_read_chunk_bound_matches_the_pinned_hyper_and_bytes` fails when either version in
 /// `Cargo.lock` changes, so this proof is read again on an upgrade.
 /// The worst case one in-flight upload holds is `REPLAY_PREFIX + SEND_WINDOW +
 /// UPLOAD_READ_CHUNK_MAX` = 2,146,304 B.
+/// The TLS and chunked paths read into the same buffer, so the bound holds for them too.
 pub const UPLOAD_READ_CHUNK_MAX: usize = 2 * MAX_BUF_SIZE;
 
 struct StreamState {
@@ -1112,7 +1112,6 @@ fn push_idle(
     }
     let host = pools.entry(key).or_insert_with(HostPool::new);
     host.idle.push(conn);
-    host.idle.sort_by_key(|conn| conn.returned_at);
     while host.idle.len() > cap {
         host.idle.remove(0);
     }
@@ -2080,7 +2079,7 @@ impl UpstreamClient {
         Ok((Sender::Http2(sender), task.release()))
     }
 
-    /// Resolves the host, dials each address in turn and, for https, completes the TLS
+    /// Resolves the host, races its addresses and, for https, completes the TLS
     /// handshake, timing each phase. The flag says whether TLS settled on `h2`, which only an
     /// `offer_http2` dial can.
     async fn connect(
@@ -2108,7 +2107,7 @@ impl UpstreamClient {
                 tcp
             }
         };
-        trace = dial.trace(false, Phase::Tls);
+        trace = dial.trace(false, Phase::Tls).toward(Target::Api);
         if !is_tls {
             return Ok((Box::new(tcp), dial, false));
         }
@@ -2134,7 +2133,7 @@ impl UpstreamClient {
             .await
             .map_err(|_| DialError {
                 error: io::Error::new(ErrorKind::TimedOut, "the TLS handshake timed out"),
-                trace: trace.toward(Target::Api),
+                trace,
             })?
             .map_err(|error| DialError { error, trace })?;
         dial.tls_ms = Some(elapsed_ms(started));

@@ -79,6 +79,29 @@ impl Conn {
     }
 }
 
+/// The address family of a dialled peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    V4,
+    V6,
+}
+
+impl Family {
+    pub fn of(address: SocketAddr) -> Family {
+        match address {
+            SocketAddr::V4(_) => Family::V4,
+            SocketAddr::V6(_) => Family::V6,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Family::V4 => "v4",
+            Family::V6 => "v6",
+        }
+    }
+}
+
 /// What a dial was for: the Anthropic API, or something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -153,7 +176,17 @@ impl Trace {
 
     /// The log suffix: `phase=connect peer=1.2.3.4:443 conn=fresh dns_ms=4`.
     pub fn line(&self) -> String {
-        let peer = self.peer.map_or_else(|| "-".to_owned(), |p| p.to_string());
+        self.render(true)
+    }
+
+    /// The log suffix with the peer's address left out; `family=` still names its family.
+    pub fn line_hiding_peer(&self) -> String {
+        self.render(false)
+    }
+
+    fn render(&self, show_peer: bool) -> String {
+        let shown = self.peer.filter(|_| show_peer);
+        let peer = shown.map_or_else(|| "-".to_owned(), |p| p.to_string());
         let mut out = format!(
             "phase={} peer={peer} conn={}",
             self.phase.as_str(),
@@ -172,11 +205,7 @@ impl Trace {
             out.push_str(&format!(" stalled={}", side.as_str()));
         }
         if let Some(target) = self.target {
-            let family = match self.peer {
-                Some(SocketAddr::V4(_)) => "v4",
-                Some(SocketAddr::V6(_)) => "v6",
-                None => "-",
-            };
+            let family = self.peer.map_or("-", |p| Family::of(p).as_str());
             out.push_str(&format!(" target={} family={family}", target.as_str()));
         }
         out

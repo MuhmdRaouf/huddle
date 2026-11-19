@@ -1068,19 +1068,18 @@ fn events_noted(inner: Logger, live: &Arc<LiveState>) -> Logger {
 
 /// The pre-dial a decrypted tunnel starts: one connection to `target`, pooled for the first
 /// request. A handshake that hits its deadline writes one line with the phase and the target
-/// and no host, address or query.
+/// and the peer's family, never a host, address or query.
 pub fn warm_api(client: Arc<UpstreamClient>, target: Uri, log: Logger) -> Warm {
     Arc::new(move || {
+        if client.idle_sockets(&target) > 0 {
+            return;
+        }
         let (client, target, log) = (Arc::clone(&client), target.clone(), Arc::clone(&log));
         tokio::spawn(async move {
             if let WarmEnd::GaveUp(trace) = client.warm(&target).await {
-                let trace = Trace {
-                    peer: None,
-                    ..trace
-                };
                 log(format!(
                     "huddle-router: api pre-dial gave up (ETIMEDOUT) {}",
-                    trace.line()
+                    trace.line_hiding_peer()
                 ));
             }
         });

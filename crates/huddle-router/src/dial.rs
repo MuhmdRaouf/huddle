@@ -23,7 +23,7 @@ pub const STAGGER: Duration = Duration::from_millis(250);
 /// A boxed future, the return type of a resolver.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// Why a dial ended: the last error and the last address an attempt was started for.
+/// Why a dial ended: the last attempt's error and the address that attempt dialled.
 #[derive(Debug)]
 pub struct DialFailure {
     pub error: io::Error,
@@ -72,6 +72,8 @@ where
         let Some(addr) = remaining.next() else {
             return false;
         };
+        // A failed attempt overwrites this with its own address; it stands only when an attempt
+        // ends in a `JoinError`, which names no address.
         failure.last = Some(addr);
         let dialling = connect(addr);
         running.spawn(async move {
@@ -97,8 +99,9 @@ where
                 start(&mut running, &mut failure);
             }
             Some(Some(Ok((addr, Ok(tcp))))) => return Ok((tcp, addr)),
-            Some(Some(Ok((_, Err(error))))) => {
+            Some(Some(Ok((failed, Err(error))))) => {
                 failure.error = error;
+                failure.last = Some(failed);
                 start(&mut running, &mut failure);
             }
             Some(Some(Err(joined))) => {
