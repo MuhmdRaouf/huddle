@@ -34,6 +34,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -87,13 +88,15 @@ fn serial() -> MutexGuard<'static, ()> {
 const WARMUPS: usize = 1;
 // Requests per measurement phase.
 const REQUESTS: usize = 50;
+// Phases per measurement; each reading is the lowest of them.
+const PHASES: usize = 5;
 // Answer frames per request: the second phase sends twice as many.
 const FRAMES: usize = 20;
 const DOUBLE_FRAMES: usize = 40;
 // Requests held open at once for the alive-task count.
 const HELD: usize = 10;
-// How long per-request teardown settles before a phase count is read.
-const SETTLE: Duration = Duration::from_millis(100);
+// The gap between the two reads that tell the counter has stopped moving.
+const SETTLE_GAP: Duration = Duration::from_millis(20);
 
 // Caps the allocations of one whole request over the counted runtime (warm-up excluded):
 // measured 127 (three runs: 126, 127, 126); 10% over would be 140, and the guard holds
@@ -239,6 +242,61 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("router runtime")
 }
 
+// The router on its own plain thread with a current-thread runtime: one scheduler, no
+// work stealing and no blocking-pool threads, so the allocations of a request land on one
+// flagged thread.
+struct RouterThread {
+    rig: Rig,
+    // Whether the router thread was flagged as counted when it ran the setup.
+    counted: bool,
+    handle: thread::JoinHandle<()>,
+}
+
+const THREAD_WAIT: Duration = Duration::from_secs(10);
+
+fn run_router_thread<F, Fut>(setup: F) -> RouterThread
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Rig>,
+{
+    let (sender, receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        COUNTED.with(|flag| flag.set(true));
+        let rt = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("router runtime");
+        rt.block_on(async {
+            let rig = setup().await;
+            let mut stopped = rig.stop.subscribe();
+            let _ = sender.send((rig, COUNTED.with(Cell::get)));
+            let _ = stopped.wait_for(|stop| *stop).await;
+        });
+    });
+    let (rig, counted) = receiver
+        .recv_timeout(THREAD_WAIT)
+        .expect("the router thread starts");
+    RouterThread {
+        rig,
+        counted,
+        handle,
+    }
+}
+
+// Sends stop and joins the router thread within `THREAD_WAIT`.
+fn stop_router_thread(router: RouterThread) {
+    let _ = router.rig.stop.send(true);
+    let deadline = Instant::now() + THREAD_WAIT;
+    while !router.handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        router.handle.is_finished(),
+        "the router thread did not stop"
+    );
+    router.handle.join().expect("router thread");
+}
+
 // The `Connection` header line a request carries; `None` sends no such header.
 type ConnectionLine = Option<&'static str>;
 
@@ -315,7 +373,89 @@ fn frame(index: usize) -> String {
     )
 }
 
-// Runs the warm-up and the two phases over `model`; returns (per request, per frame).
+// Returns once two reads of the counter `SETTLE_GAP` apart match: the teardown of the last
+// request has finished, however long it takes.
+fn settle() {
+    let deadline = Instant::now() + THREAD_WAIT;
+    let mut last = ALLOCS.load(Relaxed);
+    while Instant::now() < deadline {
+        thread::sleep(SETTLE_GAP);
+        let now = ALLOCS.load(Relaxed);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+    panic!("the allocation counter never settled");
+}
+
+// An answer cut short reads fewer bytes and so fewer allocations, and the lowest phase
+// would keep it: every answer of a phase must hold all `frames` frames, the last one
+// whole.
+fn post_whole(port: u16, body: &str, connection: ConnectionLine, frames: usize) {
+    let out = post(port, body, connection);
+    let found = out.windows(6).filter(|window| window == b"data: ").count();
+    let last = format!("x{}\"", frames - 1);
+    assert!(
+        out.starts_with(b"HTTP/1.1 200")
+            && found == frames
+            && out
+                .windows(last.len())
+                .any(|window| window == last.as_bytes()),
+        "answer holds {found} of {frames} frames, last marker {last}: {}",
+        String::from_utf8_lossy(&out[..out.len().min(120)])
+    );
+}
+
+// Runs `REQUESTS` requests whose answers hold `frames` frames each and returns the
+// allocations of the router thread meanwhile.
+fn count_phase(
+    port: u16,
+    rows: &Collect,
+    connection: ConnectionLine,
+    body: &str,
+    sent: usize,
+    frames: usize,
+) -> usize {
+    ALLOCS.store(0, Relaxed);
+    for _ in 0..REQUESTS {
+        post_whole(port, body, connection, frames);
+    }
+    wait_rows(rows, WARMUPS + sent + REQUESTS);
+    settle();
+    ALLOCS.load(Relaxed)
+}
+
+// The lowest count of `PHASES` phases that start after `sent` requests. A phase's cost is
+// its true cost plus what the answer's socket reads add: the answer arrives in a varying
+// number of reads, each read can grow a buffer, and timing only ever adds allocations. The
+// minimum is the true cost, and a real regression of one allocation per request raises
+// the minimum too, so the guard keeps its strength.
+fn lowest_phase(
+    port: u16,
+    rows: &Collect,
+    connection: ConnectionLine,
+    body: &str,
+    sent: usize,
+    frames: usize,
+) -> usize {
+    (0..PHASES)
+        .map(|phase| {
+            count_phase(
+                port,
+                rows,
+                connection,
+                body,
+                sent + phase * REQUESTS,
+                frames,
+            )
+        })
+        .min()
+        .unwrap_or(0)
+}
+
+// Runs the warm-up and the two sets of phases over `model`; returns (per request, per
+// frame).
 fn allocation_counts(
     port: u16,
     rows: &Collect,
@@ -325,23 +465,17 @@ fn allocation_counts(
     let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
     post_ok(port, &body, connection);
     wait_rows(rows, WARMUPS);
-    thread::sleep(SETTLE);
+    settle();
 
-    ALLOCS.store(0, Relaxed);
-    for _ in 0..REQUESTS {
-        post_ok(port, &body, connection);
-    }
-    wait_rows(rows, WARMUPS + REQUESTS);
-    thread::sleep(SETTLE);
-    let with_m = ALLOCS.load(Relaxed);
-
-    ALLOCS.store(0, Relaxed);
-    for _ in 0..REQUESTS {
-        post_ok(port, &body, connection);
-    }
-    wait_rows(rows, WARMUPS + 2 * REQUESTS);
-    thread::sleep(SETTLE);
-    let with_double = ALLOCS.load(Relaxed);
+    let with_m = lowest_phase(port, rows, connection, &body, 0, FRAMES);
+    let with_double = lowest_phase(
+        port,
+        rows,
+        connection,
+        &body,
+        PHASES * REQUESTS,
+        DOUBLE_FRAMES,
+    );
 
     let extra_frames = REQUESTS * (DOUBLE_FRAMES - FRAMES);
     let per_frame = with_double.saturating_sub(with_m) / extra_frames;
@@ -349,14 +483,14 @@ fn allocation_counts(
     (per_request, per_frame)
 }
 
-// The plan the counting fakes serve: `FRAMES` frames for the warm-up and the first phase,
-// `DOUBLE_FRAMES` after.
+// The plan the counting fakes serve: `FRAMES` frames for the warm-up and the first
+// phases, `DOUBLE_FRAMES` after.
 fn frame_plan(
     singles: Vec<String>,
     doubles: Vec<String>,
 ) -> impl Fn(usize, usize) -> Step + Send + Sync + 'static {
     move |_, n: usize| {
-        let chunks = if n <= WARMUPS + REQUESTS {
+        let chunks = if n <= WARMUPS + PHASES * REQUESTS {
             singles.clone()
         } else {
             doubles.clone()
@@ -379,8 +513,7 @@ fn run_allocation_rig_with(
 ) -> (usize, usize) {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
-    let rt = runtime();
-    let rig = rt.block_on(async {
+    let router = run_router_thread(move || async move {
         let anthropic = FakeUpstream::start(frame_plan(singles.clone(), doubles.clone())).await;
         let lane = if lane {
             let zai = FakeUpstream::start(frame_plan(singles, doubles)).await;
@@ -392,9 +525,8 @@ fn run_allocation_rig_with(
         };
         rig_capturing(anthropic, lane, sink).await
     });
-    let counts = allocation_counts(rig.port, &rig.rows, connection, model);
-    let _ = rig.stop.send(true);
-    rt.shutdown_timeout(Duration::from_secs(2));
+    let counts = allocation_counts(router.rig.port, &router.rig.rows, connection, model);
+    stop_router_thread(router);
     counts
 }
 
@@ -486,6 +618,23 @@ fn x122_a_connection_token_list_allocates_as_much_as_none() {
     let listed = per_request_allocations(Some("keep-alive, x-hop"));
     let none = per_request_allocations(None);
     assert_same_cost(listed, none);
+}
+
+#[test]
+fn x143_the_rig_counts_only_the_router_thread() {
+    let _serial = serial();
+    let router = run_router_thread(|| async {
+        let upstream = FakeUpstream::start(|_, _| Step::sse(vec![frame(0)], Duration::ZERO)).await;
+        rig_capturing(upstream, None, None).await
+    });
+    assert!(router.counted, "the router thread is not counted");
+    assert!(!COUNTED.with(Cell::get), "the calling thread is counted");
+    post_ok(
+        router.rig.port,
+        r#"{"model":"claude-opus-5-5","messages":[]}"#,
+        CLOSE,
+    );
+    stop_router_thread(router);
 }
 
 #[test]
@@ -640,7 +789,7 @@ fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
     );
     assert_eq!(
         counting.requests.load(Relaxed),
-        1 + 2 * REQUESTS,
+        1 + 2 * PHASES * REQUESTS,
         "one request send per request"
     );
 }
