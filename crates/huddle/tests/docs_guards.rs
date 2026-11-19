@@ -96,6 +96,11 @@ fn doc(path: &str) -> String {
     fs::read_to_string(repo_root().join(path)).unwrap_or_else(|_| panic!("read {path}"))
 }
 
+/// Whether a line says the database holds no prompt text; the case does not matter.
+fn says_no_prompt(line: &str) -> bool {
+    line.to_lowercase().contains("no prompt")
+}
+
 #[test]
 fn l34_docs_state_the_release_changes() {
     let changelog = doc("CHANGELOG.md");
@@ -211,14 +216,26 @@ fn x106_the_docs_say_where_text_lives() {
         "docs/USAGE.md",
         "README.md",
     ] {
-        for line in doc(name)
-            .lines()
-            .filter(|line| line.to_lowercase().contains("no prompt"))
-        {
+        for line in doc(name).lines().filter(|line| says_no_prompt(line)) {
             assert!(
                 line.contains("text.db"),
                 "{name}: a line says no prompt without naming text.db: {line}"
             );
         }
     }
+}
+
+#[test]
+fn x157_the_docs_guard_matches_no_prompt_in_any_case() {
+    for line in [
+        "No prompt, key or header value is stored.",
+        "NO PROMPT, KEY OR HEADER VALUE IS STORED.",
+        "no prompt, key or header value is stored",
+        "huddle.db holds No Prompt of any request",
+    ] {
+        assert!(says_no_prompt(line), "the docs guard misses: {line}");
+    }
+    assert!(!says_no_prompt(
+        "text.db holds the prompt text with capture on"
+    ));
 }

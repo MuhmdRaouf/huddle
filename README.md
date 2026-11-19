@@ -335,7 +335,12 @@ the input and for the output.
 Stored text is compressed: parts of 256 bytes or more are kept zlib-compressed in `text.db`, and the endpoint
 answers plain text (a part that does not unpack reads `[not readable]` and sets flag 16).
 
-Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds and anything that starts like a known secret: `sk-`, `ghp_`, `AKIA`, `Bearer <token>`, a JWT or a private key block. A streamed answer is stored as readable text, not as raw frames: its pieces are joined per block first, so a secret the model streams back in pieces is replaced too. This is a seatbelt, not a wall: a password with no telltale prefix, personal data, a secret split by JSON escapes and a secret split across two blocks of an answer are stored as written.
+Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds — a lane's key is held once
+huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that
+starts like a known secret: `sk-`, `ghp_`, `AKIA`, `Bearer <token>`, a JWT or a private key block. A streamed answer
+is stored as readable text, not as raw frames: its pieces are joined per block first, so a secret the model streams
+back in pieces is replaced too. This is a seatbelt, not a wall: a password with no telltale prefix, personal data, a
+secret split by JSON escapes and a secret split across two blocks of an answer are stored as written.
 
 ### Open it at your own domain
 

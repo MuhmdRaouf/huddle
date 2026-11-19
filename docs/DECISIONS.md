@@ -102,11 +102,17 @@ With capture on, the row of a captured request also keeps twelve shape numbers, 
 `thinking_budget` and `answer_tool_calls`. The recorder counts them from the request body and the answer and writes them
 to the row, retrying every 2 s for 60 s while the row is not yet in the file.
 `huddle.db` holds no prompt, key or header value, and `text.db` is
-where text lives: with capture on (`[capture] enabled`, off by default) the file `text/text.db` under the state folder
-(mode 0600, in its own 0700 folder) holds each captured request's system prompt, tools, messages and answer. Each
-distinct message is stored once, keyed by a SHA-256 hash with `cache_control` marks left out, and linked to the row by
-its capture id. Header values never reach `text.db`. Before a text is stored, each key the router holds and every run that starts with a known secret prefix (`sk-`, `ghp_`, `AKIA`, `Bearer <token>` and the like), a JWT or a private key block is replaced by `[redacted]`: a seatbelt, not a wall, which cannot catch a password with no prefix, personal data, a secret split by JSON escapes, or a secret split across two content blocks. A streamed answer is stored as readable text, not as raw frames: its deltas are joined per content block (`text`, `thinking`, `tool_use <tool name>`, then `stop: <reason>`) before it is blanked, so a secret the model sends in pieces is blanked whole; a frame that does not parse is left out and the text is marked incomplete. It is kept `[capture] keep_days` (7) or `[capture] max_mb`
-(2048), whichever bites first.
+where text lives: with capture on (`[capture] enabled`, off by default) the file `text/text.db` under the state
+folder (mode 0600, in its own 0700 folder) holds each captured request's system prompt, tools, messages and
+answer. Each distinct message is stored once, keyed by a SHA-256 hash with `cache_control` marks left out, and
+linked to the row by its capture id. Header values never reach `text.db`. Before a text is stored, each key the
+router holds and every run that starts with a known secret prefix (`sk-`, `ghp_`, `AKIA`, `Bearer <token>` and the
+like), a JWT or a private key block is replaced by `[redacted]`: a seatbelt, not a wall, which cannot catch a
+password with no prefix, personal data, a secret split by JSON escapes, or a secret split across two content
+blocks. A streamed answer is stored as readable text, not as raw frames: its deltas are joined per content block
+(`text`, `thinking`, `tool_use <tool name>`, then `stop: <reason>`) before it is blanked, so a secret the model
+sends in pieces is blanked whole; a frame that does not parse is left out and the text is marked incomplete. It is
+kept `[capture] keep_days` (7) or `[capture] max_mb` (2048), whichever bites first.
 A writer thread batches the inserts off the request path, and rows older than `[history] keep_days` in `config.toml`
 (90 by default) are pruned once a day. Rows without usage are filled from Claude Code's session logs when a page is
 open and when a history query runs. `huddle provider <p> usage` and the dashboard's history views read the database.

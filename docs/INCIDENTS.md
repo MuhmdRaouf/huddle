@@ -886,7 +886,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** the row keeps the one-hour part in `cache_write_1h`, empty when the answer gives no
   split. A price counts that part at the one-hour rate and the rest of `cache_write` at the
   five-minute rate. A row with cache writes and no split is priced at the five-minute rate, and
-  every cost that includes one carries `cost_exact: false`.
+  the history endpoint's costs that include one carry `cost_exact: false`; the usage command and
+  the MCP usage tool do not carry the flag.
 
 ## 2026-11-19, the MCP usage tool priced cache tokens twice
 

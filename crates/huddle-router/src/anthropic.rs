@@ -454,7 +454,8 @@ pub(crate) fn failure_line(
     )
 }
 
-/// The answer with the first attempt's numbers on its extensions, where the log line reads them.
+/// The answer with the numbers of the attempt that answered on its extensions, where the log
+/// line reads them.
 fn with_telemetry(mut answer: Response<RespBody>, telemetry: Telemetry) -> Response<RespBody> {
     answer.extensions_mut().insert(telemetry);
     answer

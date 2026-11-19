@@ -639,8 +639,8 @@ async fn engine(
     ));
     let tunnels = router.tunnels();
 
-    // The reload, the RSS check and the prune share one schedule: the loop awaits each due job
-    // before it waits again, so one blocking read runs at a time.
+    // The reload, the RSS check, the open-file sample and the prune share one schedule: the
+    // loop awaits each due job before it waits again, so one blocking read runs at a time.
     let fds = router.fd_gauge();
     let rss_interval = interval_of(&cleaned);
     let mut schedule = Schedule::new(
@@ -888,10 +888,6 @@ pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
     }
 }
 
-/// The executable this process runs, resolved through symlinks; `None` when the system will not
-/// name it.
-/// The wrapper that mounts `/mcp` on the router's forward handler. The token is made here, and
-/// the tools report `executable` (the running binary) as the one that serves them.
 /// The handler for the page, the state, the live feed and the history: the dashboard over the
 /// router's live state, its upstream client and its provider list. Feeds end when the router
 /// leaves Serving, and finished requests are credited off the request path.
@@ -924,6 +920,8 @@ fn admin_handler(
     dashboard.handler()
 }
 
+/// The wrapper that mounts `/mcp` on the router's forward handler. The token is made here, and
+/// the tools report `executable` (the running binary) as the one that serves them.
 fn mcp_mount(
     version: &str,
     paths: &Paths,
@@ -975,6 +973,8 @@ fn feed_sources() -> FeedSources {
     }
 }
 
+/// The executable this process runs, resolved through symlinks; `None` when the system will not
+/// name it.
 fn executable_resolved() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?;
     Some(path.canonicalize().unwrap_or(path))
@@ -1153,7 +1153,6 @@ async fn reload_tick(
     }
 }
 
-/// One prune of the history database, off the async runtime. A failure is one log line.
 /// One sample of the open-file limit and count, read off the async runtime and stored for the
 /// health answer. A failed read leaves the last sample in place.
 async fn sample_fds(gauge: &Arc<FdGauge>) {
@@ -1167,6 +1166,7 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
     }
 }
 
+/// One prune of the history database, off the async runtime. A failure is one log line.
 async fn prune_history(paths: &Paths, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);

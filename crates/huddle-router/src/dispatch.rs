@@ -882,8 +882,9 @@ impl RequestEvents {
         }
     }
 
-    /// Keeps the first attempt's connection kind and dial time with the router time, and gives
-    /// them back for the response head and the log line. A retry keeps the first attempt's.
+    /// Keeps the connection kind and dial time of the attempt that answered, with the router
+    /// time, and gives them back for the response head and the log line. A second call keeps
+    /// the first reading.
     pub fn note_attempt(&self, trace: &Trace) -> Telemetry {
         let Some(context) = &self.context else {
             return Telemetry::of(trace, None);

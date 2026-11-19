@@ -363,10 +363,10 @@ impl Dashboard {
     /// agent and tokens land without a page open. Each finish restarts a wait of `credit_after`;
     /// when it ends, or `credit_max_wait` after the first unserved finish, whichever comes
     /// first, the pass reads once, and only when a finished request still lacks its agent or
-    /// tokens and no feed is open (an open feed credits already). With nothing pending,
-    /// nothing is read. The sessions cache answers a stale
-    /// ask with its old reading and reads in the background, so a pass that credited nothing
-    /// asks again after `credit_follow_up`, at most twice more. Ends with the drain.
+    /// tokens and no feed is open (an open feed credits already). With nothing pending, nothing
+    /// is read. The sessions cache answers a stale ask with its old reading and reads in the
+    /// background, so a pass that credited nothing asks again after `credit_follow_up`, at most
+    /// twice more. Ends with the drain.
     pub fn credit_after_finishes(self: &Arc<Self>) {
         if let Ok(runtime) = Handle::try_current() {
             runtime.spawn(Arc::clone(self).credit_passes(self.live.subscribe_finishes()));
