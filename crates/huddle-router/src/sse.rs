@@ -23,12 +23,41 @@ pub struct Usage {
 }
 
 /// Reads usage off a passing stream. `feed` never delays or changes the caller's bytes.
+///
+/// Complete lines are read in place, off the caller's chunk. Only an unfinished line the
+/// tracker may need is copied into `carry`: a `message_start` or `message_delta` split across
+/// chunks, or a line cut before its `type` can be read. An unfinished line of any other kind is
+/// only counted. Past `USAGE_BUFFER` bytes of one unfinished line the tracker stops for good and
+/// keeps the usage found so far; a line finished in the same chunk is read whatever its size.
 #[derive(Debug, Default)]
 pub struct SseUsageTracker {
-    buffer: Vec<u8>,
+    carry: Vec<u8>,
+    partial: Partial,
     usage: Option<Usage>,
     first_token: bool,
     stopped: bool,
+}
+
+/// The unfinished line at the end of the last chunk.
+#[derive(Debug, Default, Clone, Copy)]
+enum Partial {
+    #[default]
+    None,
+    /// Its bytes so far are in `carry`; `decided` once it is known to be a usage event.
+    Held { decided: bool },
+    /// A line the tracker does not need: only its length counts, and whether it marks the
+    /// first token.
+    Skipped { len: usize, token: bool },
+}
+
+/// What the start of an unfinished line says about the whole line.
+enum Class {
+    /// No type read yet (cut before it, or a payload without one): keep its bytes.
+    Undecided,
+    /// A `message_start` or `message_delta`: keep its bytes.
+    Keep,
+    /// Neither: count it; true when it marks the first token.
+    Skip(bool),
 }
 
 impl SseUsageTracker {
@@ -40,22 +69,33 @@ impl SseUsageTracker {
         if self.stopped {
             return;
         }
-        self.buffer.extend_from_slice(chunk);
-        let mut first_token = self.first_token;
-        let mut usage = self.usage.take();
-        let mut start = 0;
-        while let Some(at) = self.buffer[start..].iter().position(|&b| b == b'\n') {
-            let end = start + at;
-            let (found, token) = take(&self.buffer[start..end]);
-            first_token |= token;
-            merge_into(&mut usage, found);
-            start = end + 1;
+        let mut rest = chunk;
+        while let Some(at) = newline_in(rest) {
+            let line = &rest[..at];
+            rest = &rest[at + 1..];
+            match std::mem::take(&mut self.partial) {
+                Partial::None => self.read(line),
+                Partial::Held { .. } => {
+                    let mut carry = std::mem::take(&mut self.carry);
+                    carry.extend_from_slice(line);
+                    self.read(&carry);
+                    carry.clear();
+                    self.carry = carry;
+                }
+                Partial::Skipped { token, .. } => self.first_token |= token,
+            }
         }
-        self.first_token = first_token;
-        self.usage = usage;
-        self.buffer.drain(..start);
-        if self.buffer.len() > USAGE_BUFFER {
-            self.buffer.clear();
+        if !rest.is_empty() {
+            self.hold(rest);
+        }
+        let unfinished = match self.partial {
+            Partial::None => 0,
+            Partial::Held { .. } => self.carry.len(),
+            Partial::Skipped { len, .. } => len,
+        };
+        if unfinished > USAGE_BUFFER {
+            self.carry = Vec::new();
+            self.partial = Partial::None;
             self.stopped = true;
         }
     }
@@ -67,6 +107,81 @@ impl SseUsageTracker {
     pub fn first_token_seen(&self) -> bool {
         self.first_token
     }
+
+    fn read(&mut self, line: &[u8]) {
+        let (found, token) = take(line);
+        self.first_token |= token;
+        merge_into(&mut self.usage, found);
+    }
+
+    /// Records the unfinished tail of a chunk, copying it only when the line may hold usage.
+    fn hold(&mut self, tail: &[u8]) {
+        self.partial = match self.partial {
+            Partial::None => match classify(tail) {
+                Class::Skip(token) => Partial::Skipped {
+                    len: tail.len(),
+                    token,
+                },
+                Class::Keep => {
+                    self.carry.extend_from_slice(tail);
+                    Partial::Held { decided: true }
+                }
+                Class::Undecided => {
+                    self.carry.extend_from_slice(tail);
+                    Partial::Held { decided: false }
+                }
+            },
+            Partial::Held { decided: true } => {
+                self.carry.extend_from_slice(tail);
+                Partial::Held { decided: true }
+            }
+            Partial::Held { decided: false } => {
+                self.carry.extend_from_slice(tail);
+                match classify(&self.carry) {
+                    Class::Skip(token) => {
+                        let len = self.carry.len();
+                        self.carry.clear();
+                        Partial::Skipped { len, token }
+                    }
+                    Class::Keep => Partial::Held { decided: true },
+                    Class::Undecided => Partial::Held { decided: false },
+                }
+            }
+            Partial::Skipped { len, token } => Partial::Skipped {
+                len: len + tail.len(),
+                token,
+            },
+        };
+    }
+}
+
+/// Classifies an unfinished line by its first bytes. A prefix gives the same answer as the
+/// whole line whenever `kind_of` returns a kind: a cut inside a key, a string or the `type`
+/// value is a JSON error before the type is set, so it returns `None`, and the first `type`
+/// key wins, so nothing after it can change the answer.
+fn classify(bytes: &[u8]) -> Class {
+    if b"data:".starts_with(bytes) {
+        return Class::Undecided;
+    }
+    let Some(payload) = bytes.strip_prefix(b"data:") else {
+        return Class::Skip(false);
+    };
+    let kind = match leading_kind(payload) {
+        Leading::Kind(kind) => Some(kind),
+        Leading::Cut => None,
+        Leading::Unknown => kind_of(payload),
+    };
+    match kind {
+        Some(EventKind::ContentBlockDelta) => Class::Skip(true),
+        Some(EventKind::Other) => Class::Skip(false),
+        Some(EventKind::MessageStart | EventKind::MessageDelta) => Class::Keep,
+        None => Class::Undecided,
+    }
+}
+
+/// The index of the first `\n` in `bytes`.
+fn newline_in(bytes: &[u8]) -> Option<usize> {
+    bytes.iter().position(|&b| b == b'\n')
 }
 
 /// Buffers a JSON answer up to 64 KiB and reads its top-level `usage` at the end.
@@ -108,13 +223,18 @@ impl JsonUsageTracker {
 }
 
 /// Reads one `data:` line: the event's usage object, and whether it marks the first token.
-/// Only `message_start` and `message_delta` are parsed in full; every other event is skipped
-/// key by key, allocating nothing.
+/// Only `message_start` and `message_delta` are parsed in full. Every other event's type is
+/// read off its first bytes when the object opens with it, else by `kind_of` key by key; both
+/// allocate nothing on a well-formed line.
 fn take(line: &[u8]) -> (Option<Usage>, bool) {
     let Some(payload) = line.strip_prefix(b"data:") else {
         return (None, false);
     };
-    let Some(kind) = kind_of(payload) else {
+    let kind = match leading_kind(payload) {
+        Leading::Kind(kind) => Some(kind),
+        Leading::Cut | Leading::Unknown => kind_of(payload),
+    };
+    let Some(kind) = kind else {
         return (None, false);
     };
     match kind {
@@ -130,6 +250,47 @@ enum EventKind {
     MessageDelta,
     ContentBlockDelta,
     Other,
+}
+
+/// What the first bytes of a payload say when the object opens with a plain `type` key.
+enum Leading {
+    /// The object's first key is `type` with one of the names `kind_of` knows, unescaped.
+    Kind(EventKind),
+    /// The payload stops inside such an opening, before the type's closing quote.
+    Cut,
+    /// Anything else: `kind_of` decides.
+    Unknown,
+}
+
+/// The openings `leading_kind` knows, each with the kind `kind_of` reads from it.
+const OPENINGS: [(&[u8], EventKind); 3] = [
+    (
+        b"{\"type\":\"content_block_delta\"",
+        EventKind::ContentBlockDelta,
+    ),
+    (b"{\"type\":\"message_start\"", EventKind::MessageStart),
+    (b"{\"type\":\"message_delta\"", EventKind::MessageDelta),
+];
+
+/// Reads the type off the payload's first bytes, without a parser. An object whose first key
+/// is `type`, written plainly, gives `kind_of` that key first, so `kind_of` returns the same
+/// kind whatever follows the type's closing quote; a payload cut before that quote is a JSON
+/// error before any type is set, so `kind_of` returns `None`.
+fn leading_kind(payload: &[u8]) -> Leading {
+    // The whitespace JSON allows before a value.
+    let start = payload
+        .iter()
+        .position(|&b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        .unwrap_or(payload.len());
+    let rest = &payload[start..];
+    let mut cut = false;
+    for (opening, kind) in OPENINGS {
+        if rest.starts_with(opening) {
+            return Leading::Kind(kind);
+        }
+        cut |= opening.starts_with(rest);
+    }
+    if cut { Leading::Cut } else { Leading::Unknown }
 }
 
 /// Reads the `type` of an event object: the keys it does not need are skipped without
@@ -554,5 +715,75 @@ mod tests {
             ..Usage::default()
         };
         assert_eq!(serde_json::to_string(&usage).expect("json"), "{}");
+    }
+
+    /// A stream of `content_block_delta` frames of about 90 bytes, `total` bytes long.
+    fn delta_stream(total: usize) -> Vec<u8> {
+        let event = "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n";
+        let mut stream = Vec::with_capacity(total + event.len());
+        while stream.len() < total {
+            stream.extend_from_slice(event.as_bytes());
+        }
+        stream
+    }
+
+    /// The median of ten timed runs, in nanoseconds.
+    fn median_ns(mut run: impl FnMut()) -> f64 {
+        let mut runs: Vec<u128> = (0..10)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                run();
+                started.elapsed().as_nanos()
+            })
+            .collect();
+        runs.sort();
+        runs[runs.len() / 2] as f64
+    }
+
+    /// Prints what `feed` costs per chunk and per byte on a 2 MiB delta stream, and the split
+    /// between finding line ends and reading each line. Run with
+    /// `cargo test --release -p huddle-router --lib x149_feed_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn x149_feed_timing() {
+        let stream = delta_stream(2 * 1024 * 1024);
+        for size in [1024usize, 16 * 1024] {
+            let chunks: Vec<&[u8]> = stream.chunks(size).collect();
+            let feed = median_ns(|| {
+                let mut tracker = SseUsageTracker::new();
+                for chunk in &chunks {
+                    tracker.feed(std::hint::black_box(chunk));
+                }
+                assert!(tracker.first_token_seen());
+            });
+            let search = median_ns(|| {
+                let mut lines = 0usize;
+                for chunk in &chunks {
+                    let chunk: &[u8] = std::hint::black_box(chunk);
+                    let mut start = 0;
+                    while let Some(at) = chunk[start..].iter().position(|&b| b == b'\n') {
+                        lines += 1;
+                        start += at + 1;
+                    }
+                }
+                std::hint::black_box(lines);
+            });
+            let lines: Vec<&[u8]> = stream.split(|&b| b == b'\n').collect();
+            let read = median_ns(|| {
+                let mut token = false;
+                for line in &lines {
+                    token |= take(std::hint::black_box(line)).1;
+                }
+                assert!(token);
+            });
+            let per = |ns: f64| (ns / chunks.len() as f64, ns / stream.len() as f64);
+            let (feed_chunk, feed_byte) = per(feed);
+            let (search_chunk, search_byte) = per(search);
+            let (read_chunk, read_byte) = per(read);
+            println!(
+                "chunk {size} B, {} chunks: feed {feed_chunk:.0} ns/chunk {feed_byte:.3} ns/B; line ends {search_chunk:.0} ns/chunk {search_byte:.3} ns/B; reading lines {read_chunk:.0} ns/chunk {read_byte:.3} ns/B",
+                chunks.len()
+            );
+        }
     }
 }
