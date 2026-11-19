@@ -2,7 +2,7 @@
 //! finish for at most the drain limit, then exits.
 
 use huddle_config::{env::Env, paths::Paths};
-use huddle_daemon::serve::{ServeOptions, ServeOutcome, run};
+use huddle_daemon::serve::{ServeError, ServeOptions, ServeOutcome, run};
 use huddle_testkit::{ports::free_port, temp_home::TempHome};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use tokio::{
 };
 
 type Lines = Arc<Mutex<Vec<String>>>;
-type Run = JoinHandle<Result<ServeOutcome, huddle_daemon::serve::ServeError>>;
+type Run = JoinHandle<Result<ServeOutcome, ServeError>>;
 
 fn options(
     home: &TempHome,
@@ -114,23 +114,77 @@ async fn wait_for(lines: &Lines, needle: &str) {
     }
 }
 
+/// Asks for the health answer every 20 ms for at most 10 s, also while a listener that is not the
+/// daemon holds a read open.
 async fn serving(port: u16) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await {
-            let request = format!(
-                "GET /huddle-router/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            );
-            if stream.write_all(request.as_bytes()).await.is_ok() {
-                let mut text = String::new();
-                let _ = stream.read_to_string(&mut text).await;
-                if text.contains("huddle-router") {
-                    return;
+    let answered = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await {
+                let request = format!(
+                    "GET /huddle-router/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                );
+                if stream.write_all(request.as_bytes()).await.is_ok() {
+                    let mut text = String::new();
+                    let _ = stream.read_to_string(&mut text).await;
+                    if text.contains("huddle-router") {
+                        return;
+                    }
                 }
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(Instant::now() < deadline, "the daemon never answered");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    })
+    .await;
+    assert!(answered.is_ok(), "the daemon never answered");
+}
+
+/// The result of a router run that ended before it answered.
+type Ended = Result<ServeOutcome, ServeError>;
+
+/// Starts a router that only the end of the test stops, and waits for its first health answer.
+/// A run that ends first answers its own result.
+async fn started(
+    home: &TempHome,
+    port: u16,
+    upstream_port: u16,
+    drain_ms: &str,
+) -> Result<(Run, Lines), Ended> {
+    let (opts, lines) = options(home, port, false, upstream_port, drain_ms);
+    let (stop, stop_rx) = watch::channel(false);
+    std::mem::forget(stop);
+    let mut run = tokio::spawn(run(opts, stop_rx));
+    tokio::select! {
+        () = serving(port) => Ok((run, lines)),
+        ended = &mut run => Err(ended.expect("join the run")),
+    }
+}
+
+/// Answers whether a run ended because something else held its port: a free port is only
+/// leased, so a process that does not read the leases can bind it before the router does.
+fn port_taken(ended: &Ended) -> bool {
+    matches!(ended, Err(ServeError::Bind { message, .. }) if message.contains("in use"))
+}
+
+/// Starts a router on a free port, and once more on a fresh one when the first was taken;
+/// `retries` counts the second starts.
+async fn started_on_a_free_port(
+    home: &TempHome,
+    upstream_port: u16,
+    drain_ms: &str,
+    retries: &mut usize,
+) -> (u16, Run, Lines) {
+    let port = free_port();
+    match started(home, port, upstream_port, drain_ms).await {
+        Ok((run, lines)) => (port, run, lines),
+        Err(ended) if port_taken(&ended) => {
+            *retries += 1;
+            let port = free_port();
+            match started(home, port, upstream_port, drain_ms).await {
+                Ok((run, lines)) => (port, run, lines),
+                Err(ended) => panic!("the router ended before it answered, twice: {ended:?}"),
+            }
+        }
+        Err(ended) => panic!("the router ended before it answered: {ended:?}"),
     }
 }
 
@@ -153,25 +207,35 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let (old_opts, old_lines) = options(home, port, false, upstream_port, drain_ms);
-    let (old_stop, old_stop_rx) = watch::channel(false);
-    std::mem::forget(old_stop);
-    let old = tokio::spawn(run(old_opts, old_stop_rx));
-    serving(port).await;
+    let (old, old_lines) = started(home, port, upstream_port, drain_ms)
+        .await
+        .unwrap_or_else(|ended| panic!("the router ended before it answered: {ended:?}"));
     let held = during().await;
+    (
+        take_over(home, port, upstream_port, drain_ms, old, old_lines).await,
+        held,
+    )
+}
+
+/// Starts a taker on the old router's port and waits until the old router hands its socket over.
+async fn take_over(
+    home: &TempHome,
+    port: u16,
+    upstream_port: u16,
+    drain_ms: &str,
+    old: Run,
+    old_lines: Lines,
+) -> Handover {
     let (taker_opts, _taker_lines) = options(home, port, true, upstream_port, drain_ms);
     let (taker_stop, taker_stop_rx) = watch::channel(false);
     let taker = tokio::spawn(run(taker_opts, taker_stop_rx));
     wait_for(&old_lines, "handed over to pid").await;
-    (
-        Handover {
-            old,
-            old_lines,
-            taker_stop,
-            taker,
-        },
-        held,
-    )
+    Handover {
+        old,
+        old_lines,
+        taker_stop,
+        taker,
+    }
 }
 
 async fn finish(handover: Handover) {
@@ -197,22 +261,46 @@ fn in_home(body: impl AsyncFnOnce(&TempHome)) {
 #[test]
 fn l68_a_router_started_just_before_the_drop_leaves_nothing() {
     let mut roots = Vec::new();
+    let mut retries = 0;
     for _ in 0..30 {
         in_home(async |home: &TempHome| {
             roots.push(home.root().to_path_buf());
-            let port = free_port();
             let upstream_port = upstream(None).await;
+            let (port, old, old_lines) =
+                started_on_a_free_port(home, upstream_port, "600000", &mut retries).await;
             // A request stuck in the old router's drain keeps its lock held, so the taker's lock
             // wait is still polling when the body ends.
-            let (_handover, _stuck) =
-                handover_after(home, port, upstream_port, "600000", || async {
-                    message_request(port).await
-                })
-                .await;
+            let _stuck = message_request(port).await;
+            let _handover = take_over(home, port, upstream_port, "600000", old, old_lines).await;
         });
     }
+    println!("x153: {retries} of 30 starts took a fresh port after their first was taken");
     let left: Vec<_> = roots.iter().filter(|root| root.exists()).collect();
     assert!(left.is_empty(), "{} of 30 homes left: {left:?}", left.len());
+}
+
+#[test]
+fn x153_a_router_that_ends_before_it_answers_names_its_error() {
+    in_home(async |home: &TempHome| {
+        let port = free_port();
+        let stranger =
+            std::net::TcpListener::bind(("127.0.0.1", port)).expect("a stranger takes the port");
+        let upstream_port = upstream(None).await;
+        let began = Instant::now();
+        let ended = started(home, port, upstream_port, "600000").await;
+        drop(stranger);
+        let Err(ended) = ended else {
+            panic!("the run that cannot bind ends with its error");
+        };
+        assert!(
+            port_taken(&ended),
+            "the error names the taken port: {ended:?}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "no wait for an answer that never comes"
+        );
+    });
 }
 
 #[test]
