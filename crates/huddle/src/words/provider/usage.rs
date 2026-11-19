@@ -98,15 +98,13 @@ fn fill(window: &mut Window, history: &History, lane: &str, end: u64) {
 fn row_of(usage: &ModelUsage) -> Row {
     Row {
         requests: usage.n,
-        tokens: TokenCounts {
-            input: usage
-                .tok_in
-                .saturating_sub(usage.cache_read + usage.cache_write),
-            output: usage.tok_out,
-            cache_read: usage.cache_read,
-            cache_write: usage.cache_write,
-            cache_write_1h: usage.cache_write_1h,
-        },
+        tokens: TokenCounts::from_stored(
+            usage.tok_in,
+            usage.tok_out,
+            usage.cache_read,
+            usage.cache_write,
+            usage.cache_write_1h,
+        ),
     }
 }
 

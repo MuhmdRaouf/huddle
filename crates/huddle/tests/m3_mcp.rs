@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
@@ -9,10 +10,11 @@ use huddle_testkit::temp_home::TempHome;
 use serde_json::{Value, json};
 
 const SENTINEL_KEY: &str = "sk-m3-sentinel-0123456789abcdef";
+const WAIT: Duration = Duration::from_secs(10);
 
 struct Session {
     child: Child,
-    reader: BufReader<std::process::ChildStdout>,
+    replies: Receiver<String>,
     lines: Vec<String>,
     next_id: u64,
 }
@@ -28,10 +30,18 @@ impl Session {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let reader = BufReader::new(child.stdout.take().unwrap());
+        let stdout = child.stdout.take().unwrap();
+        let (sender, replies) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut session = Session {
             child,
-            reader,
+            replies,
             lines: Vec::new(),
             next_id: 1,
         };
@@ -57,8 +67,13 @@ impl Session {
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let mut line = String::new();
-        self.reader.read_line(&mut line).unwrap();
+        let line = match self.replies.recv_timeout(WAIT) {
+            Ok(line) => line,
+            Err(_) => {
+                let _ = self.child.kill();
+                panic!("no answer to {method} within {WAIT:?}");
+            }
+        };
         self.lines.push(line.clone());
         serde_json::from_str(&line).unwrap()
     }
@@ -72,7 +87,14 @@ impl Session {
 
     fn finish(mut self) -> Vec<String> {
         drop(self.child.stdin.take());
-        let _ = self.child.wait();
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            if start.elapsed() > WAIT {
+                let _ = self.child.kill();
+                panic!("the mcp server did not exit within {WAIT:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.lines
     }
 }
@@ -102,7 +124,7 @@ fn row(at_ms: u64, lane: &str, model: &str, status: u16, session: &str, tokens: 
         lane: lane.to_string(),
         status,
         dur_ms: 10,
-        tokens_in: Some(tokens),
+        tokens_in: Some(tokens * 6),
         cache_read: Some(tokens * 2),
         cache_write: Some(tokens * 3),
         tokens_out: Some(tokens * 4),
@@ -191,6 +213,36 @@ fn m3_usage_groups_and_ranges() {
         refused["error"].is_object() || refused["result"]["isError"] == true,
         "{refused}"
     );
+    session.finish();
+}
+
+#[test]
+fn x142_the_usage_tool_costs_a_cached_row_like_the_cli() {
+    let home = TempHome::new();
+    let paths = paths_of(&home);
+    std::fs::create_dir_all(&paths.state_dir).unwrap();
+    let mut history = History::open(&paths.state_dir.join("huddle.db")).unwrap();
+    history
+        .insert(&[Row {
+            at_ms: now_ms() - 60_000,
+            model: "claude-fable-5-2".to_string(),
+            lane: "anthropic".to_string(),
+            status: 200,
+            dur_ms: 10,
+            tokens_in: Some(1_000_000),
+            cache_read: Some(600_000),
+            cache_write: Some(300_000),
+            cache_write_1h: Some(200_000),
+            tokens_out: Some(0),
+            ..Row::default()
+        }])
+        .unwrap();
+    let mut session = Session::start(&home, &[]);
+    let answer = session.tool("huddle_usage", json!({"range": "24h", "group_by": "model"}));
+    let cost = group(&answer, "claude-fable-5-2")["cost_usd"]
+        .as_f64()
+        .unwrap();
+    assert!((cost - 5.12).abs() < 1e-9, "{answer}");
     session.finish();
 }
 

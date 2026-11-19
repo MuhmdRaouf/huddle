@@ -887,3 +887,21 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   split. A price counts that part at the one-hour rate and the rest of `cache_write` at the
   five-minute rate. A row with cache writes and no split is priced at the five-minute rate, and
   every cost that includes one carries `cost_exact: false`.
+
+## 2026-11-19, the MCP usage tool priced cache tokens twice
+
+- **What happened:** `huddle_usage` priced every cache read and write at the input rate as well as
+  at its own rate, so a row with cache tokens cost more there than in the history endpoint and the
+  `huddle provider <p> usage` command. One row with a 1M prompt, 600k cache reads and 300k cache
+  writes (200k for one hour) cost $12.32 in the tool and $5.12 in the other two. Its `fresh`
+  token count included the cache tokens too.
+- **Cause:** the stored `tok_in` is the prompt total, cache tokens included. Two callers
+  subtracted the cache tokens and the tool did not.
+- **Guard:** crates/huddle-catalog/tests/x142_from_stored.rs:x142_the_input_is_the_total_minus_the_cache_tokens,
+  crates/huddle-mcp/src/tools/usage.rs:x142_the_usage_tool_prices_cache_tokens_once,
+  crates/huddle-mcp/src/tools/usage.rs:x142_fresh_leaves_cache_tokens_out,
+  crates/huddle/tests/m3_mcp.rs:x142_the_usage_tool_costs_a_cached_row_like_the_cli,
+  crates/huddle/tests/provider_usage.rs:x142_the_cli_costs_a_cached_row_like_the_usage_tool,
+  crates/huddle-dashboard/tests/history_endpoint.rs:x142_the_history_endpoint_costs_a_cached_row_like_the_usage_tool
+- **Rule:** one function, `TokenCounts::from_stored`, turns a stored row into token counts. Every
+  cost and every `fresh` figure reads the plain input from it.

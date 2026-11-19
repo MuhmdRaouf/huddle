@@ -35,6 +35,26 @@ pub struct TokenCounts {
     pub cache_write_1h: u64,
 }
 
+impl TokenCounts {
+    /// The counts of a stored request row. `tok_in` is the stored prompt total, cache tokens
+    /// included, so the plain input is what is left after the cache reads and writes.
+    pub fn from_stored(
+        tok_in: u64,
+        tok_out: u64,
+        cache_read: u64,
+        cache_write: u64,
+        cache_write_1h: u64,
+    ) -> TokenCounts {
+        TokenCounts {
+            input: tok_in.saturating_sub(cache_read + cache_write),
+            output: tok_out,
+            cache_read,
+            cache_write,
+            cache_write_1h,
+        }
+    }
+}
+
 /// Every priced model, by its catalog id. The Claude rows, 5 minute and 1 hour cache writes
 /// included, are the list rates read on 2026-11-19 from
 /// https://platform.claude.com/docs/en/about-claude/pricing (Haiku 5.5: prompts up to 100k tokens).

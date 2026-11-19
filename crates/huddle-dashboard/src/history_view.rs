@@ -512,18 +512,15 @@ struct Sums {
 
 impl Sums {
     fn cost(&self, model: &str) -> f64 {
-        let fresh = self
-            .tok_in
-            .saturating_sub(self.cache_read + self.cache_write);
         cost_usd(
             model,
-            &TokenCounts {
-                input: fresh,
-                output: self.out,
-                cache_read: self.cache_read,
-                cache_write: self.cache_write,
-                cache_write_1h: self.cache_write_1h,
-            },
+            &TokenCounts::from_stored(
+                self.tok_in,
+                self.out,
+                self.cache_read,
+                self.cache_write,
+                self.cache_write_1h,
+            ),
         )
     }
 }

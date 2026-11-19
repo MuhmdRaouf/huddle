@@ -1,20 +1,41 @@
 use huddle_config::clock::now_ms;
 use huddle_history::{History, Row};
 use huddle_testkit::temp_home::TempHome;
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const DAY_MS: u64 = 86_400_000;
 
 fn usage(home: &TempHome, provider: &str) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_huddle"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_huddle"))
         .args(["provider", provider, "usage"])
         .env_clear()
         .envs(home.env())
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .expect("run");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    String::from_utf8(output.stdout).expect("utf8")
+    let mut stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll") {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("`huddle provider {provider} usage` did not finish within 10 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    reader.join().expect("reader")
 }
 
 fn now() -> u64 {
@@ -137,6 +158,32 @@ fn x130_a_one_hour_split_costs_the_split_price() {
     let text = usage(&home, "zai");
     assert!(
         text.contains("Est. cost: today $0.0042 \u{b7} 7 days $0.0042 \u{b7} 30 days $0.0042"),
+        "{text}"
+    );
+}
+
+#[test]
+fn x142_the_cli_costs_a_cached_row_like_the_usage_tool() {
+    let home = TempHome::new();
+    store(
+        &home,
+        &[Row {
+            at_ms: now(),
+            model: "claude-fable-5-2".into(),
+            lane: "zai".into(),
+            status: 200,
+            dur_ms: 1,
+            tokens_in: Some(1_000_000),
+            cache_read: Some(600_000),
+            cache_write: Some(300_000),
+            cache_write_1h: Some(200_000),
+            tokens_out: Some(0),
+            ..Row::default()
+        }],
+    );
+    let text = usage(&home, "zai");
+    assert!(
+        text.contains("Est. cost: today $5.12 \u{b7} 7 days $5.12 \u{b7} 30 days $5.12"),
         "{text}"
     );
 }

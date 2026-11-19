@@ -1241,3 +1241,23 @@ async fn x99_search_rows_carry_tokens_note() {
     codes.sort();
     assert_eq!(codes, ["client_left", "no_usage", "not_in_log", "waiting"]);
 }
+
+#[tokio::test]
+async fn x142_the_history_endpoint_costs_a_cached_row_like_the_usage_tool() {
+    let rig = rig_seeded(|db| {
+        let mut cached = row(now() - MIN, "claude-fable-5-2", "anthropic", 200);
+        cached.tokens_in = Some(1_000_000);
+        cached.cache_read = Some(600_000);
+        cached.cache_write = Some(300_000);
+        cached.cache_write_1h = Some(200_000);
+        cached.tokens_out = Some(0);
+        History::open(db)
+            .expect("open")
+            .insert(&[cached])
+            .expect("insert");
+    })
+    .await;
+    let v = json(&rig, "view=totals&by=model&range=15m").await;
+    let cost = v["totals"][0]["cost_usd"].as_f64().expect("cost");
+    assert!((cost - 5.12).abs() < 1e-9, "{v}");
+}

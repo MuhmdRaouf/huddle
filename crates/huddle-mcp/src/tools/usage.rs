@@ -126,13 +126,13 @@ fn group_of(total: &Total) -> UsageGroup {
         .models
         .iter()
         .map(|usage| {
-            let counts = TokenCounts {
-                input: usage.tok_in,
-                output: usage.tok_out,
-                cache_read: usage.cache_read,
-                cache_write: usage.cache_write,
-                cache_write_1h: usage.cache_write_1h,
-            };
+            let counts = TokenCounts::from_stored(
+                usage.tok_in,
+                usage.tok_out,
+                usage.cache_read,
+                usage.cache_write,
+                usage.cache_write_1h,
+            );
             cost_usd(&usage.model, &counts)
         })
         .fold(0.0, |sum, cost| sum + cost);
@@ -145,7 +145,14 @@ fn group_of(total: &Total) -> UsageGroup {
         requests: total.n,
         errors: total.err,
         tokens: Tokens {
-            fresh: total.tok_in,
+            fresh: TokenCounts::from_stored(
+                total.tok_in,
+                total.tok_out,
+                total.cache_read,
+                total.cache_write,
+                total.cache_write_1h,
+            )
+            .input,
             cache_read: total.cache_read,
             cache_write: total.cache_write,
             output: total.tok_out,
@@ -250,7 +257,7 @@ mod tests {
         let usage = huddle_history::ModelUsage {
             model: "claude-fable-5-2".into(),
             n: 1,
-            tok_in: 0,
+            tok_in: 300,
             cache_read: 0,
             cache_write: 300,
             cache_write_1h: 200,
@@ -261,7 +268,7 @@ mod tests {
             key: "claude-fable-5-2".into(),
             n: 1,
             err: 0,
-            tok_in: 0,
+            tok_in: 300,
             cache_read: 0,
             cache_write: 300,
             cache_write_1h: 200,
@@ -276,5 +283,48 @@ mod tests {
         };
         let want = (100.0 * 10.0 + 200.0 * 16.0) / 1e6;
         assert!((group_of(&total).cost_usd - want).abs() < 1e-12);
+    }
+
+    /// One `claude-fable-5-2` row: a 1M prompt, 600k read from the cache, 300k written (200k of
+    /// it for one hour).
+    fn cached_total() -> Total {
+        let usage = huddle_history::ModelUsage {
+            model: "claude-fable-5-2".into(),
+            n: 1,
+            tok_in: 1_000_000,
+            cache_read: 600_000,
+            cache_write: 300_000,
+            cache_write_1h: 200_000,
+            unsplit_n: 0,
+            tok_out: 0,
+        };
+        Total {
+            key: "claude-fable-5-2".into(),
+            n: 1,
+            err: 0,
+            tok_in: 1_000_000,
+            cache_read: 600_000,
+            cache_write: 300_000,
+            cache_write_1h: 200_000,
+            unsplit_n: 0,
+            tok_out: 0,
+            n_unknown: 0,
+            first_ms: 0,
+            last_ms: 0,
+            ttft_p50: None,
+            ttft_p95: None,
+            models: vec![usage],
+        }
+    }
+
+    #[test]
+    fn x142_the_usage_tool_prices_cache_tokens_once() {
+        let cost = group_of(&cached_total()).cost_usd;
+        assert!((cost - 5.12).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn x142_fresh_leaves_cache_tokens_out() {
+        assert_eq!(group_of(&cached_total()).tokens.fresh, 100_000);
     }
 }
