@@ -5,7 +5,7 @@ function reasonChip(r){if(r.status==null||r.status===200||r.status===499)return 
  const t=r.status===429&&r.reason==='quota'?'quota used up':r.status===529?'overloaded':r.status===429?'rate limited':REASON[r.reason]||r.reason||'';
  return t?`<div class="cs">${pill(r.status===429?'warn':'bad',t)}</div>`:''}
 function whoCell(r){const last=x=>String(x).split(':').pop(),ag=r.a?(r.a.type==='main'?'main':r.a.desc||last(r.a.type)):r.agentId?last(r.agentId):'—';
- const s=r.s?`${esc(r.s.project||r.s.name)} <span class="mono faint">${esc(String(r.s.sid).slice(0,8))}</span>`:NA;
+ const s=r.s?`${esc(r.s.project||r.s.name)} <span class="mono faint">${esc(String(r.s.sid).slice(0,8))}</span>`:unk('session not in the live list');
  return `<div>${s}</div><div class="cs sans">${esc(ag)}${r.up?` · <span class="mono">${esc(r.up)}</span>`:''}</div>`}
 /* live rows carry no price; the last 15 minutes of history do, keyed by upstream id */
 const RC={map:{},at:0,busy:false};
@@ -14,7 +14,7 @@ function loadReqCost(){if(RC.busy||rfFresh(RC.at))return;RC.busy=true;RC.at=Date
 const reqCost=r=>r.cost!=null?r.cost:r.up&&RC.map[r.up]!=null?RC.map[r.up]:null;
 /* one token cell for the requests page: the count, else why it is missing, else what a live
    200 still waits for, else a dash; a history row carries its reason in tokens_note */
-const reqTok=(v,r)=>v!=null?fmt(v):r&&r.tn?`<span class="faint"${r.tn.text?` title="${esc(r.tn.text)}"`:''}>not recorded</span>`:r&&!r.h&&r.status===200?'<span class="faint">waiting for the session log</span>':NA;
+const reqTok=(v,r)=>v!=null?fmt(v):r&&r.tn?`<span class="faint"${r.tn.text?` title="${esc(r.tn.text)}"`:''}>not recorded</span>`:r&&!r.h&&r.status===200?'<span class="faint">waiting for the session log</span>':unk('the router kept no count');
 const REQ_COLS=[
  {k:'time',label:'Time',v:r=>r.t,h:r=>`<span class="mono muted">${r.h?when(r.t):clock(r.t)}</span>`},
  {k:'status',label:'Status',v:r=>r.status==null?0:r.status,h:r=>reqStatus(r)+reasonChip(r),fv:r=>r.status==null?null:['status',r.status===200?'ok':r.status===499?'left':'error']},
@@ -27,7 +27,7 @@ const REQ_COLS=[
  {k:'cr',label:'Cache read',num:1,sm:1,v:r=>n0(r.cr),h:r=>reqTok(r.cr,r)},
  {k:'cw',label:'Cache write',num:1,sm:1,v:r=>n0(r.cw),h:r=>reqTok(r.cw,r)},
  {k:'out',label:'Out',num:1,v:r=>n0(r.out),h:r=>reqTok(r.out,r)},
- {k:'cost',label:'API price',num:1,v:r=>n0(reqCost(r)),h:r=>{const c=reqCost(r);return c==null?NA:costCell({cost_usd:c})}}
+ {k:'cost',label:'API price',num:1,v:r=>n0(reqCost(r)),h:r=>{const c=reqCost(r);return c==null?unk('not priced'):costCell({cost_usd:c})}}
 ];
 /* the kept history row shape, shared with Errors */
 const hrow=(x,i)=>{const cr=num(x.cache_read),cw=num(x.cache_write),ti=num(x.tokens_in);
@@ -38,8 +38,8 @@ const hrow=(x,i)=>{const cr=num(x.cache_read),cw=num(x.cache_write),ti=num(x.tok
 const RSPEC={facets:[['status','Status'],['model','Model'],['lane','Provider'],['project','Project'],['session','Session'],['agent','Agent'],['reason','Reason']],
  ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at',
  views:[['','List'],['cause','By cause']]};
-/* the list state; drawers.js reads its request rows from HS.rows */
-const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:''};
+/* the list state; drawers.js reads its request rows from HS.rows; at is the last good load */
+const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:'',at:0};
 /* column sort keys the server owns; every other column sorts only the visible page */
 const RSORT={time:'at',ttft:'ttft',in:'tok_in',out:'tok_out'};
 const SRV_SORTS=['at','dur','ttft','tok_in','tok_out'];
@@ -50,7 +50,7 @@ const reqClean=st=>!lcount(st)&&!st.q&&reqKeyset(st);
 function reqQuery(st){return HQ+'search&'+rangeQuery()+'&'+lserver(st)+'&'+FACETS+'&limit=100'+(HS.cursor?'&before='+HS.cursor:HS.off?'&offset='+HS.off:'')}
 function reqReset(){HS.cursor=null;HS.stack=[];HS.off=0;HS.new=0}
 function reqLoad(){const e=LV.requests;if(!e)return;const q=reqQuery(e.st),n=++HS.seq;HS.fetched=q;
- hget(q).then(d=>{if(n!==HS.seq)return;HS.data=d&&typeof d==='object'?d:null;HS.rows=arr(HS.data&&HS.data.rows).map(hrow);HS.err=false;
+ hget(q).then(d=>{if(n!==HS.seq)return;HS.data=d&&typeof d==='object'?d:null;HS.rows=arr(HS.data&&HS.data.rows).map(hrow);HS.err=false;HS.at=Date.now();
   const ms=HS.rows.map(r=>r.t).filter(t=>t!=null);if(ms.length)HS.newest=Math.max(HS.newest,Math.max(...ms));
   paint()},()=>{if(n!==HS.seq)return;HS.err=true;paint()})}
 /* a history tick counts the rows newer than the newest shown one and, on a clean page 1 at the
@@ -94,11 +94,11 @@ function reqResults(st){const d=HS.data,n=HS.rows.length,tot=d?n0(d.total):0;
  return `<div class="rres"><span class="mono">${n?HS.off+1+'–'+(HS.off+n):'0'} of ${tot.toLocaleString('en-US')}</span><span class="faint">· sorted by ${reqSortText(st)} · ${esc(rangeText())}</span>`+
   `<button type="button" class="rpre" data-rp="prev"${reqPrevOn(st)?'':' disabled'}>Prev</button><button type="button" data-rp="next"${reqNextOn(st)?'':' disabled'}>Next</button></div>`}
 function reqPanel(){const st=reqSt(),d=HS.data;
- const note=HS.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:d?'':`<div class="legendrow">${checking()}</div>`;
  const pill=HS.new>0?`<button type="button" class="rnew" data-rnew role="status">${HS.new.toLocaleString('en-US')} new</button>`:'';
  return (pill?`<div class="rnewrow">${pill}</div>`:'')+reqResults(st)+
   table('req',REQ_COLS,reqRows(st),{key:r=>r.id,row:r=>'request:'+r.id,sort:reqClientSort()||{k:'time',d:-1},nosort:!reqClientSort(),stack:1,
-   empty:d?'No requests match these filters':HS.err?'No data':'Loading…'})+note+clampNote(d)+pricesLine(d)}
+   noun:'requests',state:HS.err?'error':d?'ready':'loading',at:HS.at,
+   why:`No requests in ${rangeText()}. Start a Claude Code session through the router.`})+clampNote(d)+pricesLine(d)}
 PAGES.requests={title:'Requests',after:()=>{if(reqSt().view==='cause'){loadProviders();loadErrors()}},
  body:()=>{const st=reqStart();
  return head('Requests',`Every request in ${rangeText()}, newest first. Prompt text, tool output and header values never reach this page.`,seg('view',RSPEC.views,st.view||''))+

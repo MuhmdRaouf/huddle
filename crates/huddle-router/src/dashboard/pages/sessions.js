@@ -36,7 +36,7 @@ function sessCounts(){const e=LV.sessions;if(!e)return null;const rows=sessShown
   const c={};lapply(rest,rows,SGET).forEach(s=>{const v=SGET[k](s);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
-const sessTable=rows=>table('sess',SESS_TBL_COLS,rows,{key:s=>s.id,row:s=>'session:'+s.id,sort:{k:'state',d:1},stack:1,empty:'No sessions match'});
+const sessTable=rows=>table('sess',SESS_TBL_COLS,rows,{key:s=>s.id,row:s=>'session:'+s.id,sort:{k:'state',d:1},stack:1,noun:'sessions',why:`No sessions in ${rangeText()}.`,state:HT.err?'error':SESS.length?'ready':'loading',at:HT.at});
 /* the shown count, then everything the router holds, then the range */
 function sessPanel(){const e=LV.sessions,st=e?e.st:{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
  const rows=lapply(st,sessShown(),SGET);

@@ -264,6 +264,14 @@ Requests badge shows the failed requests of the last 15 minutes when there
 are any, and the requests per second otherwise. The command palette finds
 Requests by typing `errors` and Usage by typing `models`.
 
+Every list has four states. Loading draws eight skeleton rows in the shape of
+the table. When a history read fails, the list keeps its last rows dimmed under
+a status line that names what failed and when the shown data is from, with a
+Retry button that runs the page's load again. An empty list with filters names
+how many filters it dropped and offers to remove the last one or clear all; an
+empty list without filters says why and what to do next. A value a row never
+recorded reads as an em dash with the reason on hover, never as 0.
+
 It shows:
 - Overview: four rows that answer the four questions before any chart, each opening its page (needs you: the count and the top item; healthy: router, providers and the 15 minute error rate from the history totals; running: sessions, subagents and requests in flight; cost: the API price today and in the range, with the plan quota), the top five things that need you, traffic stacked by provider, providers and the working sessions.
 - Needs you: every question, out-of-quota or failing provider, router fault, job to review, failing setup check and full context, grouped by kind. A session that only ended its turn is not on it.

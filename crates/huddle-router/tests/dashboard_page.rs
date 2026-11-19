@@ -1077,8 +1077,8 @@ fn t2_sessions_list_follows_the_range() {
         "the badge does not hard-code 24 hours"
     );
     assert!(
-        SESSIONS_JS.contains("empty:'No sessions match'"),
-        "an empty range shows the page's empty state"
+        SESSIONS_JS.contains("why:`No sessions in ${rangeText()}.`"),
+        "an empty range shows the page's own reason"
     );
 }
 
@@ -4480,10 +4480,11 @@ const usd=v=>'$'+(num(v)||0).toFixed(2);
 const costText=(c,p)=>'<span class="mono">'+usd(c)+'</span>';
 const costCell=t=>costText(t.cost_usd);
 const reqStatus=r=>r.status==null?'streaming':String(r.status);
+const unk=w=>'<span class="faint" title="'+esc(w)+'">—</span>';
 async function make(env){
  const made={reg:{},tables:[]};
  const stubs={
-  num,arr,n0,fmt,esc,NA,when,clock,msf,ic,seg,pill,modelTag,provName,usd,costText,costCell,reqStatus,
+  num,arr,n0,fmt,esc,NA,unk,when,clock,msf,ic,seg,pill,modelTag,provName,usd,costText,costCell,reqStatus,
   rfFresh:()=>true,
   HQ:'/huddle-router/history?view=',
   rangeQuery:()=>env.rangeQuery||'range=24h&tz_offset_min=120',
@@ -4507,6 +4508,7 @@ async function make(env){
   location:{hash:env.hash||'#requests'},
   history:{replaceState:()=>{}},
   MENUS:{},PAGES:{},paint:()=>{env.painted=(env.painted||0)+1},
+  HT:env.HT||{err:false,at:0},loadTotals:()=>{env.totals=(env.totals||0)+1},
   hget:u=>{(env.fetched=env.fetched||[]).push(u);
    const a=env.answers&&env.answers.length?env.answers.shift():env.main||{rows:[],total:0};
    return Promise.resolve(typeof a==='function'?a(u):a)}};
@@ -4514,18 +4516,19 @@ async function make(env){
  const api=new Function(...names,"'use strict';"+CODEC+"\n"+
   "const lstart=(id,spec,onchange)=>{const st=lparse((location.hash||'').split('?')[1]||'',spec);\n"+
   "LV[page]={id:id,spec:spec,st:st,onchange:onchange,fpick:null,counts:null};return st};\n"+
-  PAGE_JS+";\n"+ERRORS_JS_SRC+
-  ";return {REQ_COLS,hrow,HS,RSPEC,PAGES,reqStart,reqLoad,reqTick,reqAuto,reqReset,reqPage,reqRows,reqChange,lonsort,errCols,errGroupRows,errGroups,errGroupsHist,EG,loadErrors,errNote,errChart,errSeries,causeName,fixText}").
+  PAGE_JS+";\n"+ERRORS_JS_SRC+";\n"+RETRY_JS+
+  ";return {REQ_COLS,hrow,HS,RSPEC,PAGES,reqStart,reqLoad,reqTick,reqAuto,reqReset,reqPage,reqRows,reqChange,lonsort,retryClick,errCols,errGroupRows,errGroups,errGroupsHist,EG,loadErrors,errNote,errChart,errSeries,causeName,fixText}").
   apply(null,names.map(n=>stubs[n]));
  made.api=api;Object.assign(made,api);
  made.LV=stubs.LV;made.SORT=stubs.SORT;made.env=env;
  return made}
 "#;
 
-/// Runs the whole requests page (the real list codec plus `pages/requests.js` and
-/// `pages/errors.js`, in the joined order) in bun with a stub DOM; `body` sees `make(env)` and
-/// the codec's names. `env` carries `hash`, `scrollY`, `REQS`, `DR`, `answers` (fetch answers
-/// popped in order) and `main` (the fallback answer); the fetched URLs land on `env.fetched`.
+/// Runs the whole requests page (the real list codec plus `pages/requests.js`,
+/// `pages/errors.js` and core's `retryClick`, in the joined order) in bun with a stub DOM;
+/// `body` sees `make(env)` and the codec's names. `env` carries `hash`, `scrollY`, `REQS`, `DR`,
+/// `answers` (fetch answers popped in order) and `main` (the fallback answer); the fetched URLs
+/// land on `env.fetched`.
 fn run_requests_script(body: &str) -> Value {
     use std::io::Write;
     use std::process::Stdio;
@@ -4533,12 +4536,16 @@ fn run_requests_script(body: &str) -> Value {
         serde_json::to_string(&marked_block("/* ls:start */", "/* ls:end */")).expect("codec");
     let page = serde_json::to_string(REQUESTS_JS).expect("page");
     let errors = serde_json::to_string(ERRORS_JS).expect("errors");
+    let retry =
+        serde_json::to_string(page_between("function retryClick(){", "\n\n")).expect("retry");
     let script = "const CODEC=".to_string()
         + &codec
         + ";\nconst PAGE_JS="
         + &page
         + ";\nconst ERRORS_JS_SRC="
         + &errors
+        + ";\nconst RETRY_JS="
+        + &retry
         + ";\n"
         + REQUESTS_STUBS
         + "\n(async()=>{"
@@ -5414,6 +5421,7 @@ const n0=v=>num(v)||0;
 const fmt=n=>num(n)==null?'—':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(Math.round(n));
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const NA='<span class="faint">—</span>';
+const unk=w=>'<span class="faint" title="'+esc(w)+'">—</span>';
 const MIN=6e4;
 const ic=()=> '';
 const pill=(k,t)=>'<span class="pill '+k+'">'+esc(t)+'</span>';
@@ -5436,7 +5444,7 @@ const rfFresh=()=>false;
 async function make(env){
  const made={reg:{},tables:[]};
  const stubs={
-  num,arr,n0,fmt,esc,NA,MIN,ic,pill,modelTag,tspan,dur,waitWord,WAIT_WORD,lastT,wtName,aReq,tokInOf,tokOutOf,
+  num,arr,n0,fmt,esc,NA,unk,MIN,ic,pill,modelTag,tspan,dur,waitWord,WAIT_WORD,lastT,wtName,aReq,tokInOf,tokOutOf,
   HZERO,hOf,hmap,HQ,rangeQuery,rangeText,rfFresh,
   hget:u=>{(env.calls=env.calls||[]).push(u);return env.fail?Promise.reject(new Error('500')):Promise.resolve(env.answer)},
   NOW:env.now||1760000000000,
@@ -6027,15 +6035,32 @@ fn x69_there_is_no_models_page_object() {
 /// `body` sees `RING`, `ringMerge`, `ringList`, `patchRows` and `node(key, html)`, `parent(nodes)`,
 /// a tiny stand-in for the DOM: `parent.children` is live, `insertBefore` moves a node and
 /// `remove` takes it out of its parent.
-fn run_ring_script(body: &str) -> Value {
+/// Runs the page's list states in bun: the real `table()` with its loading, error and empty rows
+/// (the `tbl` block of core.js), the keyed-patch helpers (kp block), the row patcher (rg block),
+/// the `unk` helper and the real list codec, with a stub DOM. `body` sees `make(page, lv)`,
+/// returning `table`, `emptyRow`, `lastChip`, `retryClick`, `skel`, `patchRows`, `unk` and the
+/// ring helpers, plus `node`, `parent` and `keys` for fake rows.
+fn run_states_script(body: &str) -> Value {
     use std::io::Write;
     use std::process::Stdio;
-    let block =
-        serde_json::to_string(&marked_block("/* rg:start */", "/* rg:end */")).expect("block");
+    let code = [
+        marked_block("/* ls:start */", "/* ls:end */"),
+        marked_block("/* kp:start */", "/* kp:end */"),
+        marked_block("/* rg:start */", "/* rg:end */"),
+        marked_block("/* tbl:start */", "/* tbl:end */"),
+    ]
+    .join("\n");
+    let core = include_str!("../src/dashboard/core.js");
+    let unk_at = core.find("const unk=").expect("unk in core.js");
+    let unk_end = unk_at + core[unk_at..].find('\n').expect("unk line ends");
+    let code = format!("{code}\n{}", &core[unk_at..unk_end]);
+    let code = serde_json::to_string(&code).expect("code");
     let script = format!(
-        "const BLOCK={block};\n\
+        "const CODE={code};\n\
          const num=v=>typeof v==='number'&&isFinite(v)?v:null,arr=v=>Array.isArray(v)?v:[],n0=v=>num(v)||0;\n\
-         const {{RING,ringMerge,ringList,patchRows}}=new Function('num','arr','n0',BLOCK+';return {{RING,ringMerge,ringList,patchRows}}')(num,arr,n0);\n\
+         const esc=s=>String(s==null?'':s).replace(/[&<>\"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}}[c]));\n\
+         const make=(page,lv)=>new Function('num','arr','n0','esc','clock','rangeText','LV','page','DR',CODE+';return {{table,emptyRow,lastChip,retryClick,skel,patchRows,unk,RING,ringMerge,ringList}}')(num,arr,n0,esc,()=>'01:00:00',()=>'last 24 hours',lv||{{}},page,null);\n\
+         const {{RING,ringMerge,ringList,patchRows}}=make('overview',{{}});\n\
          const node=(k,html)=>{{const n={{dataset:k==null?{{}}:{{k,v:html}},html,parent:null}};\n\
           n.remove=()=>{{if(n.parent){{n.parent.children.splice(n.parent.children.indexOf(n),1);n.parent=null}}}};return n}};\n\
          const parent=nodes=>{{const p={{children:[]}};\n\
@@ -6068,7 +6093,7 @@ fn run_ring_script(body: &str) -> Value {
 
 #[test]
 fn x66_the_ring_merges_by_rev_and_resets() {
-    let v = run_ring_script(
+    let v = run_states_script(
         r"const row=(id,rev,agent)=>({id,rev,agent:agent||null});
          ringMerge({recent:[row(2,2),row(1,1)],recent_rev:2,started_ms:100});
          const first=ringList().map(r=>r.id+':'+r.rev);
@@ -6120,7 +6145,7 @@ fn x66_the_ring_merges_by_rev_and_resets() {
 
 #[test]
 fn x66_an_unchanged_row_keeps_its_node() {
-    let v = run_ring_script(
+    let v = run_states_script(
         r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>');
          const p=parent([a,b]);
          const added=patchRows(p,[node('a','<tr>a</tr>'),node('b','<tr>b</tr>')]);
@@ -6133,7 +6158,7 @@ fn x66_an_unchanged_row_keeps_its_node() {
 
 #[test]
 fn x66_a_changed_row_is_replaced_in_place() {
-    let v = run_ring_script(
+    let v = run_states_script(
         r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>'),c=node('c','<tr>c</tr>');
          const p=parent([a,b,c]);
          const b2=node('b','<tr>b changed</tr>');
@@ -6154,7 +6179,7 @@ fn x66_a_changed_row_is_replaced_in_place() {
 
 #[test]
 fn x66_order_follows_the_new_rows() {
-    let v = run_ring_script(
+    let v = run_states_script(
         r"const a=node('a','<tr>a</tr>'),b=node('b','<tr>b</tr>'),c=node('c','<tr>c</tr>'),e=node(null,'<tr>empty</tr>');
          const p=parent([e,a,b,c]);
          const added=patchRows(p,[node('n','<tr>n</tr>'),node('c','<tr>c</tr>'),node('a','<tr>a</tr>')]);
@@ -6387,4 +6412,282 @@ fn x70_a_redirected_old_link_shows_the_new_group_in_the_crumbs() {
     );
     assert_eq!(v["m"]["page"], "usage", "#models resolves to Usage");
     assert_eq!(v["m"]["group"], "Spend", "#models shows Usage under Spend");
+}
+
+#[test]
+fn x67_loading_draws_skeleton_rows_with_the_column_count() {
+    let css = include_str!("../src/dashboard/style.css");
+    assert!(
+        css.contains("tr.skrow td{height:"),
+        "skeleton rows hold the final row height"
+    );
+    assert!(css.contains(".skel{"), "the skeleton bar is styled");
+    assert!(
+        css.contains("@keyframes skel{"),
+        "the skeleton bar shimmers"
+    );
+    assert!(
+        css.contains("@media (prefers-reduced-motion:reduce){*{animation:none!important"),
+        "reduced motion stops the shimmer"
+    );
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[{k:'a',label:'A',h:r=>r.a},{k:'b',label:'B',num:1,h:r=>r.b},{k:'c',label:'C',sm:1,h:r=>r.c}];
+         const h=m.table('t',cols,[],{state:'loading'});
+         const body=h.split('<tbody>')[1].split('</tbody>')[0];
+         const rows=body.split('<tr class="skrow">').length-1;
+         const one=body.split('<tr class="skrow">')[1].split('</tr>')[0];
+         const cells=one.split('<td').length-1;
+         console.log(JSON.stringify({rows,cells,skel:(body.match(/class="skel"/g)||[]).length,
+          noKeys:!h.includes(' data-k="'),noData:!h.includes('Nothing here yet')}));"#,
+    );
+    assert_eq!(
+        v["rows"],
+        serde_json::json!(8),
+        "loading draws eight skeleton rows"
+    );
+    assert_eq!(
+        v["cells"],
+        serde_json::json!(3),
+        "each skeleton row carries the table's own column count"
+    );
+    assert_eq!(
+        v["skel"],
+        serde_json::json!(24),
+        "every skeleton cell holds a shimmer bar"
+    );
+    assert_eq!(v["noKeys"], true, "skeleton rows carry no row key");
+    assert_eq!(v["noData"], true, "loading draws no empty-state text");
+}
+
+#[test]
+fn x67_error_keeps_the_rows_dims_them_and_offers_retry() {
+    let css = include_str!("../src/dashboard/style.css");
+    assert!(
+        css.contains("table:has(tr.stale) tbody tr:not(.stale) td{opacity:"),
+        "the CSS dims the kept rows while the status row is in the table"
+    );
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[{k:'a',label:'A',h:r=>r.a},{k:'b',label:'B',num:1,h:r=>r.b}];
+         const rows=[{a:'r1',b:1},{a:'r2',b:2}];
+         const fresh=m.table('t',cols,rows,{key:r=>r.a});
+         const stale=m.table('t',cols,rows,{key:r=>r.a,state:'error',what:'history',at:1760000000000});
+         const noGood=m.table('t',cols,[],{key:r=>r.a,state:'error'});
+         console.log(JSON.stringify({sameOutside:m.skel(fresh)===m.skel(stale),
+          keepsRows:fresh.includes('data-k="r1"')&&stale.includes('data-k="r1"')&&stale.includes('data-k="r2"'),
+          statusRow:stale.includes('<tr class="stale">'),
+          message:stale.includes('Could not load history. Showing data from 01:00:00.'),
+          retry:stale.includes('<button type="button" class="cmd" data-retry>Retry</button>'),
+          noDataYet:noGood.includes('Could not load history.')&&!noGood.includes('Showing data from')}));"#,
+    );
+    assert_eq!(
+        v["sameOutside"], true,
+        "markup outside tbody is the same between fresh and stale, so the keyed patch applies"
+    );
+    assert_eq!(
+        v["keepsRows"], true,
+        "the error state keeps the keyed rows in the table"
+    );
+    assert_eq!(
+        v["statusRow"], true,
+        "the error state adds the stale status row"
+    );
+    assert_eq!(
+        v["message"], true,
+        "the status line names what failed and the age of the shown data"
+    );
+    assert_eq!(v["retry"], true, "the status line offers a retry");
+    assert_eq!(
+        v["noDataYet"], true,
+        "with no good load yet the line claims no data age"
+    );
+}
+
+#[test]
+fn x67_empty_with_filters_names_the_count_and_the_range_and_offers_two_actions() {
+    let v = run_states_script(
+        r#"const cols=[{k:'a',label:'A',h:r=>r.a}];
+         const three=make('requests',{requests:{id:'requests',st:{f:{model:{in:['m1'],out:['m2']},lane:{in:['zai'],out:[]}},r:{}}}});
+         const h=three.table('t',cols,[],{noun:'requests'});
+         const one=make('requests',{requests:{id:'requests',st:{f:{model:{in:['m1'],out:[]}},r:{}}}});
+         const h1=one.table('t',cols,[],{noun:'requests'});
+         const rng=make('requests',{requests:{id:'requests',st:{f:{},r:{dur:[100,null]}}}});
+         const hr=rng.table('t',cols,[],{noun:'requests'});
+         console.log(JSON.stringify({text:h.includes('No requests match 3 filters in last 24 hours'),
+          lastChip:h.includes('data-lrm="lane:zai"'),clearAll:h.includes('data-lclear'),
+          removeLabel:h.includes('Remove last filter'),
+          singular:h1.includes('No requests match 1 filter in last 24 hours'),
+          rangeLast:hr.includes('data-lrm="dur:100.."')}));"#,
+    );
+    assert_eq!(
+        v["text"], true,
+        "the empty row names the noun, the filter count and the range"
+    );
+    assert_eq!(
+        v["lastChip"], true,
+        "remove-last carries the last chip in the bar's order"
+    );
+    assert_eq!(v["clearAll"], true, "the empty row offers clear all");
+    assert_eq!(v["removeLabel"], true, "the remove button is labelled");
+    assert_eq!(v["singular"], true, "one filter reads singular");
+    assert_eq!(
+        v["rangeLast"], true,
+        "a trailing range chip is the chip remove-last names"
+    );
+}
+
+#[test]
+fn x67_empty_without_filters_gives_the_reason() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[{k:'a',label:'A',h:r=>r.a}];
+         const why=m.table('t',cols,[],{noun:'requests',why:'No requests in last 24 hours. Start a Claude Code session through the router.'});
+         const plain=m.table('t',cols,[],{empty:'No models'});
+         const bare=m.table('t',cols,[],{});
+         console.log(JSON.stringify({why:why.includes('No requests in last 24 hours. Start a Claude Code session through the router.'),
+          plain:plain.includes('No models'),bare:bare.includes('Nothing here yet')}));"#,
+    );
+    assert_eq!(
+        v["why"], true,
+        "without filters the empty row gives the page's reason"
+    );
+    assert_eq!(
+        v["plain"], true,
+        "a table without a noun keeps its own empty text"
+    );
+    assert_eq!(v["bare"], true, "no text at all keeps the default");
+    assert!(
+        REQUESTS_JS.contains(
+            "why:`No requests in ${rangeText()}. Start a Claude Code session through the router.`"
+        ),
+        "Requests passes its reason and next step"
+    );
+    assert!(
+        AGENTS_JS.contains("why:`No agents in ${rangeText()}.`"),
+        "Agents passes its reason"
+    );
+}
+
+#[test]
+fn x67_unknown_is_a_dash_with_a_title() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         console.log(JSON.stringify({h:m.unk('no count & <gone>'),dash:m.unk('why').includes('—')}));"#,
+    );
+    assert_eq!(
+        v["h"],
+        serde_json::json!("<span class=\"faint\" title=\"no count &amp; &lt;gone&gt;\">—</span>"),
+        "unknown reads an em dash with the reason escaped in its title"
+    );
+    assert_eq!(v["dash"], true);
+    assert!(
+        REQUESTS_JS.contains("unk('session not in the live list')"),
+        "an unknown session cell carries its reason"
+    );
+    assert!(
+        REQUESTS_JS.contains("unk('the router kept no count')"),
+        "an unknown token cell carries its reason"
+    );
+    assert!(
+        REQUESTS_JS.contains("unk('not priced')"),
+        "an unknown price cell carries its reason"
+    );
+    assert!(
+        AGENTS_JS.contains("unk('a background task keeps no counts')"),
+        "a background task's empty counts carry their reason"
+    );
+    for js in [REQUESTS_JS, AGENTS_JS] {
+        assert!(
+            !js.contains("return NA") && !js.contains(":NA;") && !js.contains("?NA:"),
+            "the page's unknown cells go through unk, not the bare dash"
+        );
+    }
+}
+
+#[test]
+fn x67_retry_reruns_the_load() {
+    let v = run_requests_script(&format!(
+        "{TICK}\n\
+         const env={{hash:'#requests',HT:{{err:false,at:0}}}};\n\
+         const m=await make(env);\n\
+         m.reqStart();await tick();\n\
+         const first=env.fetched.length;\n\
+         m.HS.err=true;env.HT.err=true;\n\
+         m.retryClick();await tick();\n\
+         console.log(JSON.stringify({{first,after:env.fetched.length,hsErr:m.HS.err,htErr:env.HT.err,painted:env.painted}}));",
+    ));
+    assert_eq!(v["first"], serde_json::json!(1), "the page loads once");
+    assert_eq!(
+        v["after"],
+        serde_json::json!(2),
+        "a data-retry click runs the page's load function again"
+    );
+    assert_eq!(
+        v["hsErr"],
+        serde_json::json!(false),
+        "a good answer clears the page's error state"
+    );
+    assert_eq!(
+        v["htErr"],
+        serde_json::json!(false),
+        "the retry clears the totals error too"
+    );
+    assert_eq!(
+        v["painted"],
+        serde_json::json!(3),
+        "the retry paints at once and both loads paint on their answers"
+    );
+    assert!(
+        REQUESTS_JS.contains("lstart('requests',RSPEC,reqChange)"),
+        "the retry dispatches through the change handler lstart was given"
+    );
+    assert!(
+        PAGE.contains("if(rt){retryClick();return}"),
+        "the click handler routes data-retry through retryClick"
+    );
+}
+
+#[test]
+fn x67_a_state_change_keeps_the_row_elements() {
+    let v = run_states_script(
+        r#"const m=make('requests',{});
+         const cols=[{k:'a',label:'A',h:r=>r.a}];
+         const data=[{a:'r1'},{a:'r2'}];
+         const fresh=m.table('t',cols,data,{key:r=>r.a});
+         const stale=m.table('t',cols,data,{key:r=>r.a,state:'error',what:'history',at:1});
+         const loading=m.table('t',cols,[],{state:'loading'});
+         const empty=m.table('t',cols,[],{noun:'requests',why:'none'});
+         const keyRows=h=>[...h.matchAll(/data-k="([^"]*)" data-v="([^"]*)"/g)].map(x=>node(x[1],x[2]));
+         const tb=parent(keyRows(fresh));
+         const before=[...tb.children];
+         m.patchRows(tb,keyRows(stale));
+         const dimmed=[...tb.children];
+         m.patchRows(tb,keyRows(fresh));
+         const back=[...tb.children];
+         console.log(JSON.stringify({outside:m.skel(fresh)===m.skel(stale),
+          keptStale:before[0]===dimmed[0]&&before[1]===dimmed[1],
+          keptBack:before[0]===back[0]&&before[1]===back[1],
+          order:dimmed.map(n=>n.dataset.k).join(','),
+          loadingNoKeys:!loading.includes(' data-k="'),emptyNoKeys:!empty.includes(' data-k="')}));"#,
+    );
+    assert_eq!(
+        v["outside"], true,
+        "fresh and stale share the markup outside tbody, so the keyed patch applies"
+    );
+    assert_eq!(
+        v["keptStale"], true,
+        "fresh to stale keeps the same row elements"
+    );
+    assert_eq!(
+        v["keptBack"], true,
+        "stale back to fresh keeps the same row elements"
+    );
+    assert_eq!(
+        v["order"],
+        serde_json::json!("r1,r2"),
+        "the keyed rows stay in order under the status row's siblings"
+    );
+    assert_eq!(v["loadingNoKeys"], true, "skeleton rows carry no key");
+    assert_eq!(v["emptyNoKeys"], true, "empty rows carry no key");
 }

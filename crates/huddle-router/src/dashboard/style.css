@@ -247,6 +247,16 @@ td.fit{white-space:normal;min-width:170px;max-width:260px}
 td.tight{white-space:normal;max-width:110px}
 th.num{white-space:normal}
 td.empty{text-align:center;color:var(--faint);padding:28px 14px}
+td.empty{white-space:normal}
+td.empty .eacts{display:inline-flex;gap:10px;margin-left:10px;vertical-align:middle}
+td.empty .eacts .lclr{border:1px solid var(--line);background:var(--surface);padding:3px 10px}
+/* loading draws skeleton rows in the shape of the table; the shimmer stops under reduced motion
+   with the page-wide rule */
+tr.skrow td{height:40px}
+.skel{display:inline-block;width:min(120px,60%);height:11px;border-radius:6px;background:linear-gradient(90deg,var(--subtle) 25%,var(--line-soft) 45%,var(--subtle) 65%);background-size:200% 100%;animation:skel 1.2s linear infinite}
+@keyframes skel{to{background-position:-200% 0}}
+/* a failed history read dims the kept rows; the stale status row carries the class */
+table:has(tr.stale) tbody tr:not(.stale) td{opacity:.5}
 /* a cell that carries a filter value filters on click (data-fv) */
 td.fv{cursor:pointer}
 td.fv:hover{text-decoration:underline dotted}

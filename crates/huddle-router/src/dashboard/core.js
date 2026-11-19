@@ -13,6 +13,7 @@ function patch(el,html){if(LASTHTML.get(el)===html)return false;
  return true}
 /* A region whose markup differs from the last one only inside its keyed tbody rows is patched row by row:
    a row with the same markup keeps its node, so a selection or a hover inside it stays. */
+/* kp:start */
 const SKEL=new WeakMap();
 const skel=h=>h.replace(/<tbody>[\s\S]*?<\/tbody>/g,'<tbody></tbody>');
 function keyedPatch(el,html){
@@ -23,6 +24,7 @@ function keyedPatch(el,html){
  olds.forEach((o,i)=>{const had=o.children.length>0;
   patchRows(o,[...news[i].children]).forEach(n=>{if(had)n.classList.add('rin')})});
  return true}
+/* kp:end */
 /* rg:start */
 /* The recent rows by id, each replaced only by a row with a newer rev. RING.rev is the newest rev merged and only
    rises: the next fetch asks for the rows after it. RING.boot is the start time of the router that numbered them.
@@ -263,6 +265,8 @@ function provStatus(x){
 function pill(k,txt,short){const icon=k==='ok'?ic('check'):k==='bad'?ic('x'):k==='warn'?ic('alert'):k==='acc'?'<span class="dot acc pulse"></span>':k==='off'?ic('minus'):'';return `<span class="pill ${k}">${icon}${short?`<span class="stl">${esc(txt)}</span><span class="stword">${esc(short)}</span>`:esc(txt)}</span>`}
 const dot=(k,p)=>`<span class="dot ${k}${p?' pulse':''}"></span>`;
 const NA='<span class="faint">—</span>';
+/* a value the row never recorded: an em dash that says why on hover, never a zero */
+const unk=w=>`<span class="faint" title="${esc(w)}">—</span>`;
 const sw=m=>`<span class="sw" data-css="background:${col(m)}"></span>`;
 const modelTag=m=>m?`<span class="mt">${sw(m)}<span class="mono">${esc(m)}</span></span>`:NA;
 const cmd=c=>`<button class="cmd" data-copy="${esc(c)}" title="Copy">${esc(c).replace(/:/g,':<wbr>')}${ic('copy')}</button>`;
@@ -279,20 +283,42 @@ function agentsCell(s){const subs=s.agents.slice(1);if(!subs.length)return NA;co
 const wtName=p=>p?`<span class="mono">${esc(String(p).split('/').pop())}</span>`:'<span class="faint">session checkout</span>';
 const who=r=>r.s?`<div>${esc(r.s.project||r.s.name)} <span class="mono faint">${esc(r.s.sid)}</span></div><div class="cs sans">${r.a?esc(r.a.type==='main'?'main':r.a.desc||r.a.type):'—'}</div>`:NA;
 
+/* tbl:start */
 /* table: one component for every list; columns are sortable when they carry a sort key */
 const SORT={};
 /* a row's markup as a short signature, so a patch tells a changed row from an unchanged one */
 const rowSig=h=>{let x=5381;for(let i=0;i<h.length;i++)x=(x*33^h.charCodeAt(i))>>>0;return h.length.toString(36)+x.toString(36)};
+/* the list states: loading draws skeleton rows, error keeps the last rows dimmed under a status
+   line with a retry, ready with no rows names the filters or the page's reason. Only tbody
+   changes with the state, so the keyed rows keep their nodes across a state change. */
 function table(id,cols,rows,opt){opt=opt||{};const st=SORT[id]||opt.sort;let rs=rows.slice();
  /* nosort: the caret shows a sort the server applied; the rows arrive in that order */
  if(st&&!opt.nosort){const c=cols.find(c=>c.k===st.k);if(c&&c.v)rs.sort((a,b)=>{const x=c.v(a),y=c.v(b);return (x>y?1:x<y?-1:0)*st.d})}
  if(opt.limit)rs=rs.slice(0,opt.limit);
  const th=cols.map(c=>{const on=st&&st.k===c.k,lab=`${c.label}${on?`<span class="caret">${st.d>0?'↑':'↓'}</span>`:''}`;return `<th class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.v?'sortable':''}"${c.v?` aria-sort="${on?(st.d>0?'ascending':'descending'):'none'}"`:''}${c.w?` data-css="width:${c.w}"`:''}${c.t?` title="${esc(c.t)}"`:''}>${c.v?`<button type="button" class="sortbtn" data-sort="${id}:${c.k}">${lab}</button>`:lab}</th>`}).join('');
- const tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
+ let tb;
+ if(opt.state==='loading')tb=Array.from({length:8},()=>`<tr class="skrow">${cols.map(c=>`<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}"><i class="skel"></i></td>`).join('')}</tr>`).join('');
+ else tb=rs.length?rs.map(r=>{const o=opt.row?opt.row(r):null;const cls=[o?'clickable':'',opt.cls?opt.cls(r):'',o&&DR&&DR.key===o?'sel':''].join(' ').trim();
   const tr=`<tr${cls?` class="${cls}"`:''}${o?` tabindex="0" data-open="${esc(o)}"`:''}>${cols.map(c=>{const fv=c.fv?c.fv(r):null;return `<td class="${c.num?'num ':''}${c.c?'c ':''}${c.sm?'hide-sm ':''}${c.cls||''}${fv?`${c.cls?' ':''}fv`:''}"${fv?` data-fv="${esc(fv[0]+':'+fv[1])}"`:''} data-label="${esc(c.lab||c.label)}">${c.h(r)}</td>`}).join('')}</tr>`;
-  return opt.key?tr.replace('<tr',`<tr data-k="${esc(opt.key(r))}" data-v="${rowSig(tr)}"`):tr}).join('')
-  :`<tr><td colspan="${cols.length}" class="empty">${opt.empty||'Nothing here yet'}</td></tr>`;
+  return opt.key?tr.replace('<tr',`<tr data-k="${esc(opt.key(r))}" data-v="${rowSig(tr)}"`):tr}).join(''):emptyRow(cols.length,opt);
+ if(opt.state==='error')tb+=errRow(cols.length,opt);
  return `<div class="tbl"><table${opt.stack?' class="fold"':''}><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`}
+
+/* the empty row: a list with filters names them and offers to undo, one without gives the reason */
+function emptyRow(n,opt){if(!opt.noun)return `<tr><td colspan="${n}" class="empty">${opt.why||opt.empty||'Nothing here yet'}</td></tr>`;
+ const st=LV[page]&&LV[page].st,cnt=st?lcount(st):0;
+ if(!cnt)return `<tr><td colspan="${n}" class="empty">${opt.why||opt.empty||'Nothing here yet'}</td></tr>`;
+ const last=lastChip(st);
+ return `<tr><td colspan="${n}" class="empty">No ${esc(opt.noun)} match ${cnt} filter${cnt===1?'':'s'} in ${esc(rangeText())} <span class="eacts"><button type="button" class="lclr" data-lrm="${esc(last[0]+':'+last[1])}">Remove last filter</button><button type="button" class="lclr" data-lclear>Clear all</button></span></td></tr>`}
+/* the last chip of a list state, in the order the filter bar draws them */
+function lastChip(st){const chips=[];Object.keys(st.f||{}).forEach(k=>{st.f[k].in.forEach(v=>chips.push([k,v]));st.f[k].out.forEach(v=>chips.push([k,v]))});
+ Object.keys(st.r||{}).forEach(k=>{const r=st.r[k];if(r[0]==null&&r[1]==null)return;chips.push([k,(r[0]==null?'':r[0])+'..'+(r[1]==null?'':r[1])])});
+ return chips[chips.length-1]}
+/* the error row under the kept rows: what failed, how old the shown data is, and the retry */
+function errRow(n,opt){return `<tr class="stale"><td colspan="${n}" class="empty">Could not load ${esc(opt.what||'history')}.${opt.at?` Showing data from ${clock(opt.at)}.`:''} <button type="button" class="cmd" data-retry>Retry</button></td></tr>`}
+/* a data-retry click re-runs the page's load: the list's change handler, then the totals */
+function retryClick(){HT.err=false;const e=LV[page];if(e&&e.onchange)e.onchange(e.st);paint();loadTotals();if(page==='agents'&&typeof loadAgentTotals==='function')loadAgentTotals()}
+/* tbl:end */
 
 /* regions: parts of a page that refresh on every snapshot without touching the rest */
 let REG={};
@@ -493,7 +519,7 @@ const pricesLine=d=>d?`<div class="legendrow">Estimated from list prices. Prices
 const priceNote=()=>liveRange()?'':pricesLine(HIST.bk);
 
 /* ---------- 30-day history of sessions and projects ---------- */
-const HT={ses:null,prj:null,meta:null,trend:{},mod:{},err:false},HZERO={n:0,err:0,tok_in:0,cache_read:0,cache_write:0,tok_out:0,cost_usd:0,models:[]};
+const HT={ses:null,prj:null,meta:null,trend:{},mod:{},err:false,at:0},HZERO={n:0,err:0,tok_in:0,cache_read:0,cache_write:0,tok_out:0,cost_usd:0,models:[]};
 const HQ='/huddle-router/history?view=';
 const hmap=d=>{const m={};arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
 const hOf=(m,k)=>m?m[k]||HZERO:null;
@@ -509,7 +535,7 @@ const wantTotals=()=>page==='sessions'||page==='projects'||!!sheetKey();
 const sessionIds=()=>{const ids=SESS.map(s=>s.id);if(DR&&DR.k==='session'&&!ids.includes(DR.id))ids.push(DR.id);return ids.length?'sessions='+ids.map(encodeURIComponent).join(',')+'&':''};
 function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key;
  Promise.all([hget(HQ+'totals&by=session&models=0&'+sessionIds()+rangeQuery()),hget(HQ+'totals&by=project&'+rangeQuery()),q?hget(HQ+'buckets&'+rangeQuery()+'&'+q.k+'='+encodeURIComponent(q.id)):null,q&&q.k==='session'?hget(HQ+'totals&by=session&session='+encodeURIComponent(q.id)+'&'+rangeQuery()):null]).then(([s,p,t,m])=>{
-  HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;paint()},()=>{HT.err=true;paint()})}
+  HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;HT.at=Date.now();paint()},()=>{HT.err=true;paint()})}
 const costCell=t=>t.priced!==false?costText(t.cost_usd,true):(n0(t.cost_usd)>0?`${costText(t.cost_usd)}<div class="cs">+ ${fmt(n0(t.unpriced_n))} unpriced</div>`:noPrice);
 const histCols=get=>[
  {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,sm:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
@@ -597,7 +623,7 @@ document.addEventListener('click',e=>{
   if(typeof lonsort==='function'&&lonsort(id,k)){refresh();if(DR)renderDrawer(true);return}
   refresh();if(DR)renderDrawer(true);return}
  const sg=e.target.closest('[data-seg]');if(sg){const[id,k]=sg.dataset.seg.split(':');if(id==='view'&&typeof reqView==='function'){reqView(k);return}F[id]=k;$$('[data-seg]').filter(b=>b.dataset.seg.startsWith(id+':')).forEach(b=>b.setAttribute('aria-pressed',String(b===sg)));refresh();return}
- const rt=e.target.closest('[data-retry]');if(rt){HT.err=false;paint();loadTotals();return}
+ const rt=e.target.closest('[data-retry]');if(rt){retryClick();return}
  const rp=e.target.closest('[data-rp]');if(rp&&!rp.disabled){reqPage(rp.dataset.rp);return}
  const rn=e.target.closest('[data-rnew]');if(rn){reqReset();window.scrollTo(0,0);reqLoad();return}
  const mt=e.target.closest('[data-metric]');if(mt){CH.metric=mt.dataset.metric;refresh();drawChart();return}

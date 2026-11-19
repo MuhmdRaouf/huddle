@@ -69,7 +69,10 @@ fn x100_a_null_count_reads_not_recorded_with_its_reason() {
         cell.contains("waiting for the session log"),
         "a live 200 with no counts says what it waits for: {cell}"
     );
-    assert!(cell.ends_with(":NA;"), "anything else reads a dash: {cell}");
+    assert!(
+        cell.ends_with(":unk('the router kept no count');"),
+        "anything else reads a dash that names why: {cell}"
+    );
     let hrow = between("const hrow=", "\n/* ---------- Requests:");
     assert!(
         hrow.contains("cr=num(x.cache_read)") && hrow.contains("cw=num(x.cache_write)"),

@@ -10,12 +10,12 @@ const ASPEC={facets:[['state','State'],['kind','Kind'],['project','Project'],['m
 /* the facet value of an agent row: what the bar counts and the chips filter on */
 const AGET={state:agentState,kind:a=>agentKind(a).toLowerCase(),project:a=>a.s.project||'',model:a=>a.model||'',worktree:a=>a.wt?'yes':'no'};
 /* the Requests and Tokens counts of the picked range come from the agent totals */
-const HA={q:null,at:0,tot:null,err:false};
+const HA={q:null,at:0,tot:null,err:false,ok:0};
 function loadAgentTotals(){if(page!=='agents')return;const q=rangeQuery();if(HA.q===q&&HA.tot&&rfFresh(HA.at))return;
  if(HA.q!==q){HA.tot=null;HA.err=false}HA.q=q;HA.at=Date.now();
- hget(HQ+'totals&by=agent&models=0&'+q).then(d=>{if(HA.q!==q)return;HA.tot=hmap(d);HA.err=false;paint()},()=>{if(HA.q!==q)return;HA.err=true;paint()})}
+ hget(HQ+'totals&by=agent&models=0&'+q).then(d=>{if(HA.q!==q)return;HA.tot=hmap(d);HA.ok=Date.now();HA.err=false;paint()},()=>{if(HA.q!==q)return;HA.err=true;paint()})}
 /* one history cell: a background task has no key, a failed load says so, a loading one waits */
-const agCell=(a,f)=>{if(a.id==='tasks')return NA;
+const agCell=(a,f)=>{if(a.id==='tasks')return unk('a background task keeps no counts');
  if(HA.err)return `<span class="faint" title="History could not be read">—</span>`;
  const t=hOf(HA.tot,a.s.id+':'+a.id);return t?f(t):`<span class="faint" title="Loading">—</span>`};
 const AG_REQ={k:'req',get label(){return `Requests (${rangeText()})`},num:1,sm:1,
@@ -55,7 +55,7 @@ function agCounts(){const e=LV.agents;if(!e)return null;const out={};
   const c={};lapply(rest,AGENTS,AGET).forEach(a=>{const v=AGET[k](a);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
-const agTable=rows=>table('agents',AG_PAGE_COLS,rows,{key:a=>a.s.id+':'+a.id,row:a=>'session:'+a.s.id,sort:{k:'state',d:1},stack:1,empty:'No agents match'});
+const agTable=rows=>table('agents',AG_PAGE_COLS,rows,{key:a=>a.s.id+':'+a.id,row:a=>'session:'+a.s.id,sort:{k:'state',d:1},stack:1,noun:'agents',why:`No agents in ${rangeText()}.`,state:HA.err?'error':AGENTS.length?'ready':'loading',at:HA.ok});
 function agPanel(){const e=LV.agents,st=e?e.st:{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
  const rows=lapply(st,AGENTS,AGET);
  if(e){e.counts=agCounts();ldraw(e.id)}
