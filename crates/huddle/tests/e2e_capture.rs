@@ -1,5 +1,8 @@
 mod e2e_support;
 
+use e2e_support::{Daemon, request};
+use huddle_history::History;
+
 use huddle_testkit::ports::free_port;
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
@@ -76,7 +79,7 @@ fn x101_capture_with_a_bad_word_exits_2() {
     for args in [&["capture", "maybe"][..], &["capture", "on", "off"][..]] {
         let output = huddle(&home, port, args);
         assert_eq!(output.status.code(), Some(2));
-        assert_eq!(err(&output), "usage: huddle capture on|off\n");
+        assert_eq!(err(&output), "usage: huddle capture [on|off|forget]\n");
     }
     assert!(
         !config_file(&home).exists(),
@@ -186,4 +189,125 @@ fn x101_a_bad_router_port_leaves_capture_off_and_prints_nothing() {
     assert!(!text.contains("enabled = true"), "{text}");
     let status = huddle(&home, home.router_port(), &["capture"]);
     assert_eq!(out(&status), "huddle: capture is off\n");
+}
+
+const GLM_BODY: &[u8] = br#"{"model":"glm-5.3","messages":[{"role":"user","content":"hi"}]}"#;
+
+fn capture_daemon() -> (Daemon, huddle_testkit::fake_upstream::FakeUpstream) {
+    let zai = e2e_support::upstream("{\"from\":\"zai\"}");
+    let daemon = Daemon::start(
+        &["zai"],
+        &[
+            ("ZAI_BASE_URL", zai.url()),
+            ("ZAI_API_KEY", "abcdefghijklmnop".to_string()),
+        ],
+    );
+    let on = huddle(&daemon.home, daemon.port, &["capture", "on"]);
+    assert_eq!(on.status.code(), Some(0), "{}", err(&on));
+    (daemon, zai)
+}
+
+fn state_dir(home: &TempHome) -> PathBuf {
+    home.root().join(".local/state/huddle")
+}
+
+fn text_files(home: &TempHome) -> Vec<String> {
+    let dir = state_dir(home).join("text");
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("text.db"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Sends one request until the router has stored its text (it sees capture on within 2 s).
+fn capture_one(daemon: &Daemon) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = request(
+            daemon.port,
+            "POST",
+            "/v1/messages",
+            &[("content-type", "application/json")],
+            GLM_BODY,
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let wait = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < wait {
+            if state_dir(&daemon.home).join("text/text.db").exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(Instant::now() < deadline, "no text.db after a request");
+    }
+}
+
+fn capture_rows(home: &TempHome) -> Option<u64> {
+    History::open_read(&state_dir(home).join("huddle.db"))
+        .ok()?
+        .max_capture()
+        .ok()?
+}
+
+fn wait_for_rows(home: &TempHome) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(rows) = capture_rows(home) {
+            return rows;
+        }
+        assert!(Instant::now() < deadline, "no history row with a capture");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn x114_forget_leaves_huddle_db_rows_alone() {
+    let (daemon, _zai) = capture_daemon();
+    capture_one(&daemon);
+    let rows = wait_for_rows(&daemon.home);
+    assert!(!text_files(&daemon.home).is_empty());
+    let forget = huddle(&daemon.home, daemon.port, &["capture", "forget"]);
+    assert_eq!(forget.status.code(), Some(0), "{}", err(&forget));
+    assert!(
+        out(&forget).starts_with("capture text removed: "),
+        "{}",
+        out(&forget)
+    );
+    assert!(out(&forget).ends_with(" MB freed\n"), "{}", out(&forget));
+    assert_eq!(
+        text_files(&daemon.home),
+        Vec::<String>::new(),
+        "the state folder holds no text.db file"
+    );
+    assert_eq!(capture_rows(&daemon.home), Some(rows), "huddle.db rows");
+    let again = huddle(&daemon.home, daemon.port, &["capture", "forget"]);
+    assert_eq!(again.status.code(), Some(0), "{}", err(&again));
+    assert_eq!(out(&again), "no captured text\n");
+}
+
+#[test]
+fn x114_the_next_capture_after_forget_makes_a_new_text_db() {
+    let (daemon, _zai) = capture_daemon();
+    capture_one(&daemon);
+    let forget = huddle(&daemon.home, daemon.port, &["capture", "forget"]);
+    assert_eq!(forget.status.code(), Some(0), "{}", err(&forget));
+    assert!(!state_dir(&daemon.home).join("text/text.db").exists());
+    capture_one(&daemon);
+    assert!(state_dir(&daemon.home).join("text/text.db").exists());
+}
+
+#[test]
+fn x114_forget_with_nothing_stored_says_so_and_creates_nothing() {
+    let home = TempHome::new();
+    let forget = huddle(&home, home.router_port(), &["capture", "forget"]);
+    assert_eq!(forget.status.code(), Some(0), "{}", err(&forget));
+    assert_eq!(out(&forget), "no captured text\n");
+    assert!(!state_dir(&home).join("text").exists());
 }

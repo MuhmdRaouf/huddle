@@ -7,10 +7,14 @@ use huddle_config::capture::{self, CaptureError};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::paths::{Paths, PathsError, router_port};
+use huddle_history::TextStore;
 
-const USAGE: &str = "usage: huddle capture on|off";
+const USAGE: &str = "usage: huddle capture [on|off|forget]";
 
 pub fn run(args: &[String], env: &Env) -> i32 {
+    if matches!(args, [word] if word == "forget") {
+        return forget(env);
+    }
     let wanted = match args {
         [] => None,
         [word] if word == "on" => Some(true),
@@ -31,6 +35,31 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     match apply(&config, wanted, env) {
         Ok(text) => {
             let _ = write!(std::io::stdout(), "{text}");
+            0
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            1
+        }
+    }
+}
+
+/// Deletes every stored text and says how much room that freed.
+fn forget(env: &Env) -> i32 {
+    let result = Paths::from_env(env)
+        .map_err(|error| error.to_string())
+        .and_then(|paths| TextStore::forget(&paths.state_dir).map_err(|error| error.to_string()));
+    match result {
+        Ok(0) => {
+            let _ = writeln!(std::io::stdout(), "no captured text");
+            0
+        }
+        Ok(bytes) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "capture text removed: {:.1} MB freed",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
             0
         }
         Err(error) => {

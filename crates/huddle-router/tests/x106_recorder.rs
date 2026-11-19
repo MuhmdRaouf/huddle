@@ -442,3 +442,24 @@ async fn x115_a_700_kb_conversation_stores_in_under_half_its_size() {
     assert!(plain >= 700_000, "plain text is {plain} bytes");
     assert!(kept * 2 < plain, "{kept} stored bytes for {plain} plain");
 }
+
+#[tokio::test]
+async fn x114_the_recorder_reopens_a_removed_file() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let r = rig(true, Limits::default(), idle().await, zai).await;
+    post(&r, &turn(vec![user("before the forget")])).await;
+    let first = row(&r, 0).await;
+    stored(&r, &first).await;
+    TextStore::forget(&r.state).expect("forget");
+    assert!(!r.text.exists(), "forget removed the file");
+    post(&r, &turn(vec![user("after the forget")])).await;
+    let second = row(&r, 1).await;
+    let text = stored(&r, &second).await;
+    assert_eq!(json_of(&text.messages[0]), user("after the forget"));
+    let store = TextStore::open_read(&r.text).expect("open");
+    let capture = first.capture.expect("capture id");
+    assert!(
+        store.get(capture).expect("get").is_none(),
+        "the forgotten text did not come back"
+    );
+}

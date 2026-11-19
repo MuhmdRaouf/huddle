@@ -1,6 +1,6 @@
 ---
-description: Show or switch whether huddle stores request text (off by default)
-argument-hint: 'on|off'
+description: Show or switch whether huddle stores request text (off by default), or delete the stored text
+argument-hint: 'on|off|forget'
 disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---

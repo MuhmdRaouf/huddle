@@ -426,6 +426,11 @@ impl Recorder {
     }
 
     fn put(&mut self, text: &StoredText) {
+        // A forgotten store is gone from the disk: the next text goes to a fresh file, never to
+        // the unlinked one the open connection still holds.
+        if !self.path.exists() {
+            self.store = None;
+        }
         if self.store.is_none() {
             match TextStore::open(&self.path) {
                 Ok(store) => self.store = Some(store),

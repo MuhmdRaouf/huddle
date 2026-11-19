@@ -280,6 +280,18 @@ async fn x111_a_missing_text_db_is_404_and_creates_nothing() {
 }
 
 #[tokio::test]
+async fn x114_the_text_endpoint_refuses_a_symlinked_store() {
+    let r = rig(false).await;
+    let real = r.text_db.with_file_name("real.db");
+    std::fs::create_dir_all(r.text_db.parent().expect("parent")).expect("dir");
+    seed(&real);
+    std::os::unix::fs::symlink(&real, &r.text_db).expect("symlink");
+    let a = get_text(&r, "?capture=7").await;
+    assert_eq!(a.status(), 500, "{}", a.head);
+    assert!(!a.body.contains(CANARY), "{}", a.body);
+}
+
+#[tokio::test]
 async fn x111_a_bad_capture_value_is_400() {
     let r = rig(true).await;
     for query in ["", "?capture=", "?capture=abc", "?capture=-1", "?other=7"] {

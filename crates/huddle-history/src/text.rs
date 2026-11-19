@@ -3,8 +3,9 @@
 //! own so `huddle.db` never holds text and forgetting the text deletes one file.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -152,28 +153,56 @@ pub struct TextStore {
 impl TextStore {
     /// Opens the file, creating its folder (mode 0700), the file (mode 0600) and the schema when
     /// missing. The file never exists with a wider mode, and the folder keeps 0700 whatever the
-    /// parent's mode is.
+    /// parent's mode is. A symlink in place of the file is an error: nothing behind it is
+    /// created, changed or read. Deleted rows are overwritten (`secure_delete`).
     pub fn open(path: &Path) -> Result<TextStore, HistoryError> {
         if let Some(parent) = path.parent() {
             create_dir(parent, PRIVATE_DIR_MODE)?;
             fs::set_permissions(parent, fs::Permissions::from_mode(PRIVATE_DIR_MODE))?;
         }
-        OpenOptions::new()
+        refuse_symlink(path)?;
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(PRIVATE_FILE_MODE)
             .open(path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_FILE_MODE))?;
-        let conn = Connection::open(path)?;
+        refuse_swapped(&file, path)?;
+        file.set_permissions(fs::Permissions::from_mode(PRIVATE_FILE_MODE))?;
+        Self::connect(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+
+    /// Like `open`, but never creates the folder or the file: a missing file is an `Io` error of
+    /// kind `NotFound`, also when it goes away while this runs. A symlink in its place is an error.
+    pub fn open_existing(path: &Path) -> Result<TextStore, HistoryError> {
+        refuse_symlink(path)?;
+        let file = OpenOptions::new().append(true).open(path)?;
+        refuse_swapped(&file, path)?;
+        Self::connect(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+
+    /// Opens the connection and brings the file to the current schema and settings.
+    fn connect(path: &Path, flags: OpenFlags) -> Result<TextStore, HistoryError> {
+        let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         migrate(&conn)?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
         Ok(TextStore { conn })
     }
 
-    /// Opens an existing file for reading only. A missing file is an error and nothing is created.
+    /// Opens an existing file for reading only. A missing file or a symlink in its place is an
+    /// error and nothing is created.
     pub fn open_read(path: &Path) -> Result<TextStore, HistoryError> {
+        refuse_symlink(path)?;
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -335,6 +364,26 @@ impl TextStore {
         }))
     }
 
+    /// Deletes the store under `state_dir`: the stored text is deleted and overwritten, the WAL is
+    /// truncated, then `text.db`, `text.db-wal` and `text.db-shm` are unlinked. Returns the bytes
+    /// the three files held. A missing store is `Ok(0)`: nothing is created, and a symlink is
+    /// unlinked without being followed.
+    pub fn forget(state_dir: &Path) -> Result<u64, HistoryError> {
+        let db = text_path(state_dir);
+        let files = [side(&db, "-wal"), side(&db, "-shm"), db.clone()];
+        let freed = files.iter().map(|file| regular_len(file)).sum();
+        // The overwrite is best effort: a file that cannot be opened is still deleted.
+        let _ = wipe(&db);
+        for file in &files {
+            match fs::remove_file(file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(freed)
+    }
+
     /// The `texts` row of one request: its time, flags and the four hash lists.
     fn text_row(&self, capture: u64) -> Result<Option<TextRow>, HistoryError> {
         Ok(self
@@ -445,6 +494,64 @@ impl TextStore {
         tx.commit()?;
         Ok(orphans.len())
     }
+}
+
+/// Fails when `path` is a symlink.
+fn refuse_symlink(path: &Path) -> Result<(), HistoryError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(symlink_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Fails when `path` is no longer the file that was opened: a symlink put there since the check.
+fn refuse_swapped(file: &File, path: &Path) -> Result<(), HistoryError> {
+    let opened = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    if named.file_type().is_symlink() || (opened.dev(), opened.ino()) != (named.dev(), named.ino())
+    {
+        return Err(symlink_error());
+    }
+    Ok(())
+}
+
+fn symlink_error() -> HistoryError {
+    HistoryError::Io(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the text store is a symlink",
+    ))
+}
+
+/// The size of a regular file, 0 for anything else or a missing path.
+fn regular_len(path: &Path) -> u64 {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map_or(0, |meta| meta.len())
+}
+
+fn side(db: &Path, suffix: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Deletes every row with `secure_delete` on and folds the WAL into the file and truncates it, so
+/// no stored text is left in the pages or the log. Never creates the file and never follows a
+/// symlink. A path that is not a regular file is left alone.
+fn wipe(db: &Path) -> Result<(), HistoryError> {
+    if !fs::symlink_metadata(db).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.execute_batch("DELETE FROM texts; DELETE FROM parts;")?;
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
 }
 
 /// Drops a trailing, incomplete UTF-8 sequence left by a cut. Bytes that are not UTF-8 anywhere

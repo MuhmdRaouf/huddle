@@ -325,7 +325,7 @@ The sidebar badges read as ratios, for example providers set up out of five.
 
 The state, live and history answers never hold prompt text, tool output, keys or header values.
 
-With capture on (`huddle capture on`), the text of a request is stored in `~/.local/state/huddle/text/text.db` and
+With capture on (`huddle capture on`; `huddle capture off` keeps what is stored, `huddle capture forget` deletes all of it), the text of a request is stored in `~/.local/state/huddle/text/text.db` and
 served only by `GET /huddle-router/text?capture=<id>`: GET only, `Cache-Control: no-store`, the same Origin check as
 the live feed, no token. It answers on the loopback and on every dashboard host, so anyone who can open a dashboard
 host can read the stored text. A missing id or store answers 404. A message is cut at 1 MiB and the whole answer
