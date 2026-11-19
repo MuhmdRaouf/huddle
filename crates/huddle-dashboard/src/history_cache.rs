@@ -242,22 +242,41 @@ mod tests {
     }
 
     #[test]
-    fn l50_a_failed_compute_frees_the_waiters() {
+    fn x145_a_failed_compute_frees_the_waiters() {
         let cache = HistoryCache::default();
         let calls = AtomicUsize::new(0);
+        let (started, started_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let (asking, asking_rx) = std::sync::mpsc::channel();
         let answer = std::thread::scope(|scope| {
-            scope.spawn(|| {
+            let cache = &cache;
+            let calls = &calls;
+            scope.spawn(move || {
                 let _ = cache.get_or_compute(key("q", 1, 1), || {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = started.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
                     Err(())
                 });
             });
-            std::thread::sleep(Duration::from_millis(10));
-            cache.get_or_compute(key("q", 1, 1), || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, ()>("second".to_string())
-            })
+            started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the first compute starts");
+            let asker = scope.spawn(move || {
+                let _ = asking.send(());
+                cache.get_or_compute(key("q", 1, 1), || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, ()>("second".to_string())
+                })
+            });
+            asking_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the ask starts");
+            // The asker may not yet wait when the release lands; then it computes alone and
+            // the assertions still hold, so load cannot fail the test.
+            std::thread::yield_now();
+            let _ = release.send(());
+            asker.join().unwrap()
         });
         assert_eq!(answer, Ok("second".to_string()));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
