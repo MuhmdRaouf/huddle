@@ -313,8 +313,7 @@ async fn a_proxy_that_refuses_the_connect_is_an_error() {
         .await
         .expect_err("refused");
     assert!(
-        err.to_string()
-            .contains("proxy CONNECT api.z.ai:443 answered 407"),
+        err.to_string().contains("proxy CONNECT answered 407"),
         "{err}"
     );
 }

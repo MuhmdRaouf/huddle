@@ -1453,9 +1453,7 @@ pub async fn dial_tunnel(
             .and_then(|code| code.parse::<u16>().ok())
             .ok_or_else(|| io::Error::other("the proxy's CONNECT answer has no status"))?;
         if status != 200 {
-            return Err(io::Error::other(format!(
-                "proxy CONNECT {authority} answered {status}"
-            )));
+            return Err(io::Error::other(format!("proxy CONNECT answered {status}")));
         }
         Ok(sock)
     })
