@@ -409,6 +409,66 @@ async fn x167_every_admin_answer_says_nosniff() {
     assert!(head.contains("x-content-type-options: nosniff"), "{head}");
 }
 
+/// Every answer kind of the dashboard says `nosniff`, named with its status: the gzipped page,
+/// the page notice for a client that takes no gzip, and each refusal. The wrapper in
+/// `Dashboard::answer` sets the header for every route, so a later route that bypasses it is
+/// seen here.
+#[tokio::test]
+async fn x178_every_answer_kind_says_nosniff() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    for (path, extra, status) in [
+        ("/", "Accept-Encoding: gzip\r\n", 200),
+        ("/", "", 406),
+        ("/huddle-router/state?recent_after=x", "", 400),
+        ("/huddle-router/history?view=search&dur=a..b", "", 400),
+        ("/huddle-router/history?view=nope", "", 404),
+        ("/huddle-router/text?capture=abc", "", 400),
+    ] {
+        let a = request(r.port, "GET", path, &host, extra).await;
+        assert_eq!(a.status(), status, "{path}: {}", a.head);
+        if status == 200 {
+            assert!(
+                a.head
+                    .to_ascii_lowercase()
+                    .contains("content-encoding: gzip"),
+                "{path}: {}",
+                a.head
+            );
+        }
+        assert!(
+            a.head
+                .to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff"),
+            "{path}: {}",
+            a.head
+        );
+    }
+    // The live feed streams; its refusal is a plain answer, read from the head only.
+    let mut stream = TcpStream::connect(("127.0.0.1", r.port))
+        .await
+        .expect("connect");
+    stream
+        .write_all(
+            format!("GET /huddle-router/live?recent_after=x HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .expect("write");
+    let mut chunk = vec![0u8; 262_144];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+        .await
+        .expect("live frame in time")
+        .expect("read");
+    let head = String::from_utf8_lossy(&chunk[..n]).to_string();
+    assert_eq!(head.split_whitespace().nth(1), Some("400"), "live: {head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "live: {head}"
+    );
+}
+
 /// Markup in a prompt reaches the page as JSON text and is put on it with `textContent`, so it
 /// renders as characters and never runs.
 #[tokio::test]
