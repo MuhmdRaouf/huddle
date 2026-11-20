@@ -294,8 +294,9 @@ pub const MAX_BUF_SIZE: usize = 8192 + 4096 * 100;
 /// `max_buf_size` caps only what hyper reserves before a read (`poll_read_from_io` reserves
 /// `min(next, max - len)`, which doubles the buffer only below `max_buf_size`), and the read then
 /// fills all the spare capacity of the buffer (`read_buf.chunk_mut()`, hyper 1.12.0
-/// `proto/h1/io.rs`). `BytesMut::reserve_inner` (bytes 1.12.1 `bytes_mut.rs`) reclaims the whole earlier allocation of a unique buffer or doubles it, so the
-/// spare capacity stays under one more `MAX_BUF_SIZE`. The test
+/// `proto/h1/io.rs`). `BytesMut::reserve_inner` (bytes 1.12.1 `bytes_mut.rs`) reclaims the whole
+/// earlier allocation of a unique buffer or doubles it, so the spare capacity stays under one more
+/// `MAX_BUF_SIZE`. The test
 /// `x139_the_read_chunk_bound_matches_the_pinned_hyper_and_bytes` fails when either version in
 /// `Cargo.lock` changes, so this proof is read again on an upgrade.
 /// The worst case one in-flight upload holds is `REPLAY_PREFIX + SEND_WINDOW +

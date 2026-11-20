@@ -241,7 +241,7 @@ pub enum StatusClass {
 }
 
 /// The values a column must be one of (`include`, when not empty) and must not be one of
-/// (`exclude`). The empty string stands for a row with no value in that column.
+/// (`exclude`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Values<T> {
     pub include: Vec<T>,
