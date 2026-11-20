@@ -49,6 +49,31 @@ fn every_guard_an_incident_names_exists() {
 }
 
 #[test]
+fn x173_the_incidents_hold_the_three_new_cases() {
+    let incidents = doc("docs/INCIDENTS.md");
+    let cases: Vec<&str> = incidents
+        .split("\n## ")
+        .filter(|section| section.starts_with("2026-11-20"))
+        .collect();
+    for word in ["health", "encoded answer", "proxy"] {
+        let section = cases
+            .iter()
+            .find(|section| {
+                section
+                    .lines()
+                    .next()
+                    .is_some_and(|heading| heading.to_lowercase().contains(word))
+            })
+            .copied()
+            .unwrap_or_else(|| panic!("INCIDENTS has no 2026-11-20 heading about {word}"));
+        assert!(
+            section.contains("Guard:"),
+            "the 2026-11-20 {word} case holds no Guard: line"
+        );
+    }
+}
+
+#[test]
 fn every_relative_markdown_link_resolves() {
     let root = repo_root();
     let mut stack = vec![root.clone()];

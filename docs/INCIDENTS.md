@@ -906,3 +906,51 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-dashboard/tests/history_endpoint.rs:x142_the_history_endpoint_costs_a_cached_row_like_the_usage_tool
 - **Rule:** one function, `TokenCounts::from_stored`, turns a stored row into token counts. Every
   cost and every `fresh` figure reads the plain input from it.
+
+## 2026-11-20, a health read right after start read null
+
+- **What happened:** a health read in the router's first seconds could report the open-file keys
+  with no numbers: `open_files_limit` and `open_files` read null. The X161 red run reproduced it
+  once in five starts.
+- **Cause:** the open-file numbers were first sampled by a 10 s job, so a health read before that
+  job's first tick had nothing to report.
+- **Guard:** crates/huddle/tests/e2e_router_routing.rs:x161_health_shows_the_open_file_limit_and_count
+- **Rule:** the router samples the open-file numbers once before it accepts, so a health read
+  always finds numbers; the 10 s job only refreshes them.
+
+## 2026-11-20, an encoded answer was stored unblanked
+
+- **What happened:** with capture on, an answer that arrived with a content-encoding other than
+  identity was stored raw: its bytes went to text.db and the record carried only the FLAG_ENCODED
+  mark. Redaction cannot see inside compressed bytes, so a secret in such an answer was stored
+  unblanked. A request sent with a content-encoding was captured raw the same way.
+- **Cause:** `FLAG_ENCODED` only marked the record, and redaction cannot see inside compressed
+  bytes, so nothing in an encoded body was ever blanked.
+- **Guard:** crates/huddle-router/src/capture/recorder.rs:x165_an_encoded_answer_stores_no_body_and_is_marked_lost,
+  crates/huddle-router/src/capture/recorder.rs:x165_an_identity_answer_is_stored_as_before,
+  crates/huddle-router/src/lane.rs:x165_identity_only_reads_every_value_and_every_token,
+  crates/huddle-router/tests/x104_answer_tap.rs:x165_an_encoded_request_stores_no_body_and_is_marked_lost,
+  crates/huddle-router/tests/x104_answer_tap.rs:x165_a_non_ascii_encoding_value_stores_no_body,
+  crates/huddle-router/tests/x104_answer_tap.rs:x165_a_second_encoding_header_after_identity_stores_no_body
+- **Rule:** with capture on, a body with a content-encoding other than identity is never stored;
+  the record is marked lost. Every content-encoding value must read as `identity` (every comma
+  token, case apart): an answer is stored with no answer bytes and a request is sent no tap, so
+  no encoded byte reaches text.db. An identity answer stores as before.
+
+## 2026-11-20, a silent proxy held a dial for 600 s
+
+- **What happened:** a request sent through an HTTPS proxy that never answered its CONNECT held
+  the request for 600 s: the CONNECT dial waited the idle limit, its answer waited the idle limit
+  again, and the TCP connect inside had no deadline of its own. The black-holed-address case of
+  2026-11-18 bounds a dial's addresses; it names no wait for a proxy's answer.
+- **Cause:** the proxy CONNECT dial and its answer waited the idle limit (600 s).
+- **Guard:** crates/huddle-router/tests/x166_proxy_deadline.rs:x166_a_proxy_that_never_answers_connect_fails_the_request_in_time,
+  crates/huddle-router/tests/x166_proxy_deadline.rs:x166_a_slow_but_answering_proxy_still_works,
+  crates/huddle-router/src/connect.rs:x166_a_blind_tunnel_through_a_silent_proxy_closes_in_time,
+  crates/huddle-router/src/connect.rs:x166_the_blind_dial_gives_the_proxy_the_shared_answer_deadline,
+  crates/huddle-router/src/dial.rs:x166_the_connect_answer_deadline_is_ten_seconds,
+  crates/huddle-router/src/upstream.rs:x166_both_constructors_default_the_proxy_answer_to_the_constant
+- **Rule:** the proxy path has its own connect and answer deadlines (`CONNECT_ANSWER_DEADLINE`,
+  10 s): the proxy is resolved and its addresses raced like a direct dial, and the wait for its
+  CONNECT answer gives up in 10 s. The direct dial path keeps its own deadlines. A failed proxy
+  dial names `target=api`, never the proxy's host.
