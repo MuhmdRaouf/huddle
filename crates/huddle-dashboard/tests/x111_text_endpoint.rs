@@ -805,3 +805,18 @@ async fn x168_a_refusal_says_nosniff() {
         );
     }
 }
+
+#[tokio::test]
+async fn x200_a_post_to_health_is_a_404_with_nosniff() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    let a = request(r.port, "POST", "/huddle-router/health", &host, "").await;
+    assert_eq!(a.status(), 404, "{}", a.head);
+    assert!(
+        a.head
+            .to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "{}",
+        a.head
+    );
+}
