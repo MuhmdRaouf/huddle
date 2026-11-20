@@ -787,7 +787,7 @@ fn group_name(by: GroupBy) -> &'static str {
 }
 
 fn row_json(row: &Row, now_ms: u64) -> Value {
-    let note = tokens_note(row, now_ms).map(|(code, text)| json!({"code": code, "text": text}));
+    let note = tokens_note(row, now_ms).map(|n| json!({"code": n.code(), "text": n.text()}));
     json!({
         "at_ms": row.at_ms, "session": row.session, "project": row.project,
         "agent": row.agent, "model": row.model, "lane": row.lane, "status": row.status,
