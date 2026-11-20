@@ -859,7 +859,9 @@ impl History {
                     session: r.get(1)?,
                     project: r.get(2)?,
                     agent: r.get(3)?,
-                    model: r.get(4)?,
+                    // A client names the model, so a stored row can hold bytes that are not
+                    // UTF-8; the lossy text keeps the search working for the rows around it.
+                    model: text_at(r, 4)?.into_owned(),
                     lane: r.get(5)?,
                     status: r.get(6)?,
                     reason: r.get(7)?,
@@ -1256,7 +1258,7 @@ mod x133 {
         FACET_VALUES, Facet, FacetCounts, Filter, IS_ERROR, Page, StatusClass, Values, count,
         params_from_iter, where_clause,
     };
-    use crate::history::History;
+    use crate::history::{History, to_db};
     use crate::row::{Range, Row};
 
     const ALL_FACETS: [Facet; 6] = Facet::ALL;
@@ -1510,5 +1512,60 @@ mod x133 {
         assert_eq!(later.0.total, 350);
         let by_lane: BTreeMap<_, _> = later.1[0].values.iter().cloned().collect();
         assert_eq!(by_lane.values().sum::<u64>(), 350);
+    }
+
+    /// A stored row whose `model` column holds bytes that are not UTF-8: `facets` and the
+    /// search with facets answer for the rows around it, the broken row counted under its
+    /// lossy text.
+    #[test]
+    fn x180_a_row_with_broken_text_does_not_fail_the_facets() {
+        let home = TempHome::new();
+        let mut history = History::open(&db(&home)).expect("open");
+        let mut rows: Vec<Row> = (0..20).map(|i| varied(i, 4)).collect();
+        let broken = varied(20, 4);
+        let broken_at = broken.at_ms;
+        rows.push(broken);
+        history.insert(&rows).expect("insert");
+        let updated = history
+            .conn
+            .execute(
+                "UPDATE requests SET model = CAST(x'66ff6f' AS TEXT) WHERE at_ms = ?1",
+                params_from_iter([to_db(broken_at)]),
+            )
+            .expect("update");
+        assert_eq!(updated, 1);
+        let counts = history
+            .facets(&Filter::new(all()), &ALL_FACETS)
+            .expect("facets");
+        assert_eq!(counts.len(), 6);
+        for facet in &counts {
+            let sum: u64 = facet.values.iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, 21, "{:?} counts every row", facet.facet);
+        }
+        let models = counts
+            .iter()
+            .find(|f| f.facet == Facet::Model)
+            .expect("model facet");
+        let values: BTreeMap<_, _> = models.values.iter().cloned().collect();
+        assert_eq!(
+            values.get("f\u{fffd}o"),
+            Some(&1),
+            "the broken row counts once under its lossy text"
+        );
+        let (found, counts) = history
+            .search_with_facets(
+                Filter::new(all()),
+                Page {
+                    limit: 50,
+                    offset: 0,
+                },
+                &ALL_FACETS,
+            )
+            .expect("search with facets");
+        assert_eq!(found.total, 21);
+        for facet in &counts {
+            let sum: u64 = facet.values.iter().map(|(_, n)| n).sum();
+            assert_eq!(sum, 21, "{:?} counts every row", facet.facet);
+        }
     }
 }
