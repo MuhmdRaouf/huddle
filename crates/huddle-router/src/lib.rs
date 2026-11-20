@@ -8,6 +8,7 @@ pub mod connect;
 pub mod crashlog;
 pub mod dial;
 pub mod dispatch;
+pub mod finished;
 pub mod health;
 pub mod keycache;
 pub mod keycheck;
