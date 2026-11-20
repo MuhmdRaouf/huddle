@@ -100,7 +100,7 @@ fn serial() -> MutexGuard<'static, ()> {
 const WARMUPS: usize = 1;
 // Requests per measurement phase.
 const REQUESTS: usize = 50;
-// Phases per measurement; each reading is the lowest of them.
+// Phases per measurement; a reading is the lowest of them, and the median is printed beside it.
 const PHASES: usize = 5;
 // Answer frames per request: the second phase sends twice as many.
 const FRAMES: usize = 20;
@@ -445,40 +445,67 @@ fn count_phase(
     ALLOCS.load(Relaxed)
 }
 
-// Each arm's lowest count of `PHASES` phases that start after `recorded` rows. A phase's
-// cost is its true cost plus what the answer's socket reads add: the answer arrives in a
-// varying number of reads, each read can grow a buffer, and timing only ever adds
-// allocations. The minimum is the true cost, and a real regression of one allocation per
-// request raises the minimum too, so the guard keeps its strength. The floor itself can
+// The lowest and the median of one arm's phase counts. The median is the upper middle one
+// of an even list, so it is never below the lowest.
+fn lowest_and_median(counts: &[usize]) -> (usize, usize) {
+    let mut sorted = counts.to_vec();
+    sorted.sort_unstable();
+    (sorted[0], sorted[sorted.len() / 2])
+}
+
+// Each arm's counts of `PHASES` phases that start after `recorded` rows. A phase's cost is
+// its true cost plus what the answer's socket reads add or save: the answer arrives in a
+// varying number of reads, and the cost moves with them in both directions. A steady phase
+// reads the same count again and again; a slow phase can read about one allocation per
+// request fewer, most likely because its answers arrive in fewer, larger reads. A real
+// regression of one allocation per request raises every phase, the lowest too, so the
+// guard keeps its strength. The budgets assert on the lowest phase, the router's best
+// case, and the median phase is the steady cost printed beside it. The floor itself can
 // move by about one allocation per request for a stretch of time; the arms take turns
 // phase by phase, so such a stretch lands on every arm alike and never on one arm only.
-fn lowest_phases(
+fn phase_counts(
     port: u16,
     rows: &Collect,
     arms: &[ConnectionLine],
     body: &str,
     recorded: usize,
     frames: usize,
-) -> Vec<usize> {
-    let mut lowest = vec![usize::MAX; arms.len()];
+) -> Vec<Vec<usize>> {
+    let mut counts = vec![Vec::with_capacity(PHASES); arms.len()];
     for phase in 0..PHASES {
         for (arm, &connection) in arms.iter().enumerate() {
             let before = recorded + (phase * arms.len() + arm) * REQUESTS;
-            let count = count_phase(port, rows, connection, body, before, frames);
-            lowest[arm] = lowest[arm].min(count);
+            counts[arm].push(count_phase(port, rows, connection, body, before, frames));
         }
     }
-    lowest
+    counts
+}
+
+// What one arm read: allocations per request at the lowest and at the median phase, and
+// per answer frame at the lowest.
+struct Reading {
+    per_request: usize,
+    median_per_request: usize,
+    per_frame: usize,
+}
+
+// One line with both readings against the budget, for example
+// `allocations per request: lowest 126, median 127, budget 130`.
+fn reading_line(what: &str, reading: &Reading, budget: usize) -> String {
+    format!(
+        "allocations per {what}: lowest {}, median {}, budget {budget}",
+        reading.per_request, reading.median_per_request
+    )
 }
 
 // Runs the warm-ups and the two sets of phases over `model`, the arms taking turns;
-// returns (per request, per frame) for each arm.
+// returns the reading of each arm.
 fn allocation_counts(
     port: u16,
     rows: &Collect,
     arms: &[ConnectionLine],
     model: &str,
-) -> Vec<(usize, usize)> {
+) -> Vec<Reading> {
     let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
     for &connection in arms {
         for _ in 0..WARMUPS {
@@ -489,18 +516,25 @@ fn allocation_counts(
     wait_rows(rows, warmed);
     settle();
 
-    let with_m = lowest_phases(port, rows, arms, &body, warmed, FRAMES);
+    let with_m = phase_counts(port, rows, arms, &body, warmed, FRAMES);
     let doubled_from = warmed + PHASES * REQUESTS * arms.len();
-    let with_double = lowest_phases(port, rows, arms, &body, doubled_from, DOUBLE_FRAMES);
+    let with_double = phase_counts(port, rows, arms, &body, doubled_from, DOUBLE_FRAMES);
 
     let extra_frames = REQUESTS * (DOUBLE_FRAMES - FRAMES);
     with_m
         .into_iter()
         .zip(with_double)
         .map(|(with_m, with_double)| {
-            let per_frame = with_double.saturating_sub(with_m) / extra_frames;
-            let per_request = with_m.saturating_sub(per_frame * REQUESTS * FRAMES) / REQUESTS;
-            (per_request, per_frame)
+            let (lowest_m, median_m) = lowest_and_median(&with_m);
+            let (lowest_double, _) = lowest_and_median(&with_double);
+            let per_frame = lowest_double.saturating_sub(lowest_m) / extra_frames;
+            let per_request =
+                |count: usize| count.saturating_sub(per_frame * REQUESTS * FRAMES) / REQUESTS;
+            Reading {
+                per_request: per_request(lowest_m),
+                median_per_request: per_request(median_m),
+                per_frame,
+            }
         })
         .collect()
 }
@@ -523,8 +557,8 @@ fn frame_plan(
 }
 
 // Runs the warm-up and the two phases over `model`; a lane request travels through the
-// zai lane to a second fake upstream. Returns (per request, per frame).
-fn run_allocation_rig(connection: ConnectionLine, model: &str, lane: bool) -> (usize, usize) {
+// zai lane to a second fake upstream.
+fn run_allocation_rig(connection: ConnectionLine, model: &str, lane: bool) -> Reading {
     run_allocation_rig_with(connection, model, lane, None)
 }
 
@@ -533,8 +567,8 @@ fn run_allocation_rig_with(
     model: &str,
     lane: bool,
     sink: Option<Arc<CountSink>>,
-) -> (usize, usize) {
-    run_arms(&[connection], model, lane, sink)[0]
+) -> Reading {
+    run_arms(&[connection], model, lane, sink).remove(0)
 }
 
 // One router rig that measures every arm, the arms taking turns phase by phase.
@@ -543,7 +577,7 @@ fn run_arms(
     model: &str,
     lane: bool,
     sink: Option<Arc<CountSink>>,
-) -> Vec<(usize, usize)> {
+) -> Vec<Reading> {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
     let count = arms.len();
@@ -568,28 +602,36 @@ fn run_arms(
 #[test]
 fn x7_allocations_per_request_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
-    println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
-    println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
+    let reading = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
+    let line = reading_line("request", &reading, BUDGET_ALLOCATIONS_PER_REQUEST);
+    println!("{line}");
+    println!(
+        "allocations per answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
+        reading.per_frame
+    );
     assert!(
-        per_request <= BUDGET_ALLOCATIONS_PER_REQUEST,
-        "allocations per request: {per_request} over budget {BUDGET_ALLOCATIONS_PER_REQUEST}"
+        reading.per_request <= BUDGET_ALLOCATIONS_PER_REQUEST,
+        "{line}: over budget"
     );
 }
 
 #[test]
 fn x7_allocations_per_lane_request_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE, "glm-5.3", true);
-    println!(
-        "allocations per lane request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST})"
+    let reading = run_allocation_rig(CLOSE, "glm-5.3", true);
+    let line = reading_line(
+        "lane request",
+        &reading,
+        BUDGET_ALLOCATIONS_PER_LANE_REQUEST,
     );
+    println!("{line}");
     println!(
-        "allocations per lane answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+        "allocations per lane answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
+        reading.per_frame
     );
     assert!(
-        per_request <= BUDGET_ALLOCATIONS_PER_LANE_REQUEST,
-        "allocations per lane request: {per_request} over budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST}"
+        reading.per_request <= BUDGET_ALLOCATIONS_PER_LANE_REQUEST,
+        "{line}: over budget"
     );
 }
 
@@ -598,22 +640,29 @@ fn x7_allocations_per_lane_request_stay_in_budget() {
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_lane_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE, "glm-5.3", true);
+    let reading = run_allocation_rig(CLOSE, "glm-5.3", true);
     println!(
-        "allocations per lane request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_LANE_REQUEST})"
+        "{}",
+        reading_line(
+            "lane request",
+            &reading,
+            BUDGET_ALLOCATIONS_PER_LANE_REQUEST
+        )
     );
     println!(
-        "allocations per lane answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+        "allocations per lane answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
+        reading.per_frame
     );
     assert!(
-        per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
-        "allocations per lane answer frame: {per_frame} over budget {BUDGET_ALLOCATIONS_PER_FRAME}"
+        reading.per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
+        "allocations per lane answer frame: {} over budget {BUDGET_ALLOCATIONS_PER_FRAME}",
+        reading.per_frame
     );
 }
 
-// Background work on the counted workers only ever adds allocations, so the lowest of
-// several runs of the same rig is the request's own cost, and the two-sided comparison
-// gives the same verdict every run under load.
+// The cost of a rig moves in both directions with timing, so the lowest of several runs of
+// the same rig is its best case, the same stretch of time for every arm, and the two-sided
+// comparison gives the same verdict every run under load.
 fn lowest_of(runs: usize, mut measure: impl FnMut() -> usize) -> usize {
     (0..runs)
         .map(|_| measure())
@@ -627,7 +676,7 @@ fn paired_per_request(header: ConnectionLine) -> (usize, usize) {
     let runs = (0..ARM_RUNS)
         .map(|_| {
             let counts = run_arms(&[header, None], "claude-opus-5-5", false, None);
-            let (with_header, none) = (counts[0].0, counts[1].0);
+            let (with_header, none) = (counts[0].per_request, counts[1].per_request);
             println!("allocations per request with {header:?}: {with_header}, without: {none}");
             (with_header, none)
         })
@@ -725,12 +774,19 @@ fn x137_the_guard_still_catches_two_added_allocations() {
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let (per_request, per_frame) = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
-    println!("allocations per request: {per_request} (budget {BUDGET_ALLOCATIONS_PER_REQUEST})");
-    println!("allocations per answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})");
+    let reading = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
+    println!(
+        "{}",
+        reading_line("request", &reading, BUDGET_ALLOCATIONS_PER_REQUEST)
+    );
+    println!(
+        "allocations per answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
+        reading.per_frame
+    );
     assert!(
-        per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
-        "allocations per answer frame: {per_frame} over budget {BUDGET_ALLOCATIONS_PER_FRAME}"
+        reading.per_frame <= BUDGET_ALLOCATIONS_PER_FRAME,
+        "allocations per answer frame: {} over budget {BUDGET_ALLOCATIONS_PER_FRAME}",
+        reading.per_frame
     );
 }
 
@@ -845,17 +901,14 @@ fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
     );
 
     let counting = CountSink::new();
-    let (captured, _) =
-        run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    let reading = run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
     // The answer tap's box is part of a captured request too, so its budget counts here.
     let budget = BUDGET_ALLOCATIONS_PER_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
-    println!("allocations per captured request: {captured} (budget {budget})");
-    assert!(
-        captured <= budget,
-        "allocations per captured request: {captured}"
-    );
+    let line = reading_line("captured request", &reading, budget);
+    println!("{line}");
+    assert!(reading.per_request <= budget, "{line}: over budget");
     assert_eq!(
         counting.requests.load(Relaxed),
         1 + 2 * PHASES * REQUESTS,
@@ -880,20 +933,18 @@ fn x104_capture_on_adds_no_task_per_answer() {
     assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
 
     let counting = CountSink::new();
-    let (captured, per_frame) =
-        run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    let reading = run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
     let budget = BUDGET_ALLOCATIONS_PER_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
-    println!("allocations per captured answer: {captured} (budget {budget})");
+    let line = reading_line("captured answer", &reading, budget);
+    println!("{line}");
     println!(
-        "allocations per captured answer frame: {per_frame} (budget {BUDGET_ALLOCATIONS_PER_FRAME})"
+        "allocations per captured answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
+        reading.per_frame
     );
-    assert!(
-        captured <= budget,
-        "allocations per captured answer: {captured}"
-    );
-    assert!(per_frame <= BUDGET_ALLOCATIONS_PER_FRAME);
+    assert!(reading.per_request <= budget, "{line}: over budget");
+    assert!(reading.per_frame <= BUDGET_ALLOCATIONS_PER_FRAME);
     assert!(
         counting.answers.load(Relaxed) >= 2 * REQUESTS,
         "every answer sends frames and one End"
@@ -1127,6 +1178,24 @@ fn x148_the_big_bucket_counts_the_server_buffers() {
             "big allocations per request of {}: {:.1}",
             plan.name,
             counts.big
+        );
+    }
+}
+
+#[test]
+fn x199_the_median_phase_is_never_below_the_lowest() {
+    assert_eq!(
+        lowest_and_median(&[6450, 6399, 6450, 6420, 6450]),
+        (6399, 6450)
+    );
+    assert_eq!(lowest_and_median(&[7, 7, 7]), (7, 7));
+    assert_eq!(lowest_and_median(&[9]), (9, 9));
+    assert_eq!(lowest_and_median(&[10, 30, 20, 40]), (10, 30));
+    for counts in [vec![5, 1, 9, 3, 7], vec![2, 2, 8], vec![100, 99, 98, 97]] {
+        let (lowest, median) = lowest_and_median(&counts);
+        assert!(
+            median >= lowest,
+            "{counts:?}: lowest {lowest}, median {median}"
         );
     }
 }
