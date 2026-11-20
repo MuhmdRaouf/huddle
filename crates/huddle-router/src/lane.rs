@@ -13,7 +13,7 @@ use huddle_keystore::port::SecretString;
 use hyper::body::Bytes;
 use hyper::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, HeaderMap, HeaderName,
-    HeaderValue,
+    HeaderValue, TRANSFER_ENCODING,
 };
 use hyper::http::request::Parts;
 use hyper::{Response, StatusCode, Uri};
@@ -737,14 +737,20 @@ pub(crate) fn compressed(headers: &HeaderMap) -> bool {
     }
 }
 
-/// Whether every `content-encoding` value is plain text whose comma-separated tokens are all
-/// `identity`, trimmed and compared without case. An absent header counts. Capture stores a body
-/// only when this holds, so any other spelling is treated as encoded.
+/// Whether the body is plain text: every `content-encoding` value holds only `identity` tokens,
+/// and every `transfer-encoding` value holds only `chunked` (hyper removes that framing). Tokens
+/// are trimmed and compared without case; an absent header counts. Capture stores a body only
+/// when this holds, so any other spelling is treated as encoded.
 pub(crate) fn identity_only(headers: &HeaderMap) -> bool {
-    headers.get_all(CONTENT_ENCODING).iter().all(|value| {
+    only_tokens(headers, CONTENT_ENCODING, "identity")
+        && only_tokens(headers, TRANSFER_ENCODING, "chunked")
+}
+
+fn only_tokens(headers: &HeaderMap, name: HeaderName, allowed: &str) -> bool {
+    headers.get_all(name).iter().all(|value| {
         value.to_str().is_ok_and(|text| {
             text.split(',')
-                .all(|token| token.trim().eq_ignore_ascii_case("identity"))
+                .all(|token| token.trim().eq_ignore_ascii_case(allowed))
         })
     })
 }
@@ -851,6 +857,36 @@ mod tests {
         ];
         for values in encoded {
             assert!(!identity_only(&headers(values)), "{values:?}");
+        }
+    }
+
+    #[test]
+    fn x191_a_transfer_encoding_other_than_chunked_is_not_identity() {
+        let with = |values: &[&[u8]]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(
+                    TRANSFER_ENCODING,
+                    HeaderValue::from_bytes(value).expect("header value"),
+                );
+            }
+            headers
+        };
+        let readable: &[&[&[u8]]] = &[&[], &[b"chunked"], &[b"Chunked"], &[b" chunked "]];
+        for values in readable {
+            assert!(identity_only(&with(values)), "{values:?}");
+        }
+        let encoded: &[&[&[u8]]] = &[
+            &[b"gzip"],
+            &[b"gzip, chunked"],
+            &[b"GZIP"],
+            &[b"chunked", b"gzip"],
+            &[b"identity"],
+            &[b""],
+            &[b"gzip\xe9"],
+        ];
+        for values in encoded {
+            assert!(!identity_only(&with(values)), "{values:?}");
         }
     }
 }

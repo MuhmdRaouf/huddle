@@ -295,6 +295,26 @@ async fn x165_an_encoded_request_stores_no_body_and_is_marked_lost() {
 }
 
 #[tokio::test]
+async fn x191_an_encoded_request_on_a_lane_stores_no_body_and_is_marked_lost() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let sink = Collect::new();
+    let rig = rig(true, &sink, idle_upstream().await, zai).await;
+    post_with(&rig, "glm-5.3", "Content-Encoding: gzip\r\n").await;
+    ended(&sink).await;
+    let msgs = sink.msgs.lock().unwrap();
+    assert!(
+        msgs.iter()
+            .any(|msg| matches!(msg, CaptureMsg::Dropped { .. })),
+        "the capture is marked lost"
+    );
+    assert!(
+        msgs.iter()
+            .all(|msg| !matches!(msg, CaptureMsg::Request { .. })),
+        "no request byte reaches the sink"
+    );
+}
+
+#[tokio::test]
 async fn x104_an_error_answer_is_sent() {
     let text = r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
     let anthropic = FakeUpstream::start(move |_, _| Step::answer(529, text)).await;

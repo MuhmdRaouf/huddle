@@ -18,22 +18,62 @@ const HEADER_WINDOW: usize = 64;
 /// The most bytes searched after a header for its `-----END `.
 const BLOCK_WINDOW: usize = 16 * 1024;
 
-/// Prefixes whose token is the run `[A-Za-z0-9._-]` after them.
-const PREFIXES: [&[u8]; 13] = [
-    b"sk-ant-",
-    b"sk-",
-    b"ghp_",
-    b"gho_",
-    b"github_pat_",
-    b"glpat-",
-    b"AKIA",
-    b"ASIA",
-    b"xoxa-",
-    b"xoxb-",
-    b"xoxp-",
-    b"xoxr-",
-    b"AIza",
+/// A key prefix and the run that must follow it.
+struct Prefix {
+    text: &'static [u8],
+    min_run: usize,
+    member: fn(u8) -> bool,
+}
+
+/// A prefix whose token is the run `[A-Za-z0-9._-]` of at least `MIN_RUN` after it.
+const fn token(text: &'static [u8]) -> Prefix {
+    Prefix {
+        text,
+        min_run: MIN_RUN,
+        member: is_token,
+    }
+}
+
+const SK: [Prefix; 3] = [token(b"sk-ant-"), token(b"sk-"), token(b"sk_live_")];
+const G: [Prefix; 7] = [
+    token(b"ghp_"),
+    token(b"gho_"),
+    token(b"ghu_"),
+    token(b"ghs_"),
+    token(b"ghr_"),
+    token(b"github_pat_"),
+    token(b"glpat-"),
 ];
+const X: [Prefix; 5] = [
+    token(b"xoxa-"),
+    token(b"xoxb-"),
+    token(b"xoxp-"),
+    token(b"xoxr-"),
+    token(b"xoxe-"),
+];
+const A: [Prefix; 3] = [token(b"AKIA"), token(b"ASIA"), token(b"AIza")];
+const XAPP: [Prefix; 1] = [token(b"xapp-")];
+const RK: [Prefix; 1] = [token(b"rk_live_")];
+/// An npm token is `npm_` and 36 letters and digits; `npm_config_cache` is not one.
+const NPM: [Prefix; 1] = [Prefix {
+    text: b"npm_",
+    min_run: 30,
+    member: is_alnum,
+}];
+
+/// The prefixes that start with `first`, so a word start compares against a few, not the list.
+fn prefixes_from(first: u8, rest: &[u8]) -> &'static [Prefix] {
+    match first {
+        b's' => &SK,
+        b'g' => &G,
+        b'x' if rest.starts_with(b"xapp-") => &XAPP,
+        b'x' => &X,
+        b'A' => &A,
+        b'r' => &RK,
+        b'n' => &NPM,
+        _ => &[],
+    }
+}
 
 const BEARER: &[u8] = b"Bearer ";
 const JWT: &[u8] = b"eyJ";
@@ -104,12 +144,12 @@ fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
         return jwt_end(rest).map(|len| at + len);
     }
     if rest.starts_with(BEARER) {
-        return run_end(rest, BEARER.len(), is_base64ish).map(|len| at + len);
+        return run_end(rest, BEARER.len(), is_base64ish, MIN_RUN).map(|len| at + len);
     }
-    PREFIXES
+    prefixes_from(rest[0], rest)
         .iter()
-        .find(|prefix| rest.starts_with(prefix))
-        .and_then(|prefix| run_end(rest, prefix.len(), is_token))
+        .find(|prefix| rest.starts_with(prefix.text))
+        .and_then(|prefix| run_end(rest, prefix.text.len(), prefix.member, prefix.min_run))
         .map(|len| at + len)
 }
 
@@ -117,17 +157,21 @@ fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
 }
 
+fn is_alnum(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+}
+
 fn is_base64ish(byte: u8) -> bool {
     is_token(byte) || matches!(byte, b'+' | b'/' | b'=' | b'~')
 }
 
-/// The length of `rest` through its run after `skip` bytes, when the run holds `MIN_RUN`.
-fn run_end(rest: &[u8], skip: usize, member: fn(u8) -> bool) -> Option<usize> {
+/// The length of `rest` through its run after `skip` bytes, when the run holds `min_run`.
+fn run_end(rest: &[u8], skip: usize, member: fn(u8) -> bool, min_run: usize) -> Option<usize> {
     let run = rest[skip..]
         .iter()
         .take_while(|&&byte| member(byte))
         .count();
-    (run >= MIN_RUN).then_some(skip + run)
+    (run >= min_run).then_some(skip + run)
 }
 
 /// `eyJ<run>.<run>.<run>`: three non-empty runs of base64url, at least `MIN_RUN` bytes in all.
@@ -352,5 +396,43 @@ mod tests {
         within_ten_seconds("eyJ-".repeat(512 * 1024).as_bytes());
         within_ten_seconds("eyJ_".repeat(512 * 1024).as_bytes());
         within_ten_seconds("eyJ.a.".repeat(350 * 1024).as_bytes());
+    }
+
+    const NEW_SHAPES: [&str; 7] = [
+        "ghu_", "ghs_", "ghr_", "xoxe-", "xapp-", "sk_live_", "rk_live_",
+    ];
+
+    #[test]
+    fn x191_each_new_key_shape_is_blanked() {
+        for prefix in NEW_SHAPES {
+            let text = format!("before {prefix}{TAIL} after");
+            assert_eq!(run(&text, &[]), "before [redacted] after", "{prefix}");
+            let short = format!("before {prefix}1234567 after");
+            assert_eq!(run(&short, &[]), short, "{prefix} with a 7-character run");
+        }
+        let npm = |len: usize| {
+            format!(
+                "token npm_{} end",
+                "aB3dE6".chars().cycle().take(len).collect::<String>()
+            )
+        };
+        assert_eq!(run(&npm(36), &[]), "token [redacted] end");
+        assert_eq!(run(&npm(30), &[]), "token [redacted] end");
+        assert_eq!(run(&npm(29), &[]), npm(29));
+    }
+
+    #[test]
+    fn x191_ordinary_words_are_left_alone() {
+        for text in [
+            "set npm_config and npm_prefix",
+            "npm_config_cache npm_package_json npm_lifecycle_event",
+            "the xapp-ly named thing",
+            "a sk_live flag and rk_live",
+            "it ended with ghs_",
+            "see ghs_. Next",
+            "the sunghu_name123456789 and mynpm_abcdefghij",
+        ] {
+            assert_eq!(run(text, &[]), text);
+        }
     }
 }
