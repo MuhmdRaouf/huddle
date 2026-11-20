@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::PAGE_GZIP;
-use crate::history_cache::{CacheKey, HistoryCache, newest_signature};
+use crate::history_cache::{CacheKey, HistoryCache, HistoryLimit, newest_signature};
 use crate::history_view::{self, Query, Refusal};
 use crate::join;
 use crate::live_view::{
@@ -425,6 +425,13 @@ impl Dashboard {
     /// Asks each set-up provider for its quota while a page is open.
     pub fn with_quota(mut self, quota: Arc<QuotaFetcher>) -> Dashboard {
         self.quota = Some(quota);
+        self
+    }
+
+    /// Takes the permits of history reads from `limit`, which other readers of the history in
+    /// this process share.
+    pub fn with_history_limit(mut self, limit: Arc<HistoryLimit>) -> Dashboard {
+        self.history_cache = Arc::new(HistoryCache::sharing(limit));
         self
     }
 

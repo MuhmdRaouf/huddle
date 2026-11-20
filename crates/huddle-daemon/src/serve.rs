@@ -22,6 +22,7 @@ use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
+use huddle_dashboard::history_cache::HistoryLimit;
 use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_history::History;
 use huddle_mcp::Machine;
@@ -556,6 +557,7 @@ async fn engine(
         )
         .write_shapes_to(history_db.clone()),
     );
+    let history_limit = Arc::new(HistoryLimit::default());
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
@@ -571,6 +573,7 @@ async fn engine(
                 &cleaned,
                 port,
                 executable.clone(),
+                &history_limit,
                 &log,
             )),
         },
@@ -631,7 +634,7 @@ async fn engine(
     let fds = router.fd_gauge();
     sample_fds(&fds).await;
     let connections = router.connections();
-    let admin = admin_handler(&router, dashboard, &cleaned, &paths);
+    let admin = admin_handler(&router, dashboard, &cleaned, &paths, &history_limit);
     let mut serve_task = tokio::spawn(serve_tracked(
         tokio_listener,
         router.handler(Some(admin)),
@@ -898,6 +901,7 @@ fn admin_handler(
     mut inputs: DashboardInputs,
     env: &Env,
     paths: &Paths,
+    history_limit: &Arc<HistoryLimit>,
 ) -> Handler {
     let tunnels = router.tunnels();
     inputs.connections = Arc::new(move || tunnels.count());
@@ -915,6 +919,7 @@ fn admin_handler(
     };
     let dashboard = Arc::new(
         Dashboard::new(router.live(), inputs, providers)
+            .with_history_limit(Arc::clone(history_limit))
             .with_quota(quota)
             .ending_with(router.connections().phase_signal()),
     );
@@ -930,6 +935,7 @@ fn mcp_mount(
     env: &Env,
     port: u16,
     executable: Option<PathBuf>,
+    history_limit: &Arc<HistoryLimit>,
     log: &Logger,
 ) -> McpMount {
     let token_path = token_path(paths);
@@ -944,6 +950,7 @@ fn mcp_mount(
             env: env.clone(),
             port,
         },
+        history_limit,
     );
     Arc::new(move |forward| {
         with_mcp(

@@ -165,6 +165,7 @@ fn group_of(total: &Total) -> UsageGroup {
 pub fn usage(args: &UsageArgs, now_ms: u64, sources: &dyn Sources) -> Result<UsageAnswer, String> {
     let range = range_of(args, now_ms)?;
     let group_by = args.group_by.unwrap_or_default();
+    let _permit = sources.history_permit();
     let totals = match sources.open_history() {
         None => Vec::new(),
         Some(history) => history
@@ -326,5 +327,99 @@ mod tests {
     #[test]
     fn x142_fresh_leaves_cache_tokens_out() {
         assert_eq!(group_of(&cached_total()).tokens.fresh, 100_000);
+    }
+    /// Sources whose history permit waits at a gate and counts the asks.
+    struct Gated {
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Sources for Gated {
+        fn router_up(&self) -> bool {
+            true
+        }
+        fn history_permit(&self) -> Box<dyn Send> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (open, changed) = &*self.gate;
+            let mut open = open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !*open {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                open = changed
+                    .wait_timeout(open, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            Box::new(())
+        }
+        fn binary_path(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+        fn open_history(&self) -> Option<huddle_history::History> {
+            None
+        }
+        fn router_state(&self) -> Option<serde_json::Value> {
+            None
+        }
+        fn provider_setups(&self) -> Vec<crate::machine::ProviderSetup> {
+            Vec::new()
+        }
+        fn state_dir(&self) -> std::path::PathBuf {
+            std::path::PathBuf::new()
+        }
+    }
+
+    #[test]
+    fn x177_usage_and_errors_take_a_history_permit() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        let sources = Gated {
+            asked: std::sync::Arc::clone(&asked),
+            gate,
+        };
+        usage(&UsageArgs::default(), 1_000_000, &sources).unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        crate::tools::router::errors(
+            &crate::tools::router::ErrorsArgs::default(),
+            1_000_000,
+            &sources,
+        )
+        .unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn x177_an_mcp_history_call_waits_off_the_runtime() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let factory: crate::server::SourcesFactory = {
+            let (asked, gate) = (std::sync::Arc::clone(&asked), std::sync::Arc::clone(&gate));
+            std::sync::Arc::new(move || {
+                Box::new(Gated {
+                    asked: std::sync::Arc::clone(&asked),
+                    gate: std::sync::Arc::clone(&gate),
+                })
+            })
+        };
+        let server = HuddleServer::new("test".into(), factory);
+        let call = server.huddle_usage(Parameters(UsageArgs::default()));
+        tokio::pin!(call);
+        // The only runtime thread stays free while the call waits for its permit.
+        tokio::select! {
+            _ = &mut call => panic!("the call answered before it got a permit"),
+            () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+            .await
+            .expect("the call answers once it has a permit");
+        assert!(answer.is_ok());
     }
 }

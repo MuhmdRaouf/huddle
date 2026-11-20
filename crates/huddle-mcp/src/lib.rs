@@ -10,5 +10,5 @@ mod tools;
 pub use http::{HttpService, MCP_BODY_LIMIT, allowed_hosts, allowed_origins, http_service};
 pub use machine::{Machine, ProviderSetup};
 pub use server::{HuddleServer, SourcesFactory, serve_stdio};
-pub use sources::{DiskSources, RouterSources, Sources, pick};
+pub use sources::{DiskSources, HistoryPermit, RouterSources, Sources, pick};
 pub use tools::version::VersionInfo;

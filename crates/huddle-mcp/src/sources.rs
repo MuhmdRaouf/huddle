@@ -1,14 +1,24 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use huddle_history::History;
 use serde_json::Value;
 
 use crate::machine::{Machine, ProviderSetup};
 
+/// Takes one permit of the process's history limit, waiting for it, and returns the permit: the
+/// read it covers ends when the permit is dropped.
+pub type HistoryPermit = Arc<dyn Fn() -> Box<dyn Send> + Send + Sync>;
+
 /// Where a tool reads its data. Tools never touch the disk or the router themselves.
 pub trait Sources: Send {
     /// Whether the router answered its health probe when these sources were picked.
     fn router_up(&self) -> bool;
+    /// Waits for the right to run one history read, and returns it; the read ends when the
+    /// returned value is dropped. Blocks the calling thread. Sources with no limit return at once.
+    fn history_permit(&self) -> Box<dyn Send> {
+        Box::new(())
+    }
     /// The path of the running binary.
     fn binary_path(&self) -> PathBuf;
     /// The request history, or none when there is no database.
@@ -60,11 +70,19 @@ impl Sources for DiskSources {
 /// Reads state files and asks the live router for what only it holds.
 pub struct RouterSources {
     pub machine: Machine,
+    /// The history limit this process shares with its other history readers; none for no limit.
+    pub history_permit: Option<HistoryPermit>,
 }
 
 impl Sources for RouterSources {
     fn router_up(&self) -> bool {
         true
+    }
+
+    fn history_permit(&self) -> Box<dyn Send> {
+        self.history_permit
+            .as_ref()
+            .map_or_else(|| Box::new(()) as Box<dyn Send>, |take| take())
     }
 
     fn binary_path(&self) -> PathBuf {
@@ -95,7 +113,10 @@ impl Sources for RouterSources {
 /// The router's sources while it answers, the disk's otherwise.
 pub fn pick(router_answers: bool, machine: Machine) -> Box<dyn Sources> {
     if router_answers {
-        Box::new(RouterSources { machine })
+        Box::new(RouterSources {
+            machine,
+            history_permit: None,
+        })
     } else {
         Box::new(DiskSources { machine })
     }

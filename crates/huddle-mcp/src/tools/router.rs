@@ -256,6 +256,7 @@ pub fn errors(
         from_ms: range.from_ms,
         to_ms: range.to_ms,
     };
+    let _permit = sources.history_permit();
     let Some(history) = sources.open_history() else {
         return Ok(ErrorsAnswer {
             range: info,

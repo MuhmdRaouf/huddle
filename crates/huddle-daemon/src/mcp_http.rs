@@ -12,9 +12,10 @@ use std::sync::Arc;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use huddle_config::mcp_token::McpToken;
+use huddle_dashboard::history_cache::HistoryLimit;
 use huddle_mcp::{
-    HttpService, HuddleServer, MCP_BODY_LIMIT, Machine, RouterSources, allowed_hosts,
-    allowed_origins, http_service,
+    HistoryPermit, HttpService, HuddleServer, MCP_BODY_LIMIT, Machine, RouterSources,
+    allowed_hosts, allowed_origins, http_service,
 };
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
@@ -114,16 +115,25 @@ async fn json_errors(answer: Response<RespBody>) -> Response<RespBody> {
     rpc_error(status, code, message)
 }
 
+/// The permits an MCP history read takes: the process's `limit`, the one the dashboard's
+/// history reads also take.
+pub fn history_permit(limit: &Arc<HistoryLimit>) -> HistoryPermit {
+    let limit = Arc::clone(limit);
+    Arc::new(move || Box::new(limit.take()))
+}
+
 /// The MCP service for the router that runs `version` on `machine.port`: the same tools as
-/// `huddle mcp`, read through this router.
-pub fn service(version: &str, machine: Machine) -> HttpService {
+/// `huddle mcp`, read through this router. Its history reads take their permits from `limit`.
+pub fn service(version: &str, machine: Machine, limit: &Arc<HistoryLimit>) -> HttpService {
     let port = machine.port;
     let env = machine.env.clone();
+    let permit = history_permit(limit);
     let server = HuddleServer::new(
         version.trim().to_string(),
         Arc::new(move || {
             Box::new(RouterSources {
                 machine: machine.clone(),
+                history_permit: Some(Arc::clone(&permit)),
             })
         }),
     )

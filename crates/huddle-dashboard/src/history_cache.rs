@@ -4,10 +4,12 @@
 //! was read in, so every tab asking the same thing inside a minute reads the database once, and a
 //! newer row or the next minute asks again. Asks of one query that arrive while its answer is
 //! being read wait for that one read and share its answer, and each query keeps only its newest
-//! answer. At most `MAX_COMPUTING` reads run at once; a further one waits for a permit.
+//! answer. At most `MAX_COMPUTING` reads run at once; a further one waits for a permit. The
+//! permits are a `HistoryLimit`, which the cache shares with every other history reader of the
+//! process.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use huddle_history::{Filter, History, Page, Range};
 
@@ -53,6 +55,46 @@ pub fn newest_signature(history: &History, now_ms: u64) -> u64 {
     }
 }
 
+/// The `MAX_COMPUTING` permits of a process. One value is built where the process starts and
+/// handed to every reader of the history, so their reads never run more than `MAX_COMPUTING` at
+/// once between them.
+#[derive(Default)]
+pub struct HistoryLimit {
+    /// The reads holding a permit right now.
+    held: Mutex<usize>,
+    /// Wakes a read waiting for a permit when one is returned.
+    freed: Condvar,
+}
+
+impl HistoryLimit {
+    /// Waits until fewer than `MAX_COMPUTING` reads hold a permit, then takes one. The wait
+    /// blocks the calling thread, so callers run on a blocking thread; no other lock is held
+    /// while waiting.
+    pub fn take(self: &Arc<Self>) -> Permit {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held >= MAX_COMPUTING {
+            held = self
+                .freed
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += 1;
+        Permit(Arc::clone(self))
+    }
+}
+
+/// One of the `MAX_COMPUTING` permits; dropping it returns the permit, on success, on error and
+/// on unwind alike.
+pub struct Permit(Arc<HistoryLimit>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut held = self.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+        *held -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
 /// A bounded, shared set of finished answers. Concurrent asks of one query share one read, and
 /// each query keeps only its newest answer.
 #[derive(Default)]
@@ -62,26 +104,8 @@ pub struct HistoryCache {
     computing: Mutex<HashSet<String>>,
     /// Wakes the waiters when a read ends, in success and in error.
     finished: Condvar,
-    /// The reads holding a permit right now.
-    permits: Mutex<usize>,
-    /// Wakes a read waiting for a permit when one is returned.
-    freed: Condvar,
-}
-
-/// One of the `MAX_COMPUTING` permits; dropping it returns the permit, on success, on error and
-/// on unwind alike.
-struct Permit<'a>(&'a HistoryCache);
-
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        let mut held = self
-            .0
-            .permits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *held -= 1;
-        self.0.freed.notify_one();
-    }
+    /// The permits a read takes before it computes.
+    limit: Arc<HistoryLimit>,
 }
 
 /// Ends the read of one query: it removes the query from `computing` and wakes the waiters when
@@ -104,6 +128,14 @@ impl Drop for Reading<'_> {
 }
 
 impl HistoryCache {
+    /// A cache whose reads take their permits from `limit`.
+    pub fn sharing(limit: Arc<HistoryLimit>) -> HistoryCache {
+        HistoryCache {
+            limit,
+            ..HistoryCache::default()
+        }
+    }
+
     /// The kept answer for `key`, else the one `compute` reads, which is kept when it succeeds.
     /// Asks of one query that arrive while its answer is being read wait for that read: they
     /// share its answer on success, and each reads on its own after a failed read. A read waits
@@ -136,7 +168,7 @@ impl HistoryCache {
             query: key.query.clone(),
         };
         let answer = {
-            let _permit = self.take_permit();
+            let _permit = self.limit.take();
             compute()?
         };
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
@@ -146,20 +178,6 @@ impl HistoryCache {
             entries.pop_front();
         }
         Ok(answer)
-    }
-
-    /// Waits until fewer than `MAX_COMPUTING` reads hold a permit, then takes one. No other
-    /// lock is held while waiting.
-    fn take_permit(&self) -> Permit<'_> {
-        let mut held = self.permits.lock().unwrap_or_else(PoisonError::into_inner);
-        while *held >= MAX_COMPUTING {
-            held = self
-                .freed
-                .wait(held)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        *held += 1;
-        Permit(self)
     }
 
     fn lookup(&self, key: &CacheKey) -> Option<String> {
