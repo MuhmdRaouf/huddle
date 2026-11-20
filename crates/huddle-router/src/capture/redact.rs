@@ -44,15 +44,15 @@ const G: [Prefix; 7] = [
     token(b"github_pat_"),
     token(b"glpat-"),
 ];
-const X: [Prefix; 5] = [
+const X: [Prefix; 6] = [
     token(b"xoxa-"),
     token(b"xoxb-"),
     token(b"xoxp-"),
     token(b"xoxr-"),
     token(b"xoxe-"),
+    token(b"xapp-"),
 ];
 const A: [Prefix; 3] = [token(b"AKIA"), token(b"ASIA"), token(b"AIza")];
-const XAPP: [Prefix; 1] = [token(b"xapp-")];
 const RK: [Prefix; 1] = [token(b"rk_live_")];
 /// An npm token is `npm_` and 36 letters and digits; `npm_config_cache` is not one.
 const NPM: [Prefix; 1] = [Prefix {
@@ -62,11 +62,10 @@ const NPM: [Prefix; 1] = [Prefix {
 }];
 
 /// The prefixes that start with `first`, so a word start compares against a few, not the list.
-fn prefixes_from(first: u8, rest: &[u8]) -> &'static [Prefix] {
+fn prefixes_from(first: u8) -> &'static [Prefix] {
     match first {
         b's' => &SK,
         b'g' => &G,
-        b'x' if rest.starts_with(b"xapp-") => &XAPP,
         b'x' => &X,
         b'A' => &A,
         b'r' => &RK,
@@ -146,7 +145,7 @@ fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
     if rest.starts_with(BEARER) {
         return run_end(rest, BEARER.len(), is_base64ish, MIN_RUN).map(|len| at + len);
     }
-    prefixes_from(rest[0], rest)
+    prefixes_from(rest[0])
         .iter()
         .find(|prefix| rest.starts_with(prefix.text))
         .and_then(|prefix| run_end(rest, prefix.text.len(), prefix.member, prefix.min_run))
@@ -410,6 +409,8 @@ mod tests {
             let short = format!("before {prefix}1234567 after");
             assert_eq!(run(&short, &[]), short, "{prefix} with a 7-character run");
         }
+        let both = format!("a xoxb-{TAIL} b xapp-{TAIL} c");
+        assert_eq!(run(&both, &[]), "a [redacted] b [redacted] c");
         let npm = |len: usize| {
             format!(
                 "token npm_{} end",
