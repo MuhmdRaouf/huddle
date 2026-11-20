@@ -74,3 +74,14 @@ fn x190_dated_and_aliased_ids_find_their_row() {
     assert!(!same_row("claude-fable-5-1", "claude-fable-5"));
     assert!(same_row("claude-opus-4-1-20250805", "claude-opus-4-1"));
 }
+
+#[test]
+fn x201_a_dated_opus_4_id_takes_the_opus_4_row() {
+    let same_row = |a: &str, b: &str| match (price_of(a), price_of(b)) {
+        (Some(a), Some(b)) => std::ptr::eq(a, b),
+        _ => false,
+    };
+    assert!(same_row("claude-opus-4-20250514", "claude-opus-4"));
+    assert!(!same_row("claude-opus-4-20250514", "claude-opus-4-1"));
+    assert!(same_row("claude-sonnet-4-20250514", "claude-sonnet-4"));
+}
