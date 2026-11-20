@@ -270,3 +270,32 @@ async fn x206_a_failed_shape_write_logs_once() {
         "the line names no path: {lines:?}"
     );
 }
+
+#[tokio::test]
+async fn x210_a_shape_writer_that_cannot_open_logs_once() {
+    let limits = Limits {
+        shape_retry: Duration::from_millis(50),
+        ..Limits::default()
+    };
+    // A directory where the file should be: the shape writer cannot open it.
+    let r = rig_writing_shapes_to(true, Duration::from_millis(10), limits, |_, root| {
+        let unopenable = root.join("unopenable-shape.db");
+        std::fs::create_dir(&unopenable).expect("directory");
+        unopenable
+    })
+    .await;
+    post(&r, &turn()).await;
+    let deadline = Instant::now() + STEP;
+    while shape_warnings(&r) == 0 {
+        assert!(Instant::now() < deadline, "no warning about the shape");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    post(&r, &turn()).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(shape_warnings(&r), 1, "later failures stay silent");
+    let lines = r.log.lock().expect("log").clone();
+    assert!(
+        lines.iter().all(|line| !line.contains("unopenable-shape")),
+        "the line names no path: {lines:?}"
+    );
+}

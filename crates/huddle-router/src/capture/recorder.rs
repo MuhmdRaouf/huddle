@@ -543,20 +543,27 @@ impl Recorder {
                 .and_then(|path| History::open_existing(path).ok());
         }
         let Some(history) = &mut self.history else {
+            self.warn_shape_once();
             return false;
         };
         match history.set_shape(capture, shape) {
             Ok(changed) => changed > 0,
             Err(_) => {
                 self.history = None;
-                if !self.warned.shape {
-                    self.warned.shape = true;
-                    (self.shared.log)(
-                        "huddle-router: capture: a request's shape numbers could not be written; they stay empty".into(),
-                    );
-                }
+                self.warn_shape_once();
                 false
             }
+        }
+    }
+
+    /// Logs the one fixed line for a shape that could not be written, whether the history file
+    /// would not open or the write failed.
+    fn warn_shape_once(&mut self) {
+        if !self.warned.shape {
+            self.warned.shape = true;
+            (self.shared.log)(
+                "huddle-router: capture: a request's shape numbers could not be written; they stay empty".into(),
+            );
         }
     }
 
