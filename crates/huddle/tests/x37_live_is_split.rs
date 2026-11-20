@@ -8,9 +8,16 @@ fn router_src(file: &str) -> String {
     fs::read_to_string(&path).unwrap_or_default()
 }
 
+fn dashboard_src(file: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../huddle-dashboard/src")
+        .join(file);
+    fs::read_to_string(&path).unwrap_or_default()
+}
+
 #[test]
 fn x37_live_rs_is_the_recorder_only() {
-    let views = router_src("live_view.rs");
+    let views = dashboard_src("live_view.rs");
     assert!(
         views.contains("pub fn snapshot"),
         "live_view.rs must hold `pub fn snapshot`"

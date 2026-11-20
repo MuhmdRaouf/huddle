@@ -13,7 +13,8 @@ const RETIRED: &[&str] = &[
     "passkey",
     "Sign in",
     "sign in",
-    "phone",
+    "phone app",
+    "your phone",
     "kanban",
     "Kanban",
     "gateway",
@@ -159,4 +160,21 @@ fn the_readme_names_no_earlier_stack() {
 fn the_plugin_readme_is_the_final_state_too() {
     assert_clean("plugin/README.md");
     assert!(read("plugin/README.md").lines().count() <= 60);
+}
+
+/// A phone width is a layout fact of the dashboard; "phone app" and "your phone" name the retired product.
+#[test]
+fn x160_a_phone_width_layout_is_allowed_but_a_phone_app_is_not() {
+    assert!(
+        RETIRED.contains(&"phone app"),
+        "RETIRED lacks \"phone app\""
+    );
+    assert!(
+        RETIRED.contains(&"your phone"),
+        "RETIRED lacks \"your phone\""
+    );
+    assert!(
+        !RETIRED.contains(&"phone"),
+        "RETIRED still bans the bare word \"phone\""
+    );
 }
