@@ -250,6 +250,36 @@ fn x106_the_docs_say_where_text_lives() {
     }
 }
 
+/// The blanked prefixes live once in `redact.rs`; README must list each of them, so a shape
+/// cannot land without its doc line.
+#[test]
+fn x196_the_readme_lists_every_blanked_prefix() {
+    let source = fs::read_to_string(repo_root().join("crates/huddle-router/src/capture/redact.rs"))
+        .expect("read redact.rs");
+    let readme = doc("README.md");
+    let mut prefixes = Vec::new();
+    for marker in ["token(b\"", "text: b\""] {
+        let mut rest = source.as_str();
+        while let Some(at) = rest.find(marker) {
+            let tail = &rest[at + marker.len()..];
+            let Some(end) = tail.find('"') else { break };
+            prefixes.push(&tail[..end]);
+            rest = &tail[end..];
+        }
+    }
+    assert!(
+        prefixes.len() >= 21,
+        "found {} prefixes in redact.rs, expected at least 21: {prefixes:?}",
+        prefixes.len()
+    );
+    for prefix in prefixes {
+        assert!(
+            readme.contains(&format!("`{prefix}`")),
+            "README does not list the blanked prefix `{prefix}`"
+        );
+    }
+}
+
 #[test]
 fn x157_the_docs_guard_matches_no_prompt_in_any_case() {
     for line in [

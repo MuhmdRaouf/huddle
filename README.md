@@ -339,10 +339,16 @@ record shows as lost: huddle has no decoder.
 
 Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds — a lane's key is held once
 huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that
-starts like a known secret: `sk-`, `ghp_`, `AKIA`, `Bearer <token>`, a JWT or a private key block. A streamed answer
-is stored as readable text, not as raw frames: its pieces are joined per block first, so a secret the model streams
-back in pieces is replaced too. This is a seatbelt, not a wall: a password with no telltale prefix, personal data, a
-secret split by JSON escapes and a secret split across two blocks of an answer are stored as written.
+starts like a known secret. A key shape is a prefix followed by a run of at least 8 letters, digits, dots,
+underscores or dashes, and the prefixes are `sk-ant-`, `sk-`, `sk_live_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+`github_pat_`, `glpat-`, `xapp-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxe-`, `AKIA`, `ASIA`, `AIza`, `rk_live_`
+and `npm_`; `npm_` asks for at least 30 letters or digits, so `npm_config_cache` and its kin stay readable.
+`Bearer <token>` (a token of at least 8 characters), a JWT (three base64 parts joined by dots, starting `eyJ`) and
+a private key block (`-----BEGIN ... PRIVATE KEY-----` through its `-----END` line) are replaced too. A key in a
+shape not on this list is stored as written. A streamed answer is stored as readable text, not as raw frames: its
+pieces are joined per block first, so a secret the model streams back in pieces is replaced too. This is a seatbelt,
+not a wall: a password with no telltale prefix, personal data, a secret split by JSON escapes and a secret split
+across two blocks of an answer are stored as written.
 
 ### Open it at your own domain
 
@@ -362,9 +368,12 @@ secret split by JSON escapes and a secret split across two blocks of an answer a
 
 A listed host reaches the page, `/huddle-router/state` and
 `/huddle-router/live` and nothing else: model requests, keys and the health
-check answer 421. The page has no login, so keep the domain on a network you
-trust. A broken `config.toml` leaves the loopback as the only way in; the
-error is in `router.log` and in `huddle router status`.
+check answer 421. A page from another site cannot read the dashboard's data:
+a browser read the router sees as cross-site is refused unless its Origin is
+the loopback or a listed host. Requests with no browser metadata — curl, the
+CLI, the MCP — work as before. The page has no login, so keep the domain on a
+network you trust. A broken `config.toml` leaves the loopback as the only way
+in; the error is in `router.log` and in `huddle router status`.
 
 ## Commands
 
