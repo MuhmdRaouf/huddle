@@ -368,6 +368,7 @@ struct Warned {
     open: bool,
     write: bool,
     reused: bool,
+    shape: bool,
 }
 
 impl Recorder {
@@ -548,6 +549,12 @@ impl Recorder {
             Ok(changed) => changed > 0,
             Err(_) => {
                 self.history = None;
+                if !self.warned.shape {
+                    self.warned.shape = true;
+                    (self.shared.log)(
+                        "huddle-router: capture: a request's shape numbers could not be written; they stay empty".into(),
+                    );
+                }
                 false
             }
         }

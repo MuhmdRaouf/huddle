@@ -18,7 +18,7 @@ use serde_json::json;
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -58,11 +58,23 @@ struct Rig {
     port: u16,
     inserted: Arc<AtomicUsize>,
     db: PathBuf,
+    log: Arc<Mutex<Vec<String>>>,
     _stop: watch::Sender<bool>,
     _home: TempHome,
 }
 
 async fn rig(capture: bool, delay: Duration, limits: Limits) -> Rig {
+    rig_writing_shapes_to(capture, delay, limits, |db, _| db.to_path_buf()).await
+}
+
+/// A rig whose shape writer opens the file `shape_db` names, given the history file and the
+/// temp home's root.
+async fn rig_writing_shapes_to(
+    capture: bool,
+    delay: Duration,
+    limits: Limits,
+    shape_db: impl FnOnce(&std::path::Path, &std::path::Path) -> PathBuf,
+) -> Rig {
     let home = TempHome::new();
     let root = home.root().to_str().expect("utf8").to_string();
     let zai = FakeUpstream::start(|_, _| {
@@ -83,8 +95,20 @@ async fn rig(capture: bool, delay: Duration, limits: Limits) -> Rig {
     let db = huddle_history::text_path(&paths.state_dir).with_file_name("huddle.db");
     drop(History::open(&db).expect("create the history file"));
     let text = huddle_history::text_path(&paths.state_dir);
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let logged = Arc::clone(&log);
+    let shape_db = shape_db(&db, home.root());
     let sink = Arc::new(
-        RecorderSink::with_limits(text, Arc::new(|_| {}), limits).write_shapes_to(db.clone()),
+        RecorderSink::with_limits(
+            text,
+            Arc::new(move |line| {
+                if let Ok(mut lines) = logged.lock() {
+                    lines.push(line);
+                }
+            }),
+            limits,
+        )
+        .write_shapes_to(shape_db),
     );
     let inserted = Arc::new(AtomicUsize::new(0));
     let rows: Arc<dyn HistorySink> = Arc::new(LateRows {
@@ -125,6 +149,7 @@ async fn rig(capture: bool, delay: Duration, limits: Limits) -> Rig {
         port,
         inserted,
         db,
+        log,
         _stop: stop,
         _home: home,
     }
@@ -206,4 +231,42 @@ async fn x109_capture_off_leaves_the_columns_null() {
         "no row has a capture id"
     );
     assert_eq!(history.shape(1).expect("shape"), None);
+}
+
+fn shape_warnings(rig: &Rig) -> usize {
+    rig.log.lock().map_or(0, |lines| {
+        lines
+            .iter()
+            .filter(|line| line.contains("shape numbers could not be written"))
+            .count()
+    })
+}
+
+#[tokio::test]
+async fn x206_a_failed_shape_write_logs_once() {
+    let limits = Limits {
+        shape_retry: Duration::from_millis(50),
+        ..Limits::default()
+    };
+    // An empty file opens as a database with no tables, so every shape write fails.
+    let r = rig_writing_shapes_to(true, Duration::from_millis(10), limits, |_, root| {
+        let broken = root.join("broken-shape.db");
+        std::fs::write(&broken, b"").expect("empty file");
+        broken
+    })
+    .await;
+    post(&r, &turn()).await;
+    let deadline = Instant::now() + STEP;
+    while shape_warnings(&r) == 0 {
+        assert!(Instant::now() < deadline, "no warning about the shape");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    post(&r, &turn()).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(shape_warnings(&r), 1, "later failures stay silent");
+    let lines = r.log.lock().expect("log").clone();
+    assert!(
+        lines.iter().all(|line| !line.contains("broken-shape")),
+        "the line names no path: {lines:?}"
+    );
 }
