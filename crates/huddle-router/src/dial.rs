@@ -18,6 +18,9 @@ pub const DNS_DEADLINE: Duration = Duration::from_secs(5);
 pub const ATTEMPT_DEADLINE: Duration = Duration::from_secs(5);
 /// The TLS handshake of one upstream dial, a pre-dial or a request, once the socket is open.
 pub const TLS_DEADLINE: Duration = Duration::from_secs(5);
+/// The wait for an upstream proxy's answer to CONNECT: twice a direct connect, since the proxy
+/// dials the target itself.
+pub const CONNECT_ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 pub const STAGGER: Duration = Duration::from_millis(250);
 
 /// A boxed future, the return type of a resolver.
@@ -130,6 +133,11 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn x166_the_connect_answer_deadline_is_ten_seconds() {
+        assert_eq!(CONNECT_ANSWER_DEADLINE, Duration::from_secs(10));
+    }
 
     /// A race that outlives a few seconds is a failure, never a hang.
     async fn bounded<T>(fut: impl Future<Output = T>) -> T {

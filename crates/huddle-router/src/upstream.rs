@@ -1401,15 +1401,16 @@ fn percent_decode(text: &str) -> String {
 /// The largest CONNECT answer head read before the tunnel is given up on.
 const CONNECT_HEAD_MAX: usize = 64 * 1024;
 
-/// Opens a CONNECT tunnel to `host:port` through `proxy`: TCP to the proxy, the CONNECT request
+/// Opens a CONNECT tunnel to `host:port` through `proxy`: TCP to the proxy dialled like a direct
+/// dial (DNS and each attempt inside their deadlines, the addresses raced), the CONNECT request
 /// with Basic credentials when they are set, and the answer read one byte at a time up to its
-/// `\r\n\r\n` terminator, so no byte of the carried traffic is consumed. Everything happens
-/// within `deadline`; any status other than `200` is an error.
+/// `\r\n\r\n` terminator, so no byte of the carried traffic is consumed. The answer must
+/// complete within `answer_deadline`; any status other than `200` is an error.
 pub async fn dial_tunnel(
     proxy: &ProxyTarget,
     host: &str,
     port: u16,
-    deadline: Duration,
+    answer_deadline: Duration,
 ) -> io::Result<TcpStream> {
     let authority = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -1424,9 +1425,17 @@ pub async fn dial_tunnel(
         ));
     }
     head.push_str("\r\n");
-    let opened = tokio::time::timeout(deadline, async {
-        let mut sock = TcpStream::connect((proxy.host.as_str(), proxy.port)).await?;
-        sock.set_nodelay(true)?;
+    let addrs = dial::resolve(&proxy.host, proxy.port).await?;
+    let (mut sock, _) = dial::race(
+        dial::interleave(addrs),
+        dial::STAGGER,
+        dial::ATTEMPT_DEADLINE,
+        |addr| async move { TcpStream::connect(addr).await },
+    )
+    .await
+    .map_err(|failure| failure.error)?;
+    sock.set_nodelay(true)?;
+    let opened = tokio::time::timeout(answer_deadline, async {
         sock.write_all(head.as_bytes()).await?;
         let mut read: Vec<u8> = Vec::new();
         let mut byte = [0u8; 1];
@@ -1609,6 +1618,7 @@ pub struct UpstreamClient {
     pool: Arc<Mutex<HashMap<String, HostPool>>>,
     resolver: Resolver,
     tls_deadline: Duration,
+    proxy_answer: Duration,
     h2: H2Timing,
 }
 
@@ -1640,6 +1650,7 @@ impl UpstreamClient {
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
+            proxy_answer: dial::CONNECT_ANSWER_DEADLINE,
             h2: H2Timing::DEFAULT,
         }
     }
@@ -1657,6 +1668,7 @@ impl UpstreamClient {
             pool: Arc::new(Mutex::new(HashMap::new())),
             resolver: system_resolver(),
             tls_deadline: dial::TLS_DEADLINE,
+            proxy_answer: dial::CONNECT_ANSWER_DEADLINE,
             h2: H2Timing::DEFAULT,
         }
     }
@@ -1692,6 +1704,12 @@ impl UpstreamClient {
     /// The same client giving each TLS handshake `deadline`.
     pub fn with_tls_deadline(mut self, deadline: Duration) -> UpstreamClient {
         self.tls_deadline = deadline;
+        self
+    }
+
+    /// The same client giving an upstream proxy `deadline` to answer CONNECT.
+    pub fn with_proxy_answer_deadline(mut self, deadline: Duration) -> UpstreamClient {
+        self.proxy_answer = deadline;
         self
     }
 
@@ -2091,11 +2109,11 @@ impl UpstreamClient {
         offer_http2: bool,
     ) -> Result<(Box<dyn UpstreamIo>, Dial, bool), DialError> {
         let mut dial = Dial::default();
-        let mut trace = Trace::default().at(Phase::Connect);
+        let mut trace = Trace::default().at(Phase::Connect).toward(Target::Api);
         let tcp = match proxy {
             Some(proxy) => {
                 let started = Instant::now();
-                let tcp = dial_tunnel(proxy, host, port, self.idle)
+                let tcp = dial_tunnel(proxy, host, port, self.proxy_answer)
                     .await
                     .map_err(|error| DialError { error, trace })?;
                 dial.connect_ms = Some(elapsed_ms(started));
@@ -3103,6 +3121,25 @@ mod pool_tests {
     use super::*;
     use huddle_config::env::Env;
     use huddle_testkit::fake_upstream::{FakeUpstream, Step};
+
+    #[test]
+    fn x166_both_constructors_default_the_proxy_answer_to_the_constant() {
+        let config = || UpstreamConfig {
+            env: Env::with(&[]),
+            roots: RootCertStore::empty(),
+            idle: IDLE_TIMEOUT,
+        };
+        assert_eq!(
+            UpstreamClient::new(config()).proxy_answer,
+            dial::CONNECT_ANSWER_DEADLINE
+        );
+        let lazy = UpstreamClient::lazy(
+            Env::with(&[]),
+            IDLE_TIMEOUT,
+            Arc::new(|| Ok(RootCertStore::empty())),
+        );
+        assert_eq!(lazy.proxy_answer, dial::CONNECT_ANSWER_DEADLINE);
+    }
 
     fn client(idle_ttl: Duration) -> UpstreamClient {
         let mut client = UpstreamClient::new(UpstreamConfig {

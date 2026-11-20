@@ -56,9 +56,6 @@ pub const DRAIN_QUIET: Duration = Duration::from_secs(3);
 /// last byte.
 pub const TUNNEL_IDLE: Duration = IDLE_TIMEOUT;
 
-/// A blind tunnel through a proxy gives the proxy this long to answer CONNECT.
-const PROXY_DIAL_DEADLINE: Duration = Duration::from_secs(600);
-
 pub type DialFuture = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 pub type DialFn = Arc<dyn Fn(String) -> DialFuture + Send + Sync>;
 
@@ -389,6 +386,16 @@ impl DialFailure {
 /// machine as well as a literal can name it, so the local check runs again on every resolved
 /// address.
 async fn dial(host: &str, port: u16, ctx: &ConnectCtx) -> Result<TcpStream, DialFailure> {
+    dial_within(host, port, ctx, dial::CONNECT_ANSWER_DEADLINE).await
+}
+
+/// [`dial`] with `proxy_answer` as the wait for a proxy's CONNECT answer.
+async fn dial_within(
+    host: &str,
+    port: u16,
+    ctx: &ConnectCtx,
+    proxy_answer: Duration,
+) -> Result<TcpStream, DialFailure> {
     if let Some(dial) = &ctx.dial {
         return dial(format!("{host}:{port}"))
             .await
@@ -397,7 +404,7 @@ async fn dial(host: &str, port: u16, ctx: &ConnectCtx) -> Result<TcpStream, Dial
     let proxy =
         https_uri(host, port).and_then(|target| crate::upstream::proxy_for(&target, &ctx.env));
     if let Some(proxy) = proxy {
-        return crate::upstream::dial_tunnel(&proxy, host, port, PROXY_DIAL_DEADLINE)
+        return crate::upstream::dial_tunnel(&proxy, host, port, proxy_answer)
             .await
             .map_err(|e| DialFailure::io(&e));
     }
@@ -679,5 +686,52 @@ mod tests {
                 .ends_with("family=v6")
         );
         assert!(dial_failed_line(FailureCode::EConnRefused, None).ends_with("family=-"));
+    }
+
+    /// The production wiring: `dial` hands the proxy the shared constant. A real wait of that
+    /// length is too slow for a test, so the call site is pinned by its text.
+    #[test]
+    fn x166_the_blind_dial_gives_the_proxy_the_shared_answer_deadline() {
+        let source = include_str!("connect.rs");
+        // Split so this test's own text is not the needle.
+        let wiring = concat!(
+            "dial_within(host, port, ",
+            "ctx, dial::CONNECT_ANSWER_DEADLINE)"
+        );
+        assert!(source.contains(wiring));
+    }
+
+    #[tokio::test]
+    async fn x166_a_blind_tunnel_through_a_silent_proxy_closes_in_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let held = listener.accept().await;
+            std::future::pending::<()>().await;
+            drop(held);
+        });
+        let ctx = ConnectCtx {
+            idle: TUNNEL_IDLE,
+            log: Arc::new(|_| {}),
+            env: Env::with(&[("HTTPS_PROXY", &format!("http://127.0.0.1:{port}"))]),
+            dial: None,
+            tunnels: TunnelTracker::new(),
+            decrypt: None,
+        };
+        let started = Instant::now();
+        let opened = tokio::time::timeout(
+            Duration::from_secs(3),
+            dial_within("api.z.ai", 443, &ctx, Duration::from_millis(300)),
+        )
+        .await
+        .expect("a silent proxy ends the dial within 3 s");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        match opened {
+            Err(DialFailure::Other(FailureCode::ETimedOut, None)) => {}
+            other => panic!(
+                "expected a timed-out failure naming no address: {:?}",
+                other.err().map(|_| "another failure")
+            ),
+        }
     }
 }
