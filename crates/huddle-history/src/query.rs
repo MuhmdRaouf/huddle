@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-use crate::scan::{Interner, Sums, push_text, text_at};
+use crate::scan::{Interner, Sums, push_text, text_at, value_text};
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Row as SqlRow, StatementStatus, params_from_iter};
 
 use crate::error::HistoryError;
@@ -414,6 +414,16 @@ pub(crate) fn count(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<u64> {
 
 pub(crate) fn opt_count(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<Option<u64>> {
     Ok(r.get::<_, Option<i64>>(i)?.map(from_db))
+}
+
+/// Column `i` of `r` as its lossy text, `None` when it holds NULL: a text column of a stored
+/// row can hold bytes that are not UTF-8, and the lossy text keeps the search answering for
+/// the rows around it.
+pub(crate) fn opt_text(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<Option<String>> {
+    match r.get_ref(i)? {
+        ValueRef::Null => Ok(None),
+        value => Ok(Some(value_text(value).into_owned())),
+    }
 }
 
 fn offset_ms(tz_offset_min: i32) -> i64 {
@@ -856,23 +866,23 @@ impl History {
             .query_map(params_from_iter(args.iter()), |r| {
                 let row = Row {
                     at_ms: count(r, 0)?,
-                    session: r.get(1)?,
-                    project: r.get(2)?,
-                    agent: r.get(3)?,
-                    // A client names the model, so a stored row can hold bytes that are not
-                    // UTF-8; the lossy text keeps the search working for the rows around it.
+                    // Any text column of a stored row can hold bytes that are not UTF-8; the
+                    // lossy text keeps the search working for the rows around it.
+                    session: opt_text(r, 1)?,
+                    project: opt_text(r, 2)?,
+                    agent: opt_text(r, 3)?,
                     model: text_at(r, 4)?.into_owned(),
-                    lane: r.get(5)?,
+                    lane: text_at(r, 5)?.into_owned(),
                     status: r.get(6)?,
-                    reason: r.get(7)?,
+                    reason: opt_text(r, 7)?,
                     ttft_ms: opt_count(r, 8)?,
                     dur_ms: count(r, 9)?,
                     tokens_in: opt_count(r, 10)?,
                     cache_read: opt_count(r, 11)?,
                     cache_write: opt_count(r, 12)?,
                     tokens_out: opt_count(r, 13)?,
-                    stop: r.get(14)?,
-                    upstream_id: r.get(15)?,
+                    stop: opt_text(r, 14)?,
+                    upstream_id: opt_text(r, 15)?,
                     stream: r.get(16)?,
                     router_us: opt_count(r, 17)?,
                     req_bytes: opt_count(r, 18)?,
@@ -1255,8 +1265,8 @@ mod x133 {
     use rusqlite::StatementStatus;
 
     use super::{
-        FACET_VALUES, Facet, FacetCounts, Filter, IS_ERROR, Page, StatusClass, Values, count,
-        params_from_iter, where_clause,
+        FACET_VALUES, Facet, FacetCounts, Filter, GroupBy, IS_ERROR, Page, StatusClass, Values,
+        count, params_from_iter, where_clause,
     };
     use crate::history::{History, to_db};
     use crate::row::{Range, Row};
@@ -1567,5 +1577,104 @@ mod x133 {
             let sum: u64 = facet.values.iter().map(|(_, n)| n).sum();
             assert_eq!(sum, 21, "{:?} counts every row", facet.facet);
         }
+    }
+
+    /// A stored row whose text column holds bytes that are not UTF-8: the search returns the
+    /// row with the lossy text and the rows around it unchanged, and the session and project
+    /// totals count every row. One database per column the search reads.
+    #[test]
+    fn x197_a_row_with_broken_text_in_any_column_is_still_returned() {
+        let columns = [
+            "session",
+            "project",
+            "agent",
+            "lane",
+            "reason",
+            "stop",
+            "upstream_id",
+        ];
+        let failed: Vec<String> = columns
+            .iter()
+            .filter_map(|column| {
+                broken_text_search(column)
+                    .err()
+                    .map(|why| format!("{column}: {why}"))
+            })
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "a row with broken text failed the page: {failed:#?}"
+        );
+    }
+
+    /// The scenario for one column: 20 valid rows and one whose `column` holds bytes that are
+    /// not UTF-8; the search returns every row, the broken one under its lossy text and the
+    /// valid ones unchanged, and the session and project totals count every row.
+    fn broken_text_search(column: &str) -> Result<(), String> {
+        let home = TempHome::new();
+        let mut history = History::open(&db(&home)).map_err(|e| format!("open: {e}"))?;
+        let mut rows: Vec<Row> = (0..20).map(|i| varied(i, 4)).collect();
+        let broken = varied(20, 4);
+        let broken_at = broken.at_ms;
+        rows.push(broken);
+        history.insert(&rows).map_err(|e| format!("insert: {e}"))?;
+        let updated = history
+            .conn
+            .execute(
+                &format!("UPDATE requests SET {column} = CAST(x'66ff6f' AS TEXT) WHERE at_ms = ?1"),
+                params_from_iter([to_db(broken_at)]),
+            )
+            .map_err(|e| format!("update: {e}"))?;
+        if updated != 1 {
+            return Err(format!("the update set {updated} rows"));
+        }
+        let found = history
+            .search(
+                Filter::new(all()),
+                Page {
+                    limit: 50,
+                    offset: 0,
+                },
+            )
+            .map_err(|e| format!("search: {e}"))?;
+        if found.total != 21 {
+            return Err(format!("the total {} is not every row", found.total));
+        }
+        if found.rows.len() != 21 {
+            return Err(format!("the page holds {} rows", found.rows.len()));
+        }
+        let lossy = "f\u{fffd}o";
+        let shown = match found.rows.iter().find(|r| r.at_ms == broken_at) {
+            None => return Err("the broken row is not on the page".into()),
+            Some(row) => match column {
+                "session" => row.session.as_deref(),
+                "project" => row.project.as_deref(),
+                "agent" => row.agent.as_deref(),
+                "lane" => Some(row.lane.as_str()),
+                "reason" => row.reason.as_deref(),
+                "stop" => row.stop.as_deref(),
+                "upstream_id" => row.upstream_id.as_deref(),
+                other => return Err(format!("no such column {other}")),
+            },
+        };
+        if shown != Some(lossy) {
+            return Err(format!("the broken row shows {shown:?}"));
+        }
+        let mut kept = found.rows.clone();
+        kept.retain(|r| r.at_ms != broken_at);
+        kept.sort_by_key(|r| r.at_ms);
+        if kept != rows[..20] {
+            return Err("the rows around it changed".into());
+        }
+        for by in [GroupBy::Session, GroupBy::Project] {
+            let groups = history
+                .totals(all(), by)
+                .map_err(|e| format!("{by:?} totals: {e}"))?;
+            let counted: u64 = groups.iter().map(|t| t.n).sum();
+            if counted != 21 {
+                return Err(format!("{by:?} totals count {counted} rows"));
+            }
+        }
+        Ok(())
     }
 }
