@@ -11,14 +11,14 @@ use crate::anthropic::{
     pass_through_handler,
 };
 use crate::body::model_of;
-use crate::capture::CaptureSink;
 use crate::capture::ids::CaptureIds;
 use crate::capture::tap::{AnswerCaptureTap, AnswerHead, RequestTap};
+use crate::capture::{CaptureMsg, CaptureSink};
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
 use crate::keycache::sources_for;
-use crate::lane::{Lane, LaneError, Logger, compressed};
+use crate::lane::{Lane, LaneError, Logger, identity_only};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
@@ -524,11 +524,13 @@ impl Router {
             None
         };
         let capture_sink = capture.and_then(|_| self.capture_sink.get().cloned());
+        let request_encoded = capture_sink.is_some() && !identity_only(headers);
         Arc::new(RequestContext {
             received: Some(received),
             live,
             capture,
             capture_sink,
+            request_encoded,
             ..RequestContext::default()
         })
     }
@@ -659,6 +661,8 @@ pub struct RequestContext {
     pub answer_stats: Mutex<AnswerStats>,
     /// The id the request got on arrival while capture was on.
     pub capture: Option<u64>,
+    /// The request body carries a `content-encoding` other than `identity`: it is never stored.
+    request_encoded: bool,
     /// Where this request's body goes; set only with a capture id and a sink.
     capture_sink: Option<Arc<dyn CaptureSink>>,
     /// Set for a request the dashboard lists.
@@ -676,6 +680,11 @@ impl RequestContext {
     /// The tap for this request's body, when capture is on for it and a sink exists.
     pub(crate) fn request_tap(&self) -> Option<RequestTap> {
         let (capture, sink) = (self.capture?, self.capture_sink.clone()?);
+        if self.request_encoded {
+            // The bytes cannot be read, so `redact` could not blank them: none are sent.
+            sink.send(CaptureMsg::Dropped { capture });
+            return None;
+        }
         Some(RequestTap::new(capture, sink))
     }
 
@@ -836,7 +845,7 @@ impl RequestEvents {
             head: AnswerHead {
                 status,
                 sse: is_event_stream(headers),
-                encoded: compressed(headers),
+                encoded: !identity_only(headers),
             },
         })
     }

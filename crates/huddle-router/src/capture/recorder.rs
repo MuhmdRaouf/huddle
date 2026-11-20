@@ -491,7 +491,7 @@ impl Recorder {
         let whole = record.ended_at.is_some() && record.at_ms.is_some();
         if let (Some(at_ms), true) = (record.at_ms, whole || store) {
             let lost = self.shared.take_lost(capture);
-            let incomplete = lost || record.dropped || !whole;
+            let incomplete = lost || record.dropped || record.encoded || !whole;
             // The request is joined and parsed once: the shape and the stored elements both come
             // from this value. A cut answer would undercount its tool calls, so an incomplete
             // record counts none.
@@ -673,7 +673,11 @@ fn build(
     }
     // A streamed answer is joined per block before it is blanked, so a secret sent in pieces is
     // whole when `redact` reads it. The raw frames are never stored.
-    let answer = if record.sse && !answer.is_empty() {
+    // An encoded answer cannot be read, so `redact` cannot blank a secret inside it: none of its
+    // bytes are stored, and the record is marked lost.
+    let answer = if record.encoded {
+        Vec::new()
+    } else if record.sse && !answer.is_empty() {
         match reassemble(&answer) {
             Some(joined) => {
                 text.flags |= FLAG_REASSEMBLED | if joined.skipped { FLAG_DROPPED } else { 0 };
@@ -928,6 +932,59 @@ mod tests {
             !path.exists(),
             "nothing was stored, so the file was never opened"
         );
+    }
+
+    fn answered(
+        recorder: &mut Recorder,
+        shared: &Shared,
+        capture: u64,
+        body: &'static [u8],
+        encoded: bool,
+    ) {
+        assert!(shared.budget.take(body.len() as u64));
+        recorder.handle(request(shared, capture, br#"{"messages":[]}"#));
+        recorder.handle(Msg::Capture(CaptureMsg::Answer {
+            capture,
+            data: Bytes::from_static(body),
+            encoded,
+        }));
+        recorder.handle(end(capture));
+        recorder.handle(Msg::Row { capture, at_ms: 1 });
+    }
+
+    #[test]
+    fn x165_an_encoded_answer_stores_no_body_and_is_marked_lost() {
+        let home = TempHome::new();
+        let (shared, _) = shared(1000);
+        let (mut recorder, path) = recorder(&home, &shared);
+        let marker: &'static [u8] = b"\x1f\x8b sk-test-MARKER-not-a-real-key";
+        answered(&mut recorder, &shared, 11, marker, true);
+        let text = TextStore::open_read(&path)
+            .unwrap()
+            .get(11)
+            .unwrap()
+            .unwrap();
+        assert!(text.answer.is_empty(), "no answer element is stored");
+        assert_eq!(text.flags & FLAG_DROPPED, FLAG_DROPPED);
+        assert_eq!(text.flags & FLAG_ENCODED, FLAG_ENCODED);
+        let file = std::fs::read(&path).unwrap();
+        assert!(!file.windows(marker.len()).any(|w| w == marker));
+        assert_eq!(shared.budget.used(), 0);
+    }
+
+    #[test]
+    fn x165_an_identity_answer_is_stored_as_before() {
+        let home = TempHome::new();
+        let (shared, _) = shared(1000);
+        let (mut recorder, path) = recorder(&home, &shared);
+        answered(&mut recorder, &shared, 12, b"plain answer text", false);
+        let text = TextStore::open_read(&path)
+            .unwrap()
+            .get(12)
+            .unwrap()
+            .unwrap();
+        assert_eq!(text.answer.len(), 1);
+        assert_eq!(text.flags & (FLAG_DROPPED | FLAG_ENCODED), 0);
     }
 
     #[test]

@@ -737,6 +737,18 @@ pub(crate) fn compressed(headers: &HeaderMap) -> bool {
     }
 }
 
+/// Whether every `content-encoding` value is plain text whose comma-separated tokens are all
+/// `identity`, trimmed and compared without case. An absent header counts. Capture stores a body
+/// only when this holds, so any other spelling is treated as encoded.
+pub(crate) fn identity_only(headers: &HeaderMap) -> bool {
+    headers.get_all(CONTENT_ENCODING).iter().all(|value| {
+        value.to_str().is_ok_and(|text| {
+            text.split(',')
+                .all(|token| token.trim().eq_ignore_ascii_case("identity"))
+        })
+    })
+}
+
 /// The upstream's own answer to the client: hop-level headers dropped, and the framing
 /// headers with them when the body was read and served again.
 fn plain_answer(status: u16, headers: &HeaderMap, body: Bytes, reread: bool) -> Response<RespBody> {
@@ -799,4 +811,46 @@ fn target_url(provider: &Provider, env: &Env) -> Result<Uri, LaneError> {
         });
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::header::HeaderValue;
+
+    fn headers(values: &[&[u8]]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(
+                CONTENT_ENCODING,
+                HeaderValue::from_bytes(value).expect("header value"),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn x165_identity_only_reads_every_value_and_every_token() {
+        let readable: &[&[&[u8]]] = &[
+            &[],
+            &[b"identity"],
+            &[b"IDENTITY"],
+            &[b" identity "],
+            &[b"identity, identity"],
+            &[b"identity", b"Identity"],
+        ];
+        for values in readable {
+            assert!(identity_only(&headers(values)), "{values:?}");
+        }
+        let encoded: &[&[&[u8]]] = &[
+            &[b"gzip"],
+            &[b"identity, gzip"],
+            &[b""],
+            &[b"gzip\xe9"],
+            &[b"identity", b"gzip"],
+        ];
+        for values in encoded {
+            assert!(!identity_only(&headers(values)), "{values:?}");
+        }
+    }
 }

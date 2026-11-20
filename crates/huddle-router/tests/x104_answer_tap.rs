@@ -172,13 +172,18 @@ fn idle_upstream() -> impl std::future::Future<Output = FakeUpstream> {
 
 /// Sends one model request to the router's plain port and reads the answer to its end.
 async fn post(rig: &Rig, model: &str) -> Vec<u8> {
+    post_with(rig, model, "").await
+}
+
+/// `post` with `extra` request header lines, each ending in `\r\n`.
+async fn post_with(rig: &Rig, model: &str, extra: &str) -> Vec<u8> {
     let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
     tokio::time::timeout(STEP, async {
         let mut stream = TcpStream::connect(("127.0.0.1", rig.port))
             .await
             .expect("connect");
         let head = format!(
-            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
             rig.port,
             body.len()
         );
@@ -240,6 +245,53 @@ async fn x104_a_gzip_answer_is_sent_with_encoded_true() {
     assert_eq!(bytes, packed);
     assert!(!flags.is_empty() && flags.iter().all(|encoded| *encoded));
     assert_eq!(sink.ends(), vec![(packed.len() as u64, false, 200)]);
+}
+
+async fn encoded_answer_is_flagged(headers: Vec<(String, String)>) {
+    let anthropic = FakeUpstream::start(move |_, _| {
+        Step::raw(200, headers.clone(), b"sk-test-MARKER".to_vec())
+    })
+    .await;
+    let sink = Collect::new();
+    let rig = rig(true, &sink, anthropic, idle_upstream().await).await;
+    post(&rig, "claude-haiku-5-5").await;
+    ended(&sink).await;
+    let (_, flags) = sink.answer();
+    assert!(!flags.is_empty() && flags.iter().all(|encoded| *encoded));
+}
+
+#[tokio::test]
+async fn x165_a_non_ascii_encoding_value_stores_no_body() {
+    encoded_answer_is_flagged(vec![("content-encoding".into(), "gzip\u{e9}".into())]).await;
+}
+
+#[tokio::test]
+async fn x165_a_second_encoding_header_after_identity_stores_no_body() {
+    encoded_answer_is_flagged(vec![
+        ("content-encoding".into(), "identity".into()),
+        ("content-encoding".into(), "gzip".into()),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn x165_an_encoded_request_stores_no_body_and_is_marked_lost() {
+    let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let sink = Collect::new();
+    let rig = rig(true, &sink, anthropic, idle_upstream().await).await;
+    post_with(&rig, "claude-haiku-5-5", "Content-Encoding: gzip\r\n").await;
+    ended(&sink).await;
+    let msgs = sink.msgs.lock().unwrap();
+    assert!(
+        msgs.iter()
+            .any(|msg| matches!(msg, CaptureMsg::Dropped { .. })),
+        "the capture is marked lost"
+    );
+    assert!(
+        msgs.iter()
+            .all(|msg| !matches!(msg, CaptureMsg::Request { .. })),
+        "no request byte reaches the sink"
+    );
 }
 
 #[tokio::test]
