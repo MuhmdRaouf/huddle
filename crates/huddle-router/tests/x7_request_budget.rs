@@ -622,8 +622,10 @@ const ARM_RUNS: usize = 5;
 // more allocations per request.
 const CONNECTION_REGRESSION: usize = 2;
 
-// Two minimums agree when they differ by less than the regression a test guards: noise
-// moves a minimum by one at most, a regression moves it by `regression` or more.
+// Two minimums agree when they differ by less than the regression a test guards. What
+// that promises: noise of one never fails a test; a regression of `regression` is
+// caught when both minimums read their floor; a regression of `regression + 1` is
+// caught while the noise on either side stays within one.
 fn agrees(old_min: usize, new_min: usize, regression: usize) -> bool {
     new_min.abs_diff(old_min) < regression
 }
@@ -652,11 +654,13 @@ fn x122_a_connection_token_list_allocates_as_much_as_none() {
 }
 
 #[test]
-fn x151_noise_never_fails_and_a_regression_always_does() {
+fn x169_a_one_step_noise_agrees_and_a_regression_plus_one_never_does() {
     assert!(agrees(127, 127, 2));
     assert!(agrees(127, 128, 2));
     assert!(agrees(128, 127, 2));
     assert!(!agrees(127, 129, 2));
+    assert!(!agrees(127, 130, 2));
+    assert!(!agrees(130, 127, 2));
     assert!(!agrees(127, 131, 2));
     assert!(!agrees(131, 127, 2));
 }
