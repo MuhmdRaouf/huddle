@@ -426,90 +426,94 @@ fn post_whole(port: u16, body: &str, connection: ConnectionLine, frames: usize) 
     );
 }
 
-// Runs `REQUESTS` requests whose answers hold `frames` frames each and returns the
-// allocations of the router thread meanwhile.
+// Runs `REQUESTS` requests whose answers hold `frames` frames each, after `recorded` rows,
+// and returns the allocations of the router thread meanwhile.
 fn count_phase(
     port: u16,
     rows: &Collect,
     connection: ConnectionLine,
     body: &str,
-    sent: usize,
+    recorded: usize,
     frames: usize,
 ) -> usize {
     ALLOCS.store(0, Relaxed);
     for _ in 0..REQUESTS {
         post_whole(port, body, connection, frames);
     }
-    wait_rows(rows, WARMUPS + sent + REQUESTS);
+    wait_rows(rows, recorded + REQUESTS);
     settle();
     ALLOCS.load(Relaxed)
 }
 
-// The lowest count of `PHASES` phases that start after `sent` requests. A phase's cost is
-// its true cost plus what the answer's socket reads add: the answer arrives in a varying
-// number of reads, each read can grow a buffer, and timing only ever adds allocations. The
-// minimum is the true cost, and a real regression of one allocation per request raises
-// the minimum too, so the guard keeps its strength.
-fn lowest_phase(
+// Each arm's lowest count of `PHASES` phases that start after `recorded` rows. A phase's
+// cost is its true cost plus what the answer's socket reads add: the answer arrives in a
+// varying number of reads, each read can grow a buffer, and timing only ever adds
+// allocations. The minimum is the true cost, and a real regression of one allocation per
+// request raises the minimum too, so the guard keeps its strength. The floor itself can
+// move by about one allocation per request for a stretch of time; the arms take turns
+// phase by phase, so such a stretch lands on every arm alike and never on one arm only.
+fn lowest_phases(
     port: u16,
     rows: &Collect,
-    connection: ConnectionLine,
+    arms: &[ConnectionLine],
     body: &str,
-    sent: usize,
+    recorded: usize,
     frames: usize,
-) -> usize {
-    (0..PHASES)
-        .map(|phase| {
-            count_phase(
-                port,
-                rows,
-                connection,
-                body,
-                sent + phase * REQUESTS,
-                frames,
-            )
-        })
-        .min()
-        .unwrap_or(0)
+) -> Vec<usize> {
+    let mut lowest = vec![usize::MAX; arms.len()];
+    for phase in 0..PHASES {
+        for (arm, &connection) in arms.iter().enumerate() {
+            let before = recorded + (phase * arms.len() + arm) * REQUESTS;
+            let count = count_phase(port, rows, connection, body, before, frames);
+            lowest[arm] = lowest[arm].min(count);
+        }
+    }
+    lowest
 }
 
-// Runs the warm-up and the two sets of phases over `model`; returns (per request, per
-// frame).
+// Runs the warm-ups and the two sets of phases over `model`, the arms taking turns;
+// returns (per request, per frame) for each arm.
 fn allocation_counts(
     port: u16,
     rows: &Collect,
-    connection: ConnectionLine,
+    arms: &[ConnectionLine],
     model: &str,
-) -> (usize, usize) {
+) -> Vec<(usize, usize)> {
     let body = format!(r#"{{"model":"{model}","messages":[]}}"#);
-    post_ok(port, &body, connection);
-    wait_rows(rows, WARMUPS);
+    for &connection in arms {
+        for _ in 0..WARMUPS {
+            post_ok(port, &body, connection);
+        }
+    }
+    let warmed = WARMUPS * arms.len();
+    wait_rows(rows, warmed);
     settle();
 
-    let with_m = lowest_phase(port, rows, connection, &body, 0, FRAMES);
-    let with_double = lowest_phase(
-        port,
-        rows,
-        connection,
-        &body,
-        PHASES * REQUESTS,
-        DOUBLE_FRAMES,
-    );
+    let with_m = lowest_phases(port, rows, arms, &body, warmed, FRAMES);
+    let doubled_from = warmed + PHASES * REQUESTS * arms.len();
+    let with_double = lowest_phases(port, rows, arms, &body, doubled_from, DOUBLE_FRAMES);
 
     let extra_frames = REQUESTS * (DOUBLE_FRAMES - FRAMES);
-    let per_frame = with_double.saturating_sub(with_m) / extra_frames;
-    let per_request = with_m.saturating_sub(per_frame * REQUESTS * FRAMES) / REQUESTS;
-    (per_request, per_frame)
+    with_m
+        .into_iter()
+        .zip(with_double)
+        .map(|(with_m, with_double)| {
+            let per_frame = with_double.saturating_sub(with_m) / extra_frames;
+            let per_request = with_m.saturating_sub(per_frame * REQUESTS * FRAMES) / REQUESTS;
+            (per_request, per_frame)
+        })
+        .collect()
 }
 
-// The plan the counting fakes serve: `FRAMES` frames for the warm-up and the first
-// phases, `DOUBLE_FRAMES` after.
+// The plan the counting fakes serve to a rig of `arms` arms: `FRAMES` frames for the
+// warm-ups and the first phases, `DOUBLE_FRAMES` after.
 fn frame_plan(
     singles: Vec<String>,
     doubles: Vec<String>,
+    arms: usize,
 ) -> impl Fn(usize, usize) -> Step + Send + Sync + 'static {
     move |_, n: usize| {
-        let chunks = if n <= WARMUPS + PHASES * REQUESTS {
+        let chunks = if n <= (WARMUPS + PHASES * REQUESTS) * arms {
             singles.clone()
         } else {
             doubles.clone()
@@ -530,12 +534,24 @@ fn run_allocation_rig_with(
     lane: bool,
     sink: Option<Arc<CountSink>>,
 ) -> (usize, usize) {
+    run_arms(&[connection], model, lane, sink)[0]
+}
+
+// One router rig that measures every arm, the arms taking turns phase by phase.
+fn run_arms(
+    arms: &[ConnectionLine],
+    model: &str,
+    lane: bool,
+    sink: Option<Arc<CountSink>>,
+) -> Vec<(usize, usize)> {
     let singles = (0..FRAMES).map(frame).collect::<Vec<_>>();
     let doubles = (0..DOUBLE_FRAMES).map(frame).collect::<Vec<_>>();
+    let count = arms.len();
     let router = run_router_thread(move || async move {
-        let anthropic = FakeUpstream::start(frame_plan(singles.clone(), doubles.clone())).await;
+        let plan = frame_plan(singles.clone(), doubles.clone(), count);
+        let anthropic = FakeUpstream::start(plan).await;
         let lane = if lane {
-            let zai = FakeUpstream::start(frame_plan(singles, doubles)).await;
+            let zai = FakeUpstream::start(frame_plan(singles, doubles, count)).await;
             let url = zai.url();
             std::mem::forget(zai);
             Some(url)
@@ -544,7 +560,7 @@ fn run_allocation_rig_with(
         };
         rig_capturing(anthropic, lane, sink).await
     });
-    let counts = allocation_counts(router.rig.port, &router.rig.rows, connection, model);
+    let counts = allocation_counts(router.rig.port, &router.rig.rows, arms, model);
     stop_router_thread(router);
     counts
 }
@@ -605,13 +621,23 @@ fn lowest_of(runs: usize, mut measure: impl FnMut() -> usize) -> usize {
         .expect("at least one run")
 }
 
-fn per_request_allocations(connection: ConnectionLine) -> usize {
-    let mut run = || {
-        let (per_request, _) = run_allocation_rig(connection, "claude-opus-5-5", false);
-        println!("allocations per request with {connection:?}: {per_request}");
-        per_request
-    };
-    lowest_of(ARM_RUNS, &mut run)
+// The per-request readings of a request with the `header` line and of one without, each
+// the lowest of `ARM_RUNS` rigs in which the two arms take turns.
+fn paired_per_request(header: ConnectionLine) -> (usize, usize) {
+    let runs = (0..ARM_RUNS)
+        .map(|_| {
+            let counts = run_arms(&[header, None], "claude-opus-5-5", false, None);
+            let (with_header, none) = (counts[0].0, counts[1].0);
+            println!("allocations per request with {header:?}: {with_header}, without: {none}");
+            (with_header, none)
+        })
+        .collect::<Vec<_>>();
+    let mut with_header = runs.iter().map(|run| run.0);
+    let mut none = runs.iter().map(|run| run.1);
+    (
+        lowest_of(ARM_RUNS, || with_header.next().expect("run")),
+        lowest_of(ARM_RUNS, || none.next().expect("run")),
+    )
 }
 
 // The runs whose lowest reading stands for an arm; each run reads the lowest of `PHASES`
@@ -640,16 +666,14 @@ fn assert_same_cost(with_header: usize, none: usize) {
 #[test]
 fn x122_a_keep_alive_request_allocates_as_much_as_one_without_the_header() {
     let _serial = serial();
-    let keep_alive = per_request_allocations(Some("keep-alive"));
-    let none = per_request_allocations(None);
+    let (keep_alive, none) = paired_per_request(Some("keep-alive"));
     assert_same_cost(keep_alive, none);
 }
 
 #[test]
 fn x122_a_connection_token_list_allocates_as_much_as_none() {
     let _serial = serial();
-    let listed = per_request_allocations(Some("keep-alive, x-hop"));
-    let none = per_request_allocations(None);
+    let (listed, none) = paired_per_request(Some("keep-alive, x-hop"));
     assert_same_cost(listed, none);
 }
 
