@@ -334,6 +334,8 @@ A request's drawer on the Requests page loads this text when it opens and shows 
 the input and for the output.
 Stored text is compressed: parts of 256 bytes or more are kept zlib-compressed in `text.db`, and the endpoint
 answers plain text (a part that does not unpack reads `[not readable]` and sets flag 16).
+A request or answer sent with a `content-encoding` other than `identity` stores no text and its
+record shows as lost: huddle has no decoder.
 
 Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds — a lane's key is held once
 huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that
@@ -456,8 +458,9 @@ panic, so the router's request paths never panic.
 
 1. The router listens on `127.0.0.1:4835` (`HUDDLE_ROUTER_PORT` moves it).
    Its health check is `/huddle-router/health`; it also reports `open_files_limit` and
-   `open_files`, sampled every 10 s. The worker raises its open-file limit to 8192 (or the hard
-   limit) at start, and an accept error writes at most one log line a minute.
+   `open_files`, sampled once at start and then every 10 s. The worker raises its open-file
+   limit to 8192 (or the hard limit) at start, and an accept error writes at most one log
+   line a minute.
 2. Claude Code reaches it through `HTTPS_PROXY`, and trusts it through the local
    CA in `NODE_EXTRA_CA_CERTS`. A proxy or CA of your own is never touched.
 3. Each enabled provider has one lane. A request picks its lane by catalog id,

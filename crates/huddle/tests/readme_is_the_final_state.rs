@@ -178,3 +178,44 @@ fn x160_a_phone_width_layout_is_allowed_but_a_phone_app_is_not() {
         "RETIRED still bans the bare word \"phone\""
     );
 }
+
+/// A slice of `text` from `at`, at most `len` bytes, cut back to a char boundary.
+fn window(text: &str, at: usize, len: usize) -> &str {
+    let mut end = (at + len).min(text.len());
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    &text[at..end]
+}
+
+/// The open-file numbers are sampled once at start and then every 10 s, and capture stores no
+/// text for a request or answer sent with a `content-encoding` other than `identity`: its
+/// record shows as lost.
+#[test]
+fn x172_the_readme_says_the_first_open_file_sample_and_encoded_capture() {
+    let text = read("README.md");
+    let at = text
+        .find("`open_files`, ")
+        .expect("README reports the open_files numbers");
+    let near = window(&text, at, 300);
+    assert!(
+        near.contains("sampled once at start"),
+        "the open_files sentence does not say the first sample happens at start"
+    );
+    assert!(
+        near.contains("every 10 s"),
+        "the open_files sentence does not say the sample repeats every 10 s"
+    );
+    let at = text
+        .find("With capture on")
+        .expect("README has a capture paragraph");
+    let capture = window(&text, at, 1300);
+    assert!(
+        capture.contains("content-encoding"),
+        "the capture paragraph does not name the content-encoding it stores text for"
+    );
+    assert!(
+        capture.contains("lost"),
+        "the capture paragraph does not say an encoded exchange's record shows as lost"
+    );
+}
