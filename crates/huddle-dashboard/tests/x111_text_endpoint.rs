@@ -612,3 +612,136 @@ async fn x155_a_packed_part_past_the_read_cap_still_reads_its_prefix() {
     assert_eq!(got.len, plain.len() as u64);
     assert_eq!(got.bytes, plain[..1024]);
 }
+
+const DATA_PATHS: [&str; 4] = [
+    "/huddle-router/state",
+    "/huddle-router/live",
+    "/huddle-router/history?view=meta",
+    "/huddle-router/text?capture=7",
+];
+
+/// A GET whose answer is read up to its first chunk, so the live feed ends the read too.
+async fn first_chunk(port: u16, target: &str, host: &str, extra: &str) -> Answer {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let head = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+    stream.write_all(head.as_bytes()).await.expect("write");
+    let mut chunk = vec![0u8; 262_144];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+        .await
+        .expect("answer in time")
+        .expect("read");
+    let out = String::from_utf8_lossy(&chunk[..n]).to_string();
+    let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+    Answer {
+        head: head.to_string(),
+        body: body.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn x168_a_cross_site_read_from_an_unknown_origin_is_refused() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    for path in DATA_PATHS {
+        for site in ["cross-site", "Cross-Site"] {
+            for origin in ["Origin: https://evil.example.test\r\n", ""] {
+                let extra = format!("Sec-Fetch-Site: {site}\r\n{origin}");
+                let a = first_chunk(r.port, path, &host, &extra).await;
+                assert_eq!(a.status(), 403, "{path} {extra:?}: {}", a.head);
+                assert!(a.body.contains("permission_error"), "{path}: {}", a.body);
+                assert!(!a.body.contains(CANARY), "{path} holds the text");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn x168_a_localhost_page_reading_127_0_0_1_still_works() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    let extra = format!(
+        "Sec-Fetch-Site: cross-site\r\nOrigin: http://localhost:{}\r\n",
+        r.port
+    );
+    for path in DATA_PATHS {
+        let a = first_chunk(r.port, path, &host, &extra).await;
+        assert_eq!(a.status(), 200, "{path}: {}", a.head);
+    }
+}
+
+#[tokio::test]
+async fn x168_a_configured_dashboard_host_still_works() {
+    let r = rig(true).await;
+    for site in ["cross-site", "same-site"] {
+        let extra = format!("Sec-Fetch-Site: {site}\r\nOrigin: https://{DASHBOARD_HOST}\r\n");
+        for path in DATA_PATHS {
+            let a = first_chunk(r.port, path, DASHBOARD_HOST, &extra).await;
+            assert_eq!(a.status(), 200, "{path} {site}: {}", a.head);
+        }
+    }
+}
+
+#[tokio::test]
+async fn x168_a_request_with_no_fetch_metadata_still_works() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    for extra in [
+        "",
+        "Sec-Fetch-Site: same-origin\r\n",
+        "Sec-Fetch-Site: same-site\r\n",
+        "Sec-Fetch-Site: none\r\n",
+    ] {
+        for path in DATA_PATHS {
+            let a = first_chunk(r.port, path, &host, extra).await;
+            assert_eq!(a.status(), 200, "{path} {extra:?}: {}", a.head);
+        }
+    }
+}
+
+#[tokio::test]
+async fn x168_a_refusal_says_nosniff() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    let wrong_host = request(
+        r.port,
+        "GET",
+        "/huddle-router/state",
+        "evil.example.test",
+        "",
+    )
+    .await;
+    let wrong_origin = request(
+        r.port,
+        "GET",
+        "/huddle-router/text?capture=7",
+        &host,
+        "Origin: https://evil.example.test\r\n",
+    )
+    .await;
+    let post = request(r.port, "POST", "/huddle-router/state", &host, "").await;
+    let cross_site = request(
+        r.port,
+        "GET",
+        "/huddle-router/state",
+        &host,
+        "Sec-Fetch-Site: cross-site\r\n",
+    )
+    .await;
+    for (name, a, status) in [
+        ("wrong host", wrong_host, 421),
+        ("wrong origin", wrong_origin, 403),
+        ("post", post, 404),
+        ("cross-site", cross_site, 403),
+    ] {
+        assert_eq!(a.status(), status, "{name}: {}", a.head);
+        assert!(
+            a.head
+                .to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff"),
+            "{name}: {}",
+            a.head
+        );
+    }
+}

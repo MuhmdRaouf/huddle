@@ -12,7 +12,9 @@ use std::task::{Context, Poll};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, ORIGIN};
+use hyper::header::{
+    CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
+};
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -22,6 +24,9 @@ use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
 use crate::health::{FdGauge, HEALTH_PATH, health_answer};
 use crate::upstream::{IDLE_TIMEOUT, MAX_BUF_SIZE};
+
+const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 
 /// The path of the page.
 pub const PAGE_PATH: &str = "/";
@@ -361,20 +366,54 @@ fn origin_allowed(origin: Option<&str>, port: u16, dashboard_hosts: &[String]) -
     dashboard_hosts.iter().any(|listed| listed == bare)
 }
 
+/// An answer the entry sends itself: it never reaches the dashboard's wrapper, so it carries
+/// `nosniff` here.
+fn refusal(status: StatusCode, typ: &str, message: &str) -> Response<RespBody> {
+    let mut response = anthropic_error(status, typ, message);
+    response
+        .headers_mut()
+        .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
+}
+
+fn not_found() -> Response<RespBody> {
+    refusal(
+        StatusCode::NOT_FOUND,
+        "not_found_error",
+        "huddle-router: no such path",
+    )
+}
+
 fn wrong_origin() -> Response<RespBody> {
-    anthropic_error(
+    refusal(
         StatusCode::FORBIDDEN,
         "permission_error",
         "huddle-router router: wrong Origin",
     )
 }
 
+fn cross_site_refused() -> Response<RespBody> {
+    refusal(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        "huddle-router router: cross-site read",
+    )
+}
+
 fn wrong_host() -> Response<RespBody> {
-    anthropic_error(
+    refusal(
         StatusCode::MISDIRECTED_REQUEST,
         "invalid_request_error",
         "huddle-router router: wrong Host",
     )
+}
+
+/// True when the browser says another site started this request. Fetch metadata is a forbidden
+/// header name, so a page cannot forge or drop it; curl and the CLI send none.
+fn cross_site(req: &Request<Incoming>) -> bool {
+    req.headers()
+        .get(SEC_FETCH_SITE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"cross-site"))
 }
 
 /// True for the only requests a dashboard host may make: a GET of the page, the state, the live
@@ -406,9 +445,10 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                     HostKind::Admin if is_admin_read(&req) => {}
                     HostKind::Admin | HostKind::Refused => return wrong_host(),
                 }
+                let path = req.uri().path();
                 // The live feed and the text are the dashboard paths a page opens cross-origin,
                 // so their Origin is checked too.
-                if matches!(req.uri().path(), LIVE_PATH | TEXT_PATH) {
+                if matches!(path, LIVE_PATH | TEXT_PATH) {
                     // `to_str` takes only printable ASCII, space and tab; an Origin with any other byte is
                     // refused like a wrong one.
                     let origin = match req.headers().get(ORIGIN).map(HeaderValue::to_str) {
@@ -420,17 +460,27 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                         return wrong_origin();
                     }
                 }
+                // A browser read another site started is served only to a page whose Origin is
+                // on the allow-list; a cross-site read with no Origin (a no-cors GET) is refused.
+                if matches!(path, STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH)
+                    && cross_site(&req)
+                {
+                    let listed = req
+                        .headers()
+                        .get(ORIGIN)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|o| origin_allowed(Some(o), port, &(ctx.dashboard_hosts)()));
+                    if !listed {
+                        return cross_site_refused();
+                    }
+                }
             }
             // The health path is answered here, whatever the method: nothing is forwarded from it.
             if req.uri().path() == HEALTH_PATH {
                 if req.method() == Method::GET {
                     return health_answer(&(ctx.providers)(), &ctx.fds);
                 }
-                return anthropic_error(
-                    StatusCode::NOT_FOUND,
-                    "not_found_error",
-                    "huddle-router: no such path",
-                );
+                return not_found();
             }
             if let Some(admin) = &ctx.admin {
                 let path = req.uri().path();
@@ -443,11 +493,7 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
                     return admin(req).await;
                 }
                 if matches!(path, STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH) {
-                    return anthropic_error(
-                        StatusCode::NOT_FOUND,
-                        "not_found_error",
-                        "huddle-router: no such path",
-                    );
+                    return not_found();
                 }
             }
             (ctx.forward)(req).await
