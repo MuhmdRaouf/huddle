@@ -9,7 +9,7 @@
 pub const PRICES_RETRIEVED: &str = "2026-10-08";
 
 /// The day the Claude rates were read from platform.claude.com/docs/en/about-claude/pricing.
-pub const CLAUDE_PRICES_RETRIEVED: &str = "2026-11-18";
+pub const CLAUDE_PRICES_RETRIEVED: &str = "2026-11-20";
 
 /// One model's list rates in USD per million tokens. `verified` is false where the cache rates
 /// are inferred rather than read on the provider's page.
@@ -59,7 +59,7 @@ impl TokenCounts {
 /// included, are the list rates read on `CLAUDE_PRICES_RETRIEVED` from
 /// https://platform.claude.com/docs/en/about-claude/pricing (Haiku 5.5: prompts up to 100k tokens).
 /// A provider model with one cache write rate repeats it as its 1 hour rate.
-static PRICES: [(&str, Price); 18] = [
+static PRICES: [(&str, Price); 33] = [
     (
         "glm-5.3",
         Price {
@@ -255,6 +255,171 @@ static PRICES: [(&str, Price); 18] = [
             cache_read: 0.1,
             cache_write: 1.25,
             cache_write_1h: 2.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-mythos-5-2",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.2,
+            cache_write: 10.0,
+            cache_write_1h: 16.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-mythos-5-1",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 0.25,
+            cache_write: 12.5,
+            cache_write_1h: 20.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-fable-5",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 1.0,
+            cache_write: 12.5,
+            cache_write_1h: 20.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-mythos-5",
+        Price {
+            input: 10.0,
+            output: 50.0,
+            cache_read: 1.0,
+            cache_write: 12.5,
+            cache_write_1h: 20.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-5",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
+            cache_write_1h: 10.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4-8",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
+            cache_write_1h: 10.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4-7",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
+            cache_write_1h: 10.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4-6",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
+            cache_write_1h: 10.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4-5",
+        Price {
+            input: 5.0,
+            output: 25.0,
+            cache_read: 0.5,
+            cache_write: 6.25,
+            cache_write_1h: 10.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4-1",
+        Price {
+            input: 15.0,
+            output: 75.0,
+            cache_read: 1.5,
+            cache_write: 18.75,
+            cache_write_1h: 30.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-opus-4",
+        Price {
+            input: 15.0,
+            output: 75.0,
+            cache_read: 1.5,
+            cache_write: 18.75,
+            cache_write_1h: 30.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-sonnet-5",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.2,
+            cache_write: 2.5,
+            cache_write_1h: 4.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-sonnet-4-6",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+            cache_write_1h: 6.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-sonnet-4-5",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+            cache_write_1h: 6.0,
+            verified: true,
+        },
+    ),
+    (
+        "claude-sonnet-4",
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+            cache_write_1h: 6.0,
             verified: true,
         },
     ),
