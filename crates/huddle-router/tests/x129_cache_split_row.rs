@@ -6,7 +6,6 @@ use huddle_router::{
 };
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use hyper::Uri;
@@ -93,7 +92,8 @@ async fn x129_an_answer_with_the_split_stores_the_one_hour_part() {
     .await;
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let config = RouterConfig {
         env,
@@ -106,7 +106,6 @@ async fn x129_an_answer_with_the_split_stores_the_one_hour_part() {
         mcp: None,
     };
     let router = Router::new(config, &[]);
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {

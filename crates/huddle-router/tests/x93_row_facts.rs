@@ -92,7 +92,8 @@ async fn x93_a_streamed_and_a_whole_answer_store_stream_and_router_us() {
         ("DEEPSEEK_API_KEY", "test-key-test-key"),
     ]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let config = RouterConfig {
         env,
@@ -112,7 +113,6 @@ async fn x93_a_streamed_and_a_whole_answer_store_stream_and_router_us() {
             "deepseek".to_string(),
         ],
     );
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {

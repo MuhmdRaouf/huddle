@@ -13,7 +13,7 @@ use huddle_router::upstream::{
     FailureCode, RequestBody, UpstreamClient, UpstreamConfig, UpstreamRequest, forward_headers,
 };
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
-use huddle_testkit::{ports::free_port, temp_home::TempHome};
+use huddle_testkit::temp_home::TempHome;
 use hyper::body::Bytes;
 use hyper::{Method, Uri};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -87,19 +87,8 @@ async fn rig_with(anthropic_url: &str, extra_env: &[(&str, &str)], enabled: &[St
     let env = Env::with(&vars);
     let paths = Paths::from_env(&env).expect("paths");
     let ca = load_or_create(&paths.ca_dir, SystemTime::now()).expect("ca");
-    let mut bound = None;
-    for _ in 0..10 {
-        let port = free_port();
-        match bind(port).await {
-            Ok(listener) => {
-                bound = Some((port, listener));
-                break;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {}
-            Err(err) => panic!("bind 127.0.0.1:{port}: {err}"),
-        }
-    }
-    let (port, listener) = bound.expect("a free port in 10 tries");
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let lines: Lines = Arc::default();
     let sink = lines.clone();
     let router = Router::with_tuning(

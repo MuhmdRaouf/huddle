@@ -13,7 +13,6 @@ use huddle_router::{
 };
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use hyper::Uri;
@@ -159,8 +158,8 @@ async fn x51_a_reload_changes_the_next_decision() {
         ("ZAI_API_KEY", "test-key-test-key"),
     ]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
-    let listener = bind(port).await.expect("bind");
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let config = RouterConfig {
         env,
         paths,

@@ -62,7 +62,8 @@ async fn start(
         ("ZAI_API_KEY", "test-key-test-key"),
     ]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let rows = Arc::new(Collect::default());
     let config = RouterConfig {
         env,
@@ -75,7 +76,6 @@ async fn start(
         mcp: None,
     };
     let router = Router::new(config, &["zai".to_string()]);
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {

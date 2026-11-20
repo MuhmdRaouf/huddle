@@ -6,7 +6,7 @@ use huddle_config::{env::Env, paths::Paths};
 use huddle_pki::ca::{ROUTER_HOST, load_or_create};
 use huddle_router::dispatch::{Router, RouterConfig};
 use huddle_router::server::{ServerLimits, bind, serve};
-use huddle_testkit::{ports::free_port, temp_home::TempHome};
+use huddle_testkit::temp_home::TempHome;
 use rustls::pki_types::{CertificateDer, ServerName};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -75,29 +75,8 @@ async fn rig(anthropic_url: &str) -> Rig {
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
     let ca = load_or_create(&paths.ca_dir, SystemTime::now()).expect("ca");
-    // A port another process took between the pick and the bind costs a retry, never a failed
-    // test: bind first, then build the config with the port that was bound.
-    let mut listener = None;
-    let mut port = 0;
-    let mut last_err = None;
-    for _ in 0..10 {
-        port = free_port();
-        match bind(port).await {
-            Ok(bound) => {
-                listener = Some(bound);
-                break;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => last_err = Some(err),
-            Err(err) => panic!("bind 127.0.0.1:{port}: {err}"),
-        }
-    }
-    let listener = match listener {
-        Some(listener) => listener,
-        None => panic!(
-            "bind 127.0.0.1:{port} after 10 tries: {:?}",
-            last_err.expect("the last bind error")
-        ),
-    };
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let lines: Lines = Arc::default();
     let sink = lines.clone();
     let router = Router::new(

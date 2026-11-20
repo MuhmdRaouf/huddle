@@ -15,7 +15,6 @@ use huddle_router::{
 };
 use huddle_testkit::{
     fake_upstream::{FakeUpstream, Step},
-    ports::free_port,
     temp_home::TempHome,
 };
 use hyper::Uri;
@@ -196,7 +195,8 @@ async fn x123_the_anthropic_leg_drops_the_named_header() {
     let root = home.root().to_str().expect("utf8").to_string();
     let env = Env::with(&[("HOME", root.as_str())]);
     let paths = Paths::from_env(&env).expect("paths");
-    let port = free_port();
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
     let config = RouterConfig {
         env,
         paths,
@@ -208,7 +208,6 @@ async fn x123_the_anthropic_leg_drops_the_named_header() {
         mcp: None,
     };
     let router = Router::new(config, &[]);
-    let listener = bind(port).await.expect("bind");
     let (stop, rx) = watch::channel(false);
     let handler = router.handler(None);
     tokio::spawn(async move {
