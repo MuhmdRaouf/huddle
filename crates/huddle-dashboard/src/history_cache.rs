@@ -4,7 +4,7 @@
 //! was read in, so every tab asking the same thing inside a minute reads the database once, and a
 //! newer row or the next minute asks again. Asks of one query that arrive while its answer is
 //! being read wait for that one read and share its answer, and each query keeps only its newest
-//! answer.
+//! answer. At most `MAX_COMPUTING` reads run at once; a further one waits for a permit.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -13,6 +13,9 @@ use huddle_history::{Filter, History, Page, Range};
 
 /// The most answers kept; the oldest goes first.
 pub const CAPACITY: usize = 32;
+
+/// The most history reads that run at once, each holding its working memory while it runs.
+pub const MAX_COMPUTING: usize = 4;
 
 /// What makes two history questions the same question.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +62,26 @@ pub struct HistoryCache {
     computing: Mutex<HashSet<String>>,
     /// Wakes the waiters when a read ends, in success and in error.
     finished: Condvar,
+    /// The reads holding a permit right now.
+    permits: Mutex<usize>,
+    /// Wakes a read waiting for a permit when one is returned.
+    freed: Condvar,
+}
+
+/// One of the `MAX_COMPUTING` permits; dropping it returns the permit, on success, on error and
+/// on unwind alike.
+struct Permit<'a>(&'a HistoryCache);
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .0
+            .permits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *held -= 1;
+        self.0.freed.notify_one();
+    }
 }
 
 /// Ends the read of one query: it removes the query from `computing` and wakes the waiters when
@@ -83,8 +106,8 @@ impl Drop for Reading<'_> {
 impl HistoryCache {
     /// The kept answer for `key`, else the one `compute` reads, which is kept when it succeeds.
     /// Asks of one query that arrive while its answer is being read wait for that read: they
-    /// share its answer on success, and each reads on its own after a failed read. No lock is
-    /// held while `compute` runs.
+    /// share its answer on success, and each reads on its own after a failed read. A read waits
+    /// for a permit while `MAX_COMPUTING` others run. No lock is held while `compute` runs.
     pub fn get_or_compute<E>(
         &self,
         key: CacheKey,
@@ -112,7 +135,10 @@ impl HistoryCache {
             cache: self,
             query: key.query.clone(),
         };
-        let answer = compute()?;
+        let answer = {
+            let _permit = self.take_permit();
+            compute()?
+        };
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|(kept, _)| kept.query != key.query);
         entries.push_back((key, answer.clone()));
@@ -120,6 +146,20 @@ impl HistoryCache {
             entries.pop_front();
         }
         Ok(answer)
+    }
+
+    /// Waits until fewer than `MAX_COMPUTING` reads hold a permit, then takes one. No other
+    /// lock is held while waiting.
+    fn take_permit(&self) -> Permit<'_> {
+        let mut held = self.permits.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held >= MAX_COMPUTING {
+            held = self
+                .freed
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += 1;
+        Permit(self)
     }
 
     fn lookup(&self, key: &CacheKey) -> Option<String> {
