@@ -263,6 +263,9 @@ mod tests {
         fn router_up(&self) -> bool {
             self.state.is_some()
         }
+        fn history_permit(&self) -> Box<dyn Send> {
+            Box::new(())
+        }
         fn binary_path(&self) -> PathBuf {
             PathBuf::new()
         }
@@ -300,6 +303,9 @@ mod tests {
     impl Sources for Refreshing {
         fn router_up(&self) -> bool {
             true
+        }
+        fn history_permit(&self) -> Box<dyn Send> {
+            Box::new(())
         }
         fn binary_path(&self) -> PathBuf {
             PathBuf::new()

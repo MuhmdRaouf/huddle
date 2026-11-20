@@ -16,9 +16,7 @@ pub trait Sources: Send {
     fn router_up(&self) -> bool;
     /// Waits for the right to run one history read, and returns it; the read ends when the
     /// returned value is dropped. Blocks the calling thread. Sources with no limit return at once.
-    fn history_permit(&self) -> Box<dyn Send> {
-        Box::new(())
-    }
+    fn history_permit(&self) -> Box<dyn Send>;
     /// The path of the running binary.
     fn binary_path(&self) -> PathBuf;
     /// The request history, or none when there is no database.
@@ -44,6 +42,11 @@ pub struct DiskSources {
 impl Sources for DiskSources {
     fn router_up(&self) -> bool {
         false
+    }
+
+    fn history_permit(&self) -> Box<dyn Send> {
+        // The stdio `huddle mcp` is its own process with no other history reader, so it holds no limit.
+        Box::new(())
     }
 
     fn binary_path(&self) -> PathBuf {

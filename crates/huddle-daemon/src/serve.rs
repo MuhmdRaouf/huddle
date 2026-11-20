@@ -25,7 +25,7 @@ use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::history_cache::HistoryLimit;
 use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_history::History;
-use huddle_mcp::Machine;
+use huddle_mcp::{HistoryPermit, Machine};
 use huddle_procs::fds;
 use huddle_procs::live::start_token;
 use huddle_router::capture::recorder::RecorderSink;
@@ -557,7 +557,7 @@ async fn engine(
         )
         .write_shapes_to(history_db.clone()),
     );
-    let history_limit = Arc::new(HistoryLimit::default());
+    let history_limit = history_wiring();
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
@@ -573,7 +573,7 @@ async fn engine(
                 &cleaned,
                 port,
                 executable.clone(),
-                &history_limit,
+                &history_limit.dashboard,
                 &log,
             )),
         },
@@ -634,7 +634,13 @@ async fn engine(
     let fds = router.fd_gauge();
     sample_fds(&fds).await;
     let connections = router.connections();
-    let admin = admin_handler(&router, dashboard, &cleaned, &paths, &history_limit);
+    let admin = admin_handler(
+        &router,
+        dashboard,
+        &cleaned,
+        &paths,
+        &history_limit.dashboard,
+    );
     let mut serve_task = tokio::spawn(serve_tracked(
         tokio_listener,
         router.handler(Some(admin)),
@@ -890,6 +896,27 @@ pub(crate) fn anthropic_url(env: &Env) -> Result<hyper::Uri, String> {
 pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
     if let Err(error) = create_dir(run_dir, DIR_MODE) {
         log(format!("huddle-router: {error}"));
+    }
+}
+
+/// The ends the daemon's two history readers take from one limit: the dashboard's cache
+/// shares `dashboard` and the MCP sources' history reads take their permits from `mcp`.
+/// The two ends are built here as one value, so the two sides cannot be handed different
+/// limits: `serve` calls this once and passes `dashboard` to both `admin_handler` and
+/// `mcp_mount`, and `mcp_http::service` derives the MCP's permit from the same Arc.
+pub struct HistoryWiring {
+    /// The limit the dashboard's history cache shares.
+    pub dashboard: Arc<HistoryLimit>,
+    /// The permit an MCP source's history reads take.
+    pub mcp: HistoryPermit,
+}
+
+/// Builds the daemon's history wiring: one limit, the two reader ends that share it.
+pub fn history_wiring() -> HistoryWiring {
+    let limit = Arc::new(HistoryLimit::default());
+    HistoryWiring {
+        dashboard: Arc::clone(&limit),
+        mcp: mcp_http::history_permit(&limit),
     }
 }
 
