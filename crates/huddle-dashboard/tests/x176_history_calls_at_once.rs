@@ -246,6 +246,18 @@ async fn until_entered(rig: &Rig, count: usize) {
     }
 }
 
+/// Waits until no computation is counted as running, at most 10 s.
+async fn until_idle(rig: &Rig) {
+    let until = Instant::now() + WAIT;
+    while rig.running.now.load(Ordering::SeqCst) != 0 {
+        assert!(
+            Instant::now() < until,
+            "computations still counted as running"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn x176_a_fifth_call_waits_and_is_answered() {
     let _alone = ONE_AT_A_TIME.lock().await;
@@ -280,7 +292,7 @@ async fn x176_a_fifth_call_waits_and_is_answered() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn x176_a_cancelled_call_frees_its_permit() {
+async fn x179_a_cancelled_call_frees_its_permit() {
     let _alone = ONE_AT_A_TIME.lock().await;
     let rig = rig(true, Duration::ZERO);
     let held: Vec<_> = (0..4)
@@ -315,6 +327,10 @@ async fn x176_a_cancelled_call_frees_its_permit() {
             .expect("runs");
         assert_eq!(status, StatusCode::OK);
     }
+    // The aborted call's closure still runs: count only after all nine computations have
+    // entered and left.
+    until_entered(&rig, 9).await;
+    until_idle(&rig).await;
     assert_eq!(rig.running.now.load(Ordering::SeqCst), 0);
 }
 
