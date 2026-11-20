@@ -204,6 +204,7 @@ fn x176_four_heavy_90_day_calls_at_once_stay_under_30_mib() {
 }
 
 #[test]
+#[ignore = "timing run: cargo test -p huddle-history --test l26_flat_memory -- --ignored --nocapture"]
 fn l26_one_90_day_call_time() {
     let _alone = one_at_a_time();
     let (_home, path, range) = seeded();

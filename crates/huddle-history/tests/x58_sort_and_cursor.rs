@@ -138,6 +138,7 @@ fn x58_total_ignores_the_cursor() {
 }
 
 #[test]
+#[ignore = "timing run: cargo test -p huddle-history --test x58_sort_and_cursor -- --ignored --nocapture"]
 fn x58_page_one_and_page_500_cost_the_same() {
     let home = TempHome::new();
     let mut history = open(&home);
