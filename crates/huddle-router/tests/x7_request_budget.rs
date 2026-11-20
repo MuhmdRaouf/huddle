@@ -453,10 +453,12 @@ fn lowest_and_median(counts: &[usize]) -> (usize, usize) {
     (sorted[0], sorted[sorted.len() / 2])
 }
 
-// The order the arms run in during one phase: ascending in an even phase, reversed in an odd one.
-fn arm_order(phase: usize, arms: usize) -> Vec<usize> {
+// The order the arms run in during one phase of one rig: ascending when `rig + phase` is
+// even, reversed when it is odd, so each arm reads first as often as the other across the
+// rigs and phases of a pair.
+fn arm_order(rig: usize, phase: usize, arms: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..arms).collect();
-    if phase % 2 == 1 {
+    if (rig + phase) % 2 == 1 {
         order.reverse();
     }
     order
@@ -471,8 +473,10 @@ fn arm_order(phase: usize, arms: usize) -> Vec<usize> {
 // guard keeps its strength. The budgets assert on the lowest phase, the router's best
 // case, and the median phase is the steady cost printed beside it. The floor itself can
 // move by about one allocation per request for a stretch of time; the arm that reads first
-// alternates by phase, so such a stretch lands on every arm alike and never on one arm only.
+// alternates by rig and phase, so such a stretch lands on every arm alike and never on one
+// arm only.
 fn phase_counts(
+    rig: usize,
     port: u16,
     rows: &Collect,
     arms: &[ConnectionLine],
@@ -482,7 +486,7 @@ fn phase_counts(
 ) -> Vec<Vec<usize>> {
     let mut counts = vec![Vec::with_capacity(PHASES); arms.len()];
     for phase in 0..PHASES {
-        for (position, arm) in arm_order(phase, arms.len()).into_iter().enumerate() {
+        for (position, arm) in arm_order(rig, phase, arms.len()).into_iter().enumerate() {
             let before = recorded + (phase * arms.len() + position) * REQUESTS;
             counts[arm].push(count_phase(port, rows, arms[arm], body, before, frames));
         }
@@ -510,6 +514,7 @@ fn reading_line(what: &str, reading: &Reading, budget: usize) -> String {
 // Runs the warm-ups and the two sets of phases over `model`, the arms taking turns;
 // returns the reading of each arm.
 fn allocation_counts(
+    rig: usize,
     port: u16,
     rows: &Collect,
     arms: &[ConnectionLine],
@@ -525,9 +530,9 @@ fn allocation_counts(
     wait_rows(rows, warmed);
     settle();
 
-    let with_m = phase_counts(port, rows, arms, &body, warmed, FRAMES);
+    let with_m = phase_counts(rig, port, rows, arms, &body, warmed, FRAMES);
     let doubled_from = warmed + PHASES * REQUESTS * arms.len();
-    let with_double = phase_counts(port, rows, arms, &body, doubled_from, DOUBLE_FRAMES);
+    let with_double = phase_counts(rig, port, rows, arms, &body, doubled_from, DOUBLE_FRAMES);
 
     let extra_frames = REQUESTS * (DOUBLE_FRAMES - FRAMES);
     with_m
@@ -577,11 +582,13 @@ fn run_allocation_rig_with(
     lane: bool,
     sink: Option<Arc<CountSink>>,
 ) -> Reading {
-    run_arms(&[connection], model, lane, sink).remove(0)
+    run_arms(0, &[connection], model, lane, sink).remove(0)
 }
 
-// One router rig that measures every arm, the arms taking turns phase by phase.
+// One router rig, numbered `rig` among the rigs of a reading, that measures every arm, the
+// arms taking turns phase by phase.
 fn run_arms(
+    rig: usize,
     arms: &[ConnectionLine],
     model: &str,
     lane: bool,
@@ -603,7 +610,7 @@ fn run_arms(
         };
         rig_capturing(anthropic, lane, sink).await
     });
-    let counts = allocation_counts(router.rig.port, &router.rig.rows, arms, model);
+    let counts = allocation_counts(rig, router.rig.port, &router.rig.rows, arms, model);
     stop_router_thread(router);
     counts
 }
@@ -683,8 +690,8 @@ fn lowest_of(runs: usize, mut measure: impl FnMut() -> usize) -> usize {
 // the lowest of `ARM_RUNS` rigs in which the two arms take turns.
 fn paired_per_request(header: ConnectionLine) -> (usize, usize) {
     let runs = (0..ARM_RUNS)
-        .map(|_| {
-            let counts = run_arms(&[header, None], "claude-opus-5-5", false, None);
+        .map(|rig| {
+            let counts = run_arms(rig, &[header, None], "claude-opus-5-5", false, None);
             let (with_header, none) = (counts[0].per_request, counts[1].per_request);
             println!("allocations per request with {header:?}: {with_header}, without: {none}");
             (with_header, none)
@@ -751,14 +758,28 @@ fn x169_a_one_step_noise_agrees_and_a_regression_plus_one_never_does() {
 fn x202_the_arm_order_alternates_by_phase() {
     for arms in [2, 3] {
         for phase in 0..4 {
-            let mut order = arm_order(phase, arms);
+            let mut order = arm_order(0, phase, arms);
             order.sort_unstable();
             assert_eq!(order, (0..arms).collect::<Vec<_>>());
         }
-        assert_ne!(arm_order(0, arms)[0], arm_order(1, arms)[0]);
-        assert_eq!(arm_order(0, arms), arm_order(2, arms));
-        assert_eq!(arm_order(1, arms), arm_order(3, arms));
+        assert_ne!(arm_order(0, 0, arms)[0], arm_order(0, 1, arms)[0]);
+        assert_eq!(arm_order(0, 0, arms), arm_order(0, 2, arms));
+        assert_eq!(arm_order(0, 1, arms), arm_order(0, 3, arms));
     }
+}
+
+#[test]
+fn x209_first_turns_are_shared_across_rigs() {
+    let mut first = [0usize; 2];
+    for rig in 0..ARM_RUNS {
+        for phase in 0..PHASES {
+            first[arm_order(rig, phase, 2)[0]] += 1;
+        }
+    }
+    assert!(
+        first[0].abs_diff(first[1]) <= 1,
+        "first turns per arm: {first:?}"
+    );
 }
 
 #[test]
