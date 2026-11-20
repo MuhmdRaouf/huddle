@@ -53,7 +53,7 @@ const IDLE_CONN_TTL: Duration = Duration::from_secs(90);
 /// The streams one HTTP/2 connection carries at once before the next request dials another:
 /// RFC 9113 asks servers to allow at least 100, and a stream past the peer's limit would queue
 /// silently instead of starting.
-const MAX_STREAMS_PER_CONN: usize = 100;
+pub const MAX_STREAMS_PER_CONN: usize = 100;
 /// The largest body slice handed to the wire in one frame.
 const FRAME: usize = 64 * 1024;
 /// The HTTP/2 receive window of one stream: an answer whose client stops reading pins at most

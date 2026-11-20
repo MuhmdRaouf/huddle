@@ -9,8 +9,8 @@ use http_body_util::BodyExt;
 use huddle_config::env::Env;
 use huddle_router::trace::Conn;
 use huddle_router::upstream::{
-    FailureCode, IDLE_TIMEOUT, RequestBody, StreamedBody, UpstreamAnswer, UpstreamClient,
-    UpstreamConfig, UpstreamRequest, WarmEnd, forward_headers,
+    FailureCode, IDLE_TIMEOUT, MAX_STREAMS_PER_CONN, RequestBody, StreamedBody, UpstreamAnswer,
+    UpstreamClient, UpstreamConfig, UpstreamRequest, WarmEnd, forward_headers,
 };
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use hyper::Method;
@@ -114,14 +114,17 @@ async fn x53_a_stalled_reader_never_blocks_another_stream() {
     drop(stalled);
 }
 
-/// The streams one connection carries (`MAX_STREAMS_PER_CONN`).
-const STREAMS_PER_CONN: usize = 100;
+/// The stalled-stream test reads the cap from the router, so the two cannot drift.
+#[test]
+fn x181_the_stream_cap_is_a_hundred() {
+    assert_eq!(MAX_STREAMS_PER_CONN, 100);
+}
 
 #[tokio::test]
 async fn x53_stalled_clients_never_freeze_another_stream() {
     // Every stream but one carries a 1 MiB answer its client never reads; the last stream on
     // the same connection must still get its whole 1 MiB.
-    let stalled_count = STREAMS_PER_CONN - 1;
+    let stalled_count = MAX_STREAMS_PER_CONN - 1;
     let upstream = FakeUpstream::start_tls_h2(move |_, number| {
         if number <= stalled_count {
             Step::answer(200, vec![b'a'; MIB])
