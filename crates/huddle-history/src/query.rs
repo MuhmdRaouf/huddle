@@ -788,8 +788,8 @@ impl History {
 
     /// Matching rows in the filter's order, one page of them, and the count across all pages.
     ///
-    /// Each slice of the range counts its matches and reads its first `offset + limit + 1` rows
-    /// in the sort order; one extra row tells whether another page follows.
+    /// SQLite skips `offset` rows and the search reads the next `limit + 1` in the sort order;
+    /// one extra row tells whether another page follows.
     pub fn search(&self, filter: Filter, page: Page) -> Result<SearchResult, HistoryError> {
         let limit = page.limit.min(MAX_PAGE);
         let parts = self.sliced(filter.range, 1, |history, slice| {
@@ -798,16 +798,13 @@ impl History {
                     range: slice,
                     ..filter.clone()
                 },
-                limit.saturating_add(page.offset).saturating_add(1),
+                limit.saturating_add(1),
+                page.offset,
             )
         })?;
         debug_assert!(parts.len() <= 1, "a search runs as one slice");
         let total = parts.iter().map(|(n, _)| n).sum();
-        let mut found: Vec<(u64, Row)> = parts
-            .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .skip(usize::try_from(page.offset).unwrap_or(usize::MAX))
-            .collect();
+        let mut found: Vec<(u64, Row)> = parts.into_iter().flat_map(|(_, rows)| rows).collect();
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let more = found.len() > limit;
         found.truncate(limit);
@@ -826,6 +823,7 @@ impl History {
         &self,
         filter: &Filter,
         take: u64,
+        skip: u64,
     ) -> Result<(u64, Vec<(u64, Row)>), HistoryError> {
         let (mut clause, mut args) = where_clause(filter);
         let total: i64 = self.conn.query_row(
@@ -843,14 +841,16 @@ impl History {
             ));
         }
         args.push(Value::Integer(to_db(take)));
+        args.push(Value::Integer(to_db(skip)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT at_ms, session, project, agent, model, lane, status, reason, ttft_ms, dur_ms,
                     tokens_in, cache_read, cache_write, tokens_out, stop, upstream_id,
                     stream, router_us, req_bytes, resp_bytes, attempts, conn, dial_ms, capture,
                     cache_write_1h, id
-             FROM requests WHERE {clause} ORDER BY {order} LIMIT ?{limit}",
+             FROM requests WHERE {clause} ORDER BY {order} LIMIT ?{take} OFFSET ?{skip}",
             order = filter.sort.order_by(),
-            limit = args.len()
+            take = args.len() - 1,
+            skip = args.len()
         ))?;
         let rows = stmt
             .query_map(params_from_iter(args.iter()), |r| {
