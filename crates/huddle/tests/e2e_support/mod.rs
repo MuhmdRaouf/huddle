@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// The e2e caps in seconds: the epic holds every test wait to ten.
+const START_WAIT: Duration = Duration::from_secs(10);
+const READ_WAIT: Duration = Duration::from_secs(10);
+
 pub struct Daemon {
     pub home: TempHome,
     pub port: u16,
@@ -98,7 +102,7 @@ impl Daemon {
         drain(stderr, vec![Arc::clone(&stderr_text), Arc::clone(&output)]);
         drain(stdout, vec![Arc::clone(&output)]);
 
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + START_WAIT;
         while Instant::now() < deadline {
             if let Some(reply) = try_request(port, "GET", "/huddle-router/health", &[], b"")
                 && reply.status == 200
@@ -126,7 +130,8 @@ impl Daemon {
         let _ = child.kill();
         let _ = child.wait();
         Err(format!(
-            "the router did not answer health on port {port} in 30 s (exit status: {status:?}): {}",
+            "the router did not answer health on port {port} in {} s (exit status: {status:?}): {}",
+            START_WAIT.as_secs(),
             String::from_utf8_lossy(&bytes)
         ))
     }
@@ -187,9 +192,7 @@ pub fn try_request(
     body: &[u8],
 ) -> Option<Reply> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .ok()?;
+    stream.set_read_timeout(Some(READ_WAIT)).ok()?;
     let mut text = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
