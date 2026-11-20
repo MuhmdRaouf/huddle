@@ -3,7 +3,10 @@
 use huddle_config::{env::Env, paths::Paths};
 use huddle_history::{Row, StoredPart, TextStore, text_path};
 use huddle_router::{
-    capture::{recorder::RecorderSink, zip::unpack},
+    capture::{
+        recorder::RecorderSink,
+        zip::{pack, unpack},
+    },
     dispatch::{Router, RouterConfig},
     live::HistorySink,
     server::{ServerLimits, bind, serve},
@@ -201,6 +204,9 @@ fn contains(bytes: &[u8], needle: &str) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
+/// Whether a file in the text folder holds `needle` in its stored bytes. A packed part hides its
+/// text from this scan, so it is a second check only: `every_part` over the unpacked parts is the
+/// one that proves a key was blanked.
 fn raw_file_has(rig: &Rig, needle: &str) -> bool {
     std::fs::read_dir(rig.text.parent().expect("text folder"))
         .expect("text folder")
@@ -222,7 +228,7 @@ async fn x108_a_pasted_key_never_reaches_text_db() {
             .all(|part| !contains(part, &pasted))
     );
     assert!(contains(&text.messages[0], "[redacted]"));
-    assert!(!raw_file_has(&r, &pasted), "the key is in the file bytes");
+    assert!(!raw_file_has(&r, &pasted), "the key is in the stored bytes");
 }
 
 #[tokio::test]
@@ -234,7 +240,7 @@ async fn x108_the_lane_key_in_a_prompt_is_redacted() {
     let text = stored(&r, &row).await;
     assert!(every_part(&text).iter().all(|part| !contains(part, KEY)));
     assert!(contains(&text.messages[0], "[redacted]"));
-    assert!(!raw_file_has(&r, KEY), "the key is in the file bytes");
+    assert!(!raw_file_has(&r, KEY), "the key is in the stored bytes");
 }
 
 #[tokio::test]
@@ -247,7 +253,7 @@ async fn x108_a_provider_error_that_quotes_the_key_is_stored_blanked() {
     let text = stored(&r, &row).await;
     assert!(!text.answer.is_empty(), "the error answer is stored");
     assert!(every_part(&text).iter().all(|part| !contains(part, KEY)));
-    assert!(!raw_file_has(&r, KEY), "the key is in the file bytes");
+    assert!(!raw_file_has(&r, KEY), "the key is in the stored bytes");
 }
 
 #[tokio::test]
@@ -266,5 +272,32 @@ async fn x150_a_held_key_in_a_recorder_only_answer_is_blanked() {
     assert!(!text.answer.is_empty(), "the answer is stored");
     assert!(every_part(&text).iter().all(|part| !contains(part, KEY)));
     assert!(contains(&text.answer[0], "[redacted]"));
-    assert!(!raw_file_has(&r, KEY), "the key is in the file bytes");
+    assert!(!raw_file_has(&r, KEY), "the key is in the stored bytes");
+}
+
+#[test]
+fn x208_the_unpacked_scan_finds_a_key_the_packed_bytes_hide() {
+    let key = format!("ghp_{}", "a".repeat(30));
+    let prose = "a line of ordinary prose that compresses well. ".repeat(20);
+    let plain = format!("{prose}{key}{prose}").into_bytes();
+    let (body, z) = pack(&plain);
+    assert!(z, "the part is packed");
+    assert!(
+        !contains(&body, &key),
+        "the packed bytes hide the key from a plain-bytes scan"
+    );
+    let text = Plain {
+        system: vec![],
+        tools: vec![],
+        messages: plain_of(&[StoredPart {
+            body,
+            z,
+            raw_len: plain.len() as u64,
+        }]),
+        answer: vec![],
+    };
+    assert!(
+        every_part(&text).iter().any(|part| contains(part, &key)),
+        "the unpacked scan finds the key"
+    );
 }
