@@ -179,7 +179,7 @@ The plugin gives Claude Code the huddle tools as an MCP server, so it can call t
 | `huddle_status` | Lists the delegated jobs of the repository in `dir` (`dir` is required), or every repository's live jobs, with why one is stuck or failed |
 | `huddle_result` | Reads a job's report and diff; `accept`, `accept_no_commit` or `return` with feedback decides it |
 | `huddle_cancel` | Stops a job and leaves its folder as it is |
-| `huddle_usage` | Tokens (fresh, cache read, cache write, output), requests, errors and API price from the history, by provider, model, session or project, for 15m to 90d or a from-to window |
+| `huddle_usage` | Tokens (fresh, cache read, cache write, output), requests, errors and API price from the history, by provider, model, session or project, for 15m to 90d or a from-to window; flags how many requests have no price |
 | `huddle_quota` | Each set-up provider's plan or balance and its resets, or "router down, quota unknown" |
 | `huddle_providers` | Each provider's lane, whether a key is stored (never the key), models, agents and next step |
 | `huddle_router_status` | Whether the router answers, its pid, version, lanes and Anthropic path, or the last exit line and the start command |

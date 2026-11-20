@@ -2,7 +2,7 @@
 
 use huddle_config::clock::now_ms;
 
-use huddle_catalog::prices::{TokenCounts, cost_usd};
+use huddle_catalog::prices::{TokenCounts, cost_usd, price_of};
 use huddle_history::{GroupBy, Range, Total};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::schemars::{self, JsonSchema};
@@ -80,6 +80,18 @@ pub struct UsageGroup {
     pub cost_usd: f64,
 }
 
+/// The requests of the window whose model has no price row, counted like the dashboard's
+/// totals, so a total that misses them never reads as complete.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Unpriced {
+    /// The requests whose model has no price row.
+    pub requests: u64,
+    /// Their input and output tokens.
+    pub tokens: u64,
+    /// The dashboard's wording for them, such as `+ 1 unpriced`.
+    pub text: String,
+}
+
 /// What `huddle_usage` answers.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct UsageAnswer {
@@ -87,6 +99,9 @@ pub struct UsageAnswer {
     pub group_by: UsageGroupBy,
     pub groups: Vec<UsageGroup>,
     pub total: UsageGroup,
+    /// The requests with no price row and their tokens; absent while every request is priced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpriced: Option<Unpriced>,
 }
 
 fn preset_ms(text: &str) -> Option<u64> {
@@ -118,6 +133,26 @@ pub fn range_of(args: &UsageArgs, now_ms: u64) -> Result<Range, String> {
     Ok(Range {
         from_ms: now_ms.saturating_sub(length),
         to_ms: args.to_ms.unwrap_or(now_ms + 1),
+    })
+}
+
+/// The window's requests with no price row and their tokens: the models a `price_of` lookup
+/// misses, the rule the dashboard's totals count by. None while every request is priced.
+fn unpriced_of(totals: &[Total]) -> Option<Unpriced> {
+    let mut requests = 0;
+    let mut tokens = 0;
+    for total in totals {
+        for usage in &total.models {
+            if price_of(&usage.model).is_none() {
+                requests += usage.n;
+                tokens += usage.tok_in + usage.tok_out;
+            }
+        }
+    }
+    (requests > 0).then(|| Unpriced {
+        requests,
+        tokens,
+        text: format!("+ {requests} unpriced"),
     })
 }
 
@@ -198,6 +233,7 @@ pub fn usage(args: &UsageArgs, now_ms: u64, sources: &dyn Sources) -> Result<Usa
         group_by,
         groups,
         total,
+        unpriced: unpriced_of(&totals),
     })
 }
 
@@ -391,6 +427,104 @@ mod tests {
         )
         .unwrap();
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A temp home that removes itself when the test ends, so the suite's TMPDIR stays empty.
+    struct TempHome(std::path::PathBuf);
+
+    impl std::ops::Deref for TempHome {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Sources over a temp state dir whose history holds `rows`.
+    fn seeded_sources(
+        home: &std::path::Path,
+        rows: &[huddle_history::Row],
+    ) -> crate::sources::DiskSources {
+        let machine = crate::machine::fixtures::machine(home, 1);
+        std::fs::create_dir_all(&machine.paths.state_dir).unwrap();
+        let mut history =
+            huddle_history::History::open(&machine.paths.state_dir.join("huddle.db")).unwrap();
+        history.insert(rows).unwrap();
+        drop(history);
+        crate::sources::DiskSources { machine }
+    }
+
+    fn row(
+        at_ago_ms: u64,
+        model: &str,
+        lane: &str,
+        tokens_in: u64,
+        tokens_out: u64,
+    ) -> huddle_history::Row {
+        huddle_history::Row {
+            at_ms: now_ms() - at_ago_ms,
+            model: model.to_string(),
+            lane: lane.to_string(),
+            status: 200,
+            dur_ms: 10,
+            tokens_in: Some(tokens_in),
+            tokens_out: Some(tokens_out),
+            ..huddle_history::Row::default()
+        }
+    }
+
+    #[test]
+    fn x192_usage_counts_the_requests_it_cannot_price() {
+        let home = TempHome(std::env::temp_dir().join("huddle-mcp-x192-unpriced"));
+        let sources = seeded_sources(
+            &home,
+            &[
+                row(60_000, "claude-fable-5-2", "anthropic", 1_000, 500),
+                row(50_000, "claude-fable-5-2", "anthropic", 2_000, 1_000),
+                row(30_000, "made-up-model-1", "zai", 100, 50),
+            ],
+        );
+        let answer = usage(&args(Some("24h"), None, None), now_ms(), &sources).unwrap();
+        assert_eq!(answer.total.requests, 3);
+        let unpriced = answer
+            .unpriced
+            .as_ref()
+            .expect("the answer names the requests it cannot price");
+        assert_eq!(unpriced.requests, 1);
+        assert_eq!(unpriced.tokens, 150);
+        assert_eq!(unpriced.text, "+ 1 unpriced");
+        let text = serde_json::to_string(&answer).unwrap();
+        assert!(text.contains("\"text\":\"+ 1 unpriced\""), "{text}");
+    }
+
+    #[test]
+    fn x192_usage_with_every_request_priced_reads_as_before() {
+        let home = TempHome(std::env::temp_dir().join("huddle-mcp-x192-priced"));
+        let sources = seeded_sources(
+            &home,
+            &[
+                row(60_000, "claude-fable-5-2", "anthropic", 1_000, 500),
+                row(50_000, "claude-fable-5-2", "anthropic", 2_000, 1_000),
+            ],
+        );
+        let answer = usage(&args(Some("24h"), None, None), now_ms(), &sources).unwrap();
+        assert!(answer.unpriced.is_none());
+        let text = serde_json::to_string(&answer).unwrap();
+        assert!(!text.contains("unpriced"), "{text}");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let keys = value
+            .as_object()
+            .expect("the answer is an object")
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(keys, vec!["range", "group_by", "groups", "total"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
