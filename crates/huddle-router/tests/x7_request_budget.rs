@@ -453,6 +453,15 @@ fn lowest_and_median(counts: &[usize]) -> (usize, usize) {
     (sorted[0], sorted[sorted.len() / 2])
 }
 
+// The order the arms run in during one phase: ascending in an even phase, reversed in an odd one.
+fn arm_order(phase: usize, arms: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..arms).collect();
+    if phase % 2 == 1 {
+        order.reverse();
+    }
+    order
+}
+
 // Each arm's counts of `PHASES` phases that start after `recorded` rows. A phase's cost is
 // its true cost plus what the answer's socket reads add or save: the answer arrives in a
 // varying number of reads, and the cost moves with them in both directions. A steady phase
@@ -461,8 +470,8 @@ fn lowest_and_median(counts: &[usize]) -> (usize, usize) {
 // regression of one allocation per request raises every phase, the lowest too, so the
 // guard keeps its strength. The budgets assert on the lowest phase, the router's best
 // case, and the median phase is the steady cost printed beside it. The floor itself can
-// move by about one allocation per request for a stretch of time; the arms take turns
-// phase by phase, so such a stretch lands on every arm alike and never on one arm only.
+// move by about one allocation per request for a stretch of time; the arm that reads first
+// alternates by phase, so such a stretch lands on every arm alike and never on one arm only.
 fn phase_counts(
     port: u16,
     rows: &Collect,
@@ -473,9 +482,9 @@ fn phase_counts(
 ) -> Vec<Vec<usize>> {
     let mut counts = vec![Vec::with_capacity(PHASES); arms.len()];
     for phase in 0..PHASES {
-        for (arm, &connection) in arms.iter().enumerate() {
-            let before = recorded + (phase * arms.len() + arm) * REQUESTS;
-            counts[arm].push(count_phase(port, rows, connection, body, before, frames));
+        for (position, arm) in arm_order(phase, arms.len()).into_iter().enumerate() {
+            let before = recorded + (phase * arms.len() + position) * REQUESTS;
+            counts[arm].push(count_phase(port, rows, arms[arm], body, before, frames));
         }
     }
     counts
@@ -736,6 +745,20 @@ fn x169_a_one_step_noise_agrees_and_a_regression_plus_one_never_does() {
     assert!(!agrees(130, 127, 2));
     assert!(!agrees(127, 131, 2));
     assert!(!agrees(131, 127, 2));
+}
+
+#[test]
+fn x202_the_arm_order_alternates_by_phase() {
+    for arms in [2, 3] {
+        for phase in 0..4 {
+            let mut order = arm_order(phase, arms);
+            order.sort_unstable();
+            assert_eq!(order, (0..arms).collect::<Vec<_>>());
+        }
+        assert_ne!(arm_order(0, arms)[0], arm_order(1, arms)[0]);
+        assert_eq!(arm_order(0, arms), arm_order(2, arms));
+        assert_eq!(arm_order(1, arms), arm_order(3, arms));
+    }
 }
 
 #[test]
