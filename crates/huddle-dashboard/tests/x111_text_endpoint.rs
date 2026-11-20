@@ -374,6 +374,41 @@ async fn x111_state_live_and_history_never_hold_the_text() {
     assert!(!frame.contains(CANARY));
 }
 
+#[tokio::test]
+async fn x167_every_admin_answer_says_nosniff() {
+    let r = rig(true).await;
+    let host = format!("127.0.0.1:{}", r.port);
+    for path in [
+        "/huddle-router/state",
+        "/huddle-router/history?view=meta",
+        "/huddle-router/text?capture=999999",
+        "/",
+    ] {
+        let a = request(r.port, "GET", path, &host, "").await;
+        assert!(
+            a.head
+                .to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff"),
+            "{path}: {}",
+            a.head
+        );
+    }
+    let mut stream = TcpStream::connect(("127.0.0.1", r.port))
+        .await
+        .expect("connect");
+    stream
+        .write_all(format!("GET /huddle-router/live HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+        .await
+        .expect("write");
+    let mut chunk = vec![0u8; 262_144];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+        .await
+        .expect("live frame in time")
+        .expect("read");
+    let head = String::from_utf8_lossy(&chunk[..n]).to_ascii_lowercase();
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+}
+
 /// Markup in a prompt reaches the page as JSON text and is put on it with `textContent`, so it
 /// renders as characters and never runs.
 #[tokio::test]

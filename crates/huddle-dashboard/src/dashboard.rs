@@ -13,7 +13,7 @@ use std::time::Duration;
 use http_body_util::BodyExt;
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{
-    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, VARY,
+    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderName, HeaderValue, VARY,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::runtime::Handle;
@@ -443,8 +443,18 @@ impl Dashboard {
         })
     }
 
-    /// The answer for a GET of one of the five paths; any other request is a 404.
+    /// The answer for a GET of one of the five paths, or a 404, with `nosniff` on its head.
     async fn answer(self: &Arc<Self>, req: &Request<Incoming>) -> Response<RespBody> {
+        let mut response = self.route(req).await;
+        response.headers_mut().insert(
+            HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        );
+        response
+    }
+
+    /// Picks the answer for a GET of one of the five paths; any other request is a 404.
+    async fn route(self: &Arc<Self>, req: &Request<Incoming>) -> Response<RespBody> {
         if req.method() != Method::GET {
             return no_such_path();
         }
