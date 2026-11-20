@@ -86,7 +86,7 @@ impl World {
 
     /// The path `/key/zai/<token>` the fake browser received, and the helper's port.
     fn page(&self) -> (u16, String) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let url = loop {
             if let Ok(url) = fs::read_to_string(&self.browser_log)
                 && !url.is_empty()
@@ -153,7 +153,7 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &st
     ));
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
+        .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("timeout");
     let _ = stream.write_all(text.as_bytes());
     let mut raw = Vec::new();
@@ -210,6 +210,19 @@ fn finish(mut child: Child, within: Duration) -> (Option<i32>, String) {
     (child.wait().expect("status").code(), text)
 }
 
+/// The last 60 lines of the temp home's router log, for a setup failure message.
+fn router_log(world: &World) -> String {
+    let path = world.home.root().join(".local/state/huddle/router.log");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return format!("\nrouter.log is unreadable at {}", path.display());
+    };
+    let mut tail: Vec<&str> = text.lines().rev().take(60).collect();
+    tail.reverse();
+    let mut printed = format!("\nrouter.log, last {} lines:\n", tail.len());
+    printed.push_str(&tail.join("\n"));
+    printed
+}
+
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only probes the pid.
     let found = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
@@ -259,8 +272,8 @@ fn e5_setup_waits_for_the_key_and_finishes() {
     assert!(alive(world.pid()));
     let reply = post_key(port, &path, KEY);
     assert_eq!(json(&reply.body)["state"], "ready", "{}", reply.body);
-    let (code, stdout) = finish(child, Duration::from_secs(20));
-    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout) = finish(child, Duration::from_secs(10));
+    assert_eq!(code, Some(0), "{stdout}{}", router_log(&world));
     assert!(stdout.starts_with("zai setup: ready.\n"), "{stdout}");
     assert!(stdout.contains("key: stored"), "{stdout}");
     assert!(!stdout.contains(KEY));
@@ -275,8 +288,8 @@ fn e5_setup_waits_for_the_key_and_finishes() {
 fn e5_server_finishes_setup_after_the_command_left() {
     let upstream = accepting();
     let world = World::new(&upstream).with("HUDDLE_KEY_WAIT_MS", "300");
-    let (code, stdout) = finish(world.spawn_setup(), Duration::from_secs(20));
-    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout) = finish(world.spawn_setup(), Duration::from_secs(10));
+    assert_eq!(code, Some(0), "{stdout}{}", router_log(&world));
     let (port, path) = world.page();
     assert_eq!(
         stdout,
@@ -301,7 +314,7 @@ fn e5_server_finishes_setup_after_the_command_left() {
 fn e5_next_prompt_reports_ready_once() {
     let upstream = accepting();
     let world = World::new(&upstream).with("HUDDLE_KEY_WAIT_MS", "300");
-    finish(world.spawn_setup(), Duration::from_secs(20));
+    finish(world.spawn_setup(), Duration::from_secs(10));
     let (port, path) = world.page();
     let pid = world.pid();
     post_key(port, &path, KEY);
@@ -317,7 +330,7 @@ fn e5_next_prompt_reports_ready_once() {
 fn e5_key_page_confirms_and_counts_down() {
     let upstream = accepting();
     let world = World::new(&upstream).with("HUDDLE_KEY_WAIT_MS", "300");
-    finish(world.spawn_setup(), Duration::from_secs(20));
+    finish(world.spawn_setup(), Duration::from_secs(10));
     let (port, path) = world.page();
     let html = http(port, "GET", &path, &[], "").body;
     assert!(html.contains("Key saved, setup done"), "confirmation");
@@ -340,8 +353,8 @@ fn e5_refused_key_can_be_retried() {
     assert!(alive(world.pid()), "the page stays for another try");
     refuse.store(false, Ordering::SeqCst);
     assert_eq!(json(&post_key(port, &path, KEY).body)["state"], "ready");
-    let (code, stdout) = finish(child, Duration::from_secs(20));
-    assert_eq!(code, Some(0), "{stdout}");
+    let (code, stdout) = finish(child, Duration::from_secs(10));
+    assert_eq!(code, Some(0), "{stdout}{}", router_log(&world));
     assert!(stdout.starts_with("zai setup: ready.\n"), "{stdout}");
 }
 
@@ -349,8 +362,8 @@ fn e5_refused_key_can_be_retried() {
 fn e5_setup_ends_after_the_page_expires() {
     let upstream = accepting();
     let world = World::new(&upstream).with("HUDDLE_KEY_PAGE_LIFE_MS", "1000");
-    let (code, stdout) = finish(world.spawn_setup(), Duration::from_secs(20));
-    assert_eq!(code, Some(6), "{stdout}");
+    let (code, stdout) = finish(world.spawn_setup(), Duration::from_secs(10));
+    assert_eq!(code, Some(6), "{stdout}{}", router_log(&world));
     assert!(stdout.starts_with("zai setup: needs a key.\n"), "{stdout}");
     assert!(
         stdout.ends_with("Or, in a terminal: huddle provider zai\n"),
@@ -368,7 +381,7 @@ fn e5_key_never_leaves_the_keystore_path() {
     let pid = world.pid();
     let reply = post_key(port, &path, KEY);
     assert!(!reply.body.contains(KEY));
-    let (_, stdout) = finish(child, Duration::from_secs(20));
+    let (_, stdout) = finish(child, Duration::from_secs(10));
     assert!(!stdout.contains(KEY));
     assert!(wait_gone(pid, Duration::from_secs(3)));
     let hook = world.prompt_hook();
