@@ -9,12 +9,12 @@ use huddle_config::{env::Env, paths::Paths};
 use huddle_setup::env_file::RouterTarget;
 use huddle_setup::ledger_file;
 use huddle_setup::model_entries::{
-    ModelLedger, RemoveOutcome, apply, earlier_huddle_row, ledger_path, remove,
+    ModelLedger, RemoveOutcome, apply, earlier_huddle_row, equals_pristine, ledger_path, remove,
 };
 use huddle_setup::settings::{apply_proxy, settings_path};
 use huddle_setup::undo::{UndoOutcome, undo};
 use huddle_testkit::temp_home::TempHome;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const OPUS: &str = "claude-opus-5-5";
 
@@ -59,6 +59,27 @@ fn rows(paths: &Paths) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn target(paths: &Paths) -> RouterTarget {
+    RouterTarget {
+        port: 18999,
+        router_url: "http://127.0.0.1:18999".into(),
+        ca_pem: paths
+            .ca_dir
+            .join("huddle-ca.pem")
+            .to_string_lossy()
+            .into_owned(),
+        process_https_proxy: None,
+        ca_error: None,
+    }
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        other => panic!("not an object: {other}"),
+    }
 }
 
 fn ledger(paths: &Paths) -> ModelLedger {
@@ -265,19 +286,8 @@ fn p2_a_users_row_with_the_same_id_is_left_alone() {
 fn p2_uninstall_puts_the_pristine_rows_back_byte_for_byte() {
     let (_home, paths) = fixture();
     let pristine = write_settings(&paths, &pre_ledger_settings());
-    let target = RouterTarget {
-        port: 18999,
-        router_url: "http://127.0.0.1:18999".into(),
-        ca_pem: paths
-            .ca_dir
-            .join("huddle-ca.pem")
-            .to_string_lossy()
-            .into_owned(),
-        process_https_proxy: None,
-        ca_error: None,
-    };
     // The install saves settings.json.pristine with the 0.0.9 rows in it.
-    apply_proxy(&paths, &target).expect("install");
+    apply_proxy(&paths, &target(&paths)).expect("install");
 
     choose(&paths, &["glm-5.4", "glm-5.3-flash"]);
     apply(&paths, zai()).expect("set");
@@ -288,6 +298,57 @@ fn p2_uninstall_puts_the_pristine_rows_back_byte_for_byte() {
     remove(&paths, zai()).expect("remove");
     let ids: Vec<String> = rows(&paths).into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, vec!["my-own"]);
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    assert_eq!(fs::read(settings_path(&paths)).expect("read"), pristine);
+}
+
+#[test]
+fn p7_the_pristine_comparison_still_fails_on_an_unrelated_edit_or_a_relabelled_row() {
+    let pristine = object(pre_ledger_settings());
+    let mut rows_gone = pre_ledger_settings();
+    rows_gone["modelPicker"]["options"]
+        .as_array_mut()
+        .expect("options")
+        .truncate(1);
+    assert!(
+        equals_pristine(&object(rows_gone.clone()), &pristine),
+        "only the huddle-shaped rows are missing"
+    );
+
+    let mut edited = rows_gone.clone();
+    edited["theme"] = json!("light");
+    assert!(
+        !equals_pristine(&object(edited), &pristine),
+        "an unrelated key changed as well"
+    );
+
+    let mut relabelled = pre_ledger_settings();
+    relabelled["modelPicker"]["options"][1]["label"] = json!("My GLM");
+    assert!(
+        !equals_pristine(&object(relabelled), &pristine),
+        "a pristine row relabelled by the user"
+    );
+}
+
+#[test]
+fn p7_a_huddle_shaped_row_deleted_by_hand_comes_back_on_uninstall() {
+    let (_home, paths) = fixture();
+    let pristine = write_settings(&paths, &pre_ledger_settings());
+    apply_proxy(&paths, &target(&paths)).expect("install");
+
+    // The user deletes the 0.0.9 glm-5.3 row by hand; no provider command runs.
+    let mut current = doc(&paths);
+    current["modelPicker"]["options"]
+        .as_array_mut()
+        .expect("options")
+        .remove(1);
+    write_settings(&paths, &current);
+    let ids: Vec<String> = rows(&paths).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, vec!["my-own", "glm-5.3-flash"]);
+
     assert_eq!(
         undo(&paths).expect("undo"),
         UndoOutcome::Restored { exact: true }

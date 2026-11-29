@@ -374,6 +374,10 @@ personal data, a secret split by JSON escapes and a secret split across two bloc
    }
    ```
 
+   The proxy must pass the `Host` header through unchanged, as Caddy does by
+   default; with nginx, add `proxy_set_header Host $host;`. A proxy that
+   rewrites it to `127.0.0.1:4835` makes the model picker answer 403.
+
 3. `huddle remove-dashboard-host huddle.example.com` takes the name back out.
    `huddle router status` lists the hosts.
 

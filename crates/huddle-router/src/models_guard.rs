@@ -122,6 +122,14 @@ mod tests {
         picker_refusal(&method, &map, PORT, &[HUB.to_string(), OTHER.to_string()])
     }
 
+    /// A GET with this Host, judged against this host list.
+    fn get_with_hosts(host: &str, hosts: &[&str]) -> Option<PickerRefusal> {
+        let mut map = HeaderMap::new();
+        map.append("host", HeaderValue::from_str(host).expect("host"));
+        let hosts: Vec<String> = hosts.iter().map(|h| h.to_string()).collect();
+        picker_refusal(&Method::GET, &map, PORT, &hosts)
+    }
+
     /// A POST as the page sends it, with these Host and Origin.
     fn post(host: &str, origin: &str) -> Option<PickerRefusal> {
         verdict(
@@ -355,6 +363,71 @@ mod tests {
                 );
                 assert_eq!(refused, Some(OnlyGetAndPost), "{host} {method}");
             }
+        }
+    }
+
+    #[test]
+    fn p7_an_origin_with_a_path_userinfo_or_trailing_slash_is_wrong_origin() {
+        for origin in [
+            "https://hub.example/",
+            "https://hub.example/path",
+            "https://x@hub.example",
+            "https://x:y@hub.example",
+        ] {
+            assert_eq!(post(HUB, origin), Some(WrongOrigin), "{origin}");
+        }
+        for origin in ["http://127.0.0.1:4999/", "http://x@127.0.0.1:4999"] {
+            assert_eq!(
+                post("127.0.0.1:4999", origin),
+                Some(WrongOrigin),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn p7_a_non_canonical_ipv6_loopback_host_is_wrong_host() {
+        for host in [
+            "[0:0:0:0:0:0:0:1]:4999",
+            "[0000::1]:4999",
+            "[::ffff:127.0.0.1]:4999",
+            "[::1]",
+        ] {
+            assert_eq!(
+                post(host, &format!("http://{host}")),
+                Some(WrongHost),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn p7_a_configured_host_post_without_sec_fetch_site_passes() {
+        let plain = verdict(
+            "POST",
+            &[
+                ("host", HUB.as_bytes()),
+                ("origin", b"https://hub.example"),
+                ("content-type", b"application/json"),
+            ],
+        );
+        assert_eq!(plain, None);
+    }
+
+    #[test]
+    fn p7_an_empty_host_entry_matches_nothing() {
+        assert_eq!(get_with_hosts("", &[""]), Some(WrongHost));
+        assert_eq!(get_with_hosts("", &["", HUB]), Some(WrongHost));
+        assert_eq!(get_with_hosts(HUB, &["", HUB]), None);
+    }
+
+    #[test]
+    fn p7_a_zero_host_list_answers_loopback_only() {
+        for authority in ["127.0.0.1:4999", "localhost:4999", "[::1]:4999"] {
+            assert_eq!(get_with_hosts(authority, &[]), None, "{authority}");
+        }
+        for host in [HUB, "", "127.0.0.1"] {
+            assert_eq!(get_with_hosts(host, &[]), Some(WrongHost), "{host}");
         }
     }
 }

@@ -184,9 +184,10 @@ fn adopt_rows(
     adopted
 }
 
-/// Whether the document equals the pristine copy once the pristine rows an earlier huddle wrote,
-/// and that a provider's remove has since taken out, are left aside: the pristine copy holds them
-/// when they predate every ledger, so the undo puts them back with its bytes.
+/// Whether the document equals the pristine copy once every pristine row in an earlier huddle's
+/// shape that the document no longer holds is left aside, whoever took it out (a provider's
+/// remove or the user by hand): the pristine copy holds such rows when they predate every ledger,
+/// so the undo puts them back with its bytes. Any other difference keeps the answer false.
 pub fn equals_pristine(doc: &Map<String, Value>, pristine: &Map<String, Value>) -> bool {
     let mut kept = pristine.clone();
     let present: Vec<Value> = doc

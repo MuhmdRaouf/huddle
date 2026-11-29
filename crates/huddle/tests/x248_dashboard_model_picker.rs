@@ -211,7 +211,7 @@ fn x248_open_then_tick_puts_the_model_in_settings_and_agents() {
 }
 
 #[test]
-fn x248_a_post_without_origin_or_from_a_dashboard_host_changes_nothing() {
+fn x248_a_post_without_origin_or_to_a_dashboard_host_with_a_port_changes_nothing() {
     let list = fake(200, LIST);
     let daemon = router(&list);
     let root = daemon.home.root();
