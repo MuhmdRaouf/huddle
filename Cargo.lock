@@ -593,6 +593,7 @@ dependencies = [
  "huddle-procs",
  "huddle-router",
  "huddle-sessions",
+ "huddle-setup",
  "huddle-testkit",
  "hyper",
  "hyper-util",

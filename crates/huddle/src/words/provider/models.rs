@@ -16,7 +16,7 @@ use huddle_dashboard::model_list::{KeysFor, ListSource, ModelLists, Trigger, cat
 use huddle_router::dispatch::os_roots;
 use huddle_router::keycache::sources_for;
 use huddle_router::upstream::{IDLE_TIMEOUT, UpstreamClient, UpstreamConfig};
-use huddle_setup::model_pick::{apply_pick, checked_ids};
+use huddle_setup::model_pick::{CheckedIds, PickState, apply_pick, checked_ids};
 
 /// What the user asked the word to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +55,9 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env) -> i32 {
         print_lines(&render(provider, &listed, &picked));
         return 0;
     }
-    let next = match next_choice(provider, &action, current.as_deref()) {
+    let next = match next_choice(provider, &action, current.as_deref())
+        .and_then(|next| checked_ids(provider, &next).map_err(|refused| refused.line(provider)))
+    {
         Ok(next) => next,
         Err(line) => return fail(&line),
     };
@@ -92,7 +94,10 @@ fn next_choice(
         Action::List => Ok(now),
         Action::Add(ids) => {
             let mut next = now;
-            for id in checked_ids(provider, ids).map_err(|refused| refused.line(provider))? {
+            for id in checked_ids(provider, ids)
+                .map_err(|refused| refused.line(provider))?
+                .into_vec()
+            {
                 if next.iter().all(|kept| !same(kept, &id)) {
                     next.push(id);
                 }
@@ -100,7 +105,9 @@ fn next_choice(
             Ok(next)
         }
         Action::Remove(ids) => {
-            let gone = checked_ids(provider, ids).map_err(|refused| refused.line(provider))?;
+            let gone = checked_ids(provider, ids)
+                .map_err(|refused| refused.line(provider))?
+                .into_vec();
             Ok(now
                 .into_iter()
                 .filter(|kept| gone.iter().all(|id| !same(kept, id)))
@@ -108,7 +115,10 @@ fn next_choice(
         }
         Action::Set(ids) => {
             let mut next: Vec<String> = Vec::new();
-            for id in checked_ids(provider, ids).map_err(|refused| refused.line(provider))? {
+            for id in checked_ids(provider, ids)
+                .map_err(|refused| refused.line(provider))?
+                .into_vec()
+            {
                 if next.iter().all(|kept| !same(kept, &id)) {
                     next.push(id);
                 }
@@ -197,14 +207,14 @@ fn pick(
     provider: &'static Provider,
     paths: &Paths,
     current: Option<&[String]>,
-    next: &[String],
+    next: &CheckedIds,
 ) -> i32 {
     let outcome = apply_pick(paths, provider, current, next);
-    if outcome.failed && !outcome.set_up {
+    if outcome.state == PickState::SaveFailed {
         return fail(&outcome.lines.join("\n"));
     }
     print_lines(&outcome.lines);
-    if outcome.failed { 1 } else { 0 }
+    if outcome.state.failed() { 1 } else { 0 }
 }
 
 fn print_lines(lines: &[String]) {

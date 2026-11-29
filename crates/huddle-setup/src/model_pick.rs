@@ -29,20 +29,51 @@ impl IdRefused {
     }
 }
 
-/// What applying a pick did. `lines` are the lines to show, in order. `set_up` is whether the
-/// provider is enabled; it is false too when the choice could not be saved, the one failure
-/// that comes before that check.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Ids that passed `checked_ids`, each as the provider's own id. Only `checked_ids` builds one,
+/// so `apply_pick` never stores an id that was not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedIds(Vec<String>);
+
+impl CheckedIds {
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+
+    pub fn into_vec(self) -> Vec<String> {
+        self.0
+    }
+}
+
+/// Where a pick ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickState {
+    /// The pick is stored, and `/model` and the agent files follow it.
+    Applied,
+    /// The pick is stored only: the provider is not set up, so its setup applies it.
+    NotSetUp,
+    /// The pick could not be stored; nothing changed.
+    SaveFailed,
+    /// The pick is stored, but settings.json or the agent files could not follow it.
+    ApplyFailed,
+}
+
+impl PickState {
+    pub fn failed(self) -> bool {
+        matches!(self, PickState::SaveFailed | PickState::ApplyFailed)
+    }
+}
+
+/// What applying a pick did. `lines` are the lines to show, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickOutcome {
+    pub state: PickState,
     pub lines: Vec<String>,
     pub changed: bool,
-    pub failed: bool,
-    pub set_up: bool,
 }
 
 /// Checks every id as models.toml does and against the lane's prefixes, and gives each as the
 /// provider's own id (`glm-5.4[1m]` is stored as `glm-5.4`). A refused id is named by its place.
-pub fn checked_ids(provider: &Provider, ids: &[String]) -> Result<Vec<String>, IdRefused> {
+pub fn checked_ids(provider: &Provider, ids: &[String]) -> Result<CheckedIds, IdRefused> {
     let mut out = Vec::new();
     for (place, id) in ids.iter().enumerate() {
         if !safe_id(id) || !claims(provider, id) {
@@ -50,7 +81,7 @@ pub fn checked_ids(provider: &Provider, ids: &[String]) -> Result<Vec<String>, I
         }
         out.push(info_of(provider, id).id);
     }
-    Ok(out)
+    Ok(CheckedIds(out))
 }
 
 /// Whether a typed id is safe to store and to name a file by: the whole id is at most 128 bytes,
@@ -73,29 +104,30 @@ pub fn apply_pick(
     paths: &Paths,
     provider: &'static Provider,
     current: Option<&[String]>,
-    next: &[String],
+    next: &CheckedIds,
 ) -> PickOutcome {
+    let next = next.as_slice();
     let before: Vec<String> = models_for(provider, current)
         .into_iter()
         .map(|model| model.id)
         .collect();
     if let Err(error) = models_file::set_chosen(&paths.config_dir, provider.id, next) {
         return PickOutcome {
+            state: PickState::SaveFailed,
             lines: vec![format!("could not save the choice: {error}")],
-            failed: true,
-            ..PickOutcome::default()
+            changed: false,
         };
     }
     let enabled = huddle_config::providers_file::read_enabled(&paths.config_dir, &[provider.id])
         .unwrap_or_default();
     if enabled.iter().all(|id| id != provider.id) {
         return PickOutcome {
+            state: PickState::NotSetUp,
             lines: vec![format!(
                 "{} is not set up; {}setup shows the pick in /model.",
                 provider.id, provider.slash
             )],
             changed: before != next,
-            ..PickOutcome::default()
         };
     }
     let mut lines = Vec::new();
@@ -130,10 +162,13 @@ pub fn apply_pick(
         lines.push("Restart Claude Code to see the change in /model.".to_owned());
     }
     PickOutcome {
+        state: if failed {
+            PickState::ApplyFailed
+        } else {
+            PickState::Applied
+        },
         lines,
         changed,
-        failed,
-        set_up: true,
     }
 }
 
@@ -152,6 +187,10 @@ mod tests {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
 
+    fn checked(ids: &[String]) -> CheckedIds {
+        checked_ids(kimi(), ids).expect("checked")
+    }
+
     fn paths_of(home: &TempHome) -> Paths {
         let root = home.root().to_string_lossy().into_owned();
         Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths")
@@ -164,11 +203,9 @@ mod tests {
         huddle_config::providers_file::set_enabled(&paths.config_dir, "kimi", true)
             .expect("enable");
         let next = strings(&["kimi-k3", "kimi-k9"]);
-        let outcome = apply_pick(&paths, kimi(), None, &next);
-        assert!(
-            outcome.set_up && outcome.changed && !outcome.failed,
-            "{outcome:?}"
-        );
+        let outcome = apply_pick(&paths, kimi(), None, &checked(&next));
+        assert_eq!(outcome.state, PickState::Applied, "{outcome:?}");
+        assert!(outcome.changed, "{outcome:?}");
         assert_eq!(
             huddle_config::models_file::chosen(&paths.config_dir, "kimi").expect("models"),
             Some(next.clone())
@@ -189,8 +226,9 @@ mod tests {
             Some("Restart Claude Code to see the change in /model.")
         );
 
-        let again = apply_pick(&paths, kimi(), Some(&next), &next);
-        assert!(again.set_up && !again.changed && !again.failed, "{again:?}");
+        let again = apply_pick(&paths, kimi(), Some(&next), &checked(&next));
+        assert_eq!(again.state, PickState::Applied, "{again:?}");
+        assert!(!again.changed, "{again:?}");
         assert!(
             again.lines.iter().all(|l| !l.starts_with("Restart")),
             "{again:?}"
@@ -202,8 +240,8 @@ mod tests {
         let home = TempHome::new();
         let paths = paths_of(&home);
         let next = strings(&["kimi-k9"]);
-        let outcome = apply_pick(&paths, kimi(), None, &next);
-        assert!(!outcome.set_up && !outcome.failed, "{outcome:?}");
+        let outcome = apply_pick(&paths, kimi(), None, &checked(&next));
+        assert_eq!(outcome.state, PickState::NotSetUp, "{outcome:?}");
         assert_eq!(
             outcome.lines,
             strings(&["kimi is not set up; /huddle:kimi:setup shows the pick in /model."])
@@ -230,7 +268,7 @@ mod tests {
         assert!(!line.contains(pasted));
         let zai = provider_by_id("zai").expect("zai");
         assert_eq!(
-            checked_ids(zai, &strings(&["glm-5.4[1m]"])),
+            checked_ids(zai, &strings(&["glm-5.4[1m]"])).map(CheckedIds::into_vec),
             Ok(strings(&["glm-5.4"]))
         );
     }
@@ -239,8 +277,8 @@ mod tests {
     fn x244_claude_ids_are_never_claimed() {
         for provider in providers() {
             assert_eq!(
-                checked_ids(provider, &strings(&["claude-sonnet-4"])),
-                Err(IdRefused { place: 1 }),
+                checked_ids(provider, &strings(&["claude-sonnet-4"])).err(),
+                Some(IdRefused { place: 1 }),
                 "{}",
                 provider.id
             );
@@ -256,5 +294,17 @@ mod tests {
         assert!(!safe_id(&over));
         let refused = checked_ids(kimi(), &strings(&["kimi-k3", &over])).expect_err("refused");
         assert!(!refused.line(kimi()).contains(&over));
+    }
+
+    #[test]
+    fn x246_a_choice_that_cannot_be_saved_is_save_failed() {
+        let home = TempHome::new();
+        let paths = paths_of(&home);
+        std::fs::create_dir_all(paths.config_dir.parent().expect("parent")).expect("parent");
+        std::fs::write(&paths.config_dir, "a file where the folder goes").expect("block");
+        let outcome = apply_pick(&paths, kimi(), None, &checked(&strings(&["kimi-k9"])));
+        assert_eq!(outcome.state, PickState::SaveFailed, "{outcome:?}");
+        assert!(outcome.state.failed());
+        assert!(outcome.lines[0].starts_with("could not save the choice: "));
     }
 }

@@ -8,10 +8,11 @@ use std::io;
 use std::net::TcpListener;
 use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use huddle_catalog::providers::provider_ids;
+use huddle_catalog::models::claims;
+use huddle_catalog::providers::{Provider, provider_ids};
 use huddle_config::atomic::write_atomic;
 use huddle_config::capture::CaptureSettings;
 use huddle_config::clock::{iso_utc_ms, now_ms};
@@ -23,6 +24,10 @@ use huddle_config::providers_file::read_enabled;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::history_cache::HistoryLimit;
+use huddle_dashboard::model_list::{ModelLists, catalog_list_urls};
+use huddle_dashboard::model_pick_answer::{
+    ModelPicker, PickDone, PickPath, PickResult, PickState as AnswerState,
+};
 use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
 use huddle_history::History;
 use huddle_mcp::{HistoryPermit, Machine};
@@ -34,6 +39,7 @@ use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
 use huddle_router::health::FdGauge;
 use huddle_router::keycache::sources_for;
 use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
+use huddle_setup::model_pick::{PickState, apply_pick, checked_ids, safe_id};
 use tokio::sync::{mpsc, watch};
 
 use crate::capture_boot;
@@ -920,8 +926,8 @@ pub fn history_wiring() -> HistoryWiring {
     }
 }
 
-/// The handler for the page, the state, the live feed and the history: the dashboard over the
-/// router's live state, its upstream client and its provider list. Feeds end when the router
+/// The handler for the page, the state, the live feed, the history and the model picker: the
+/// dashboard over the router's live state, its upstream client and its provider list. Feeds end when the router
 /// leaves Serving, and finished requests are credited off the request path.
 fn admin_handler(
     router: &Arc<Router>,
@@ -932,14 +938,16 @@ fn admin_handler(
 ) -> Handler {
     let tunnels = router.tunnels();
     inputs.connections = Arc::new(move || tunnels.count());
-    let quota = QuotaFetcher::new(
-        router.client(),
-        {
-            let (env, paths) = (env.clone(), paths.clone());
-            Arc::new(move |provider| sources_for(provider, &env, &paths))
-        },
-        catalog_urls(env),
-    );
+    let keys_for: huddle_dashboard::quota::KeysFor = {
+        let (env, paths) = (env.clone(), paths.clone());
+        Arc::new(move |provider| sources_for(provider, &env, &paths))
+    };
+    let quota = QuotaFetcher::new(router.client(), Arc::clone(&keys_for), catalog_urls(env));
+    let picker = ModelPicker {
+        lists: ModelLists::new(router.client(), keys_for, catalog_list_urls(env)),
+        paths: paths.clone(),
+        pick: Arc::new(SetupPick::default()),
+    };
     let providers = {
         let router = Arc::clone(router);
         Arc::new(move || router.providers())
@@ -948,10 +956,53 @@ fn admin_handler(
         Dashboard::new(router.live(), inputs, providers)
             .with_history_limit(Arc::clone(history_limit))
             .with_quota(quota)
+            .with_model_picker(picker)
             .ending_with(router.connections().phase_signal()),
     );
     dashboard.credit_after_finishes();
     dashboard.handler()
+}
+
+/// The dashboard's pick path: the id rule and `apply_pick`, the ones the `models` command uses.
+/// One pick runs at a time: settings.json and the agent files are written through temp names
+/// that are unique per process, not per thread.
+#[derive(Default)]
+pub struct SetupPick {
+    one_at_a_time: Mutex<()>,
+}
+
+impl PickPath for SetupPick {
+    fn listable(&self, provider: &'static Provider, id: &str) -> bool {
+        safe_id(id) && claims(provider, id)
+    }
+
+    fn pick(
+        &self,
+        paths: &Paths,
+        provider: &'static Provider,
+        current: Option<&[String]>,
+        ids: &[String],
+    ) -> PickResult {
+        let _turn = self
+            .one_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let next = match checked_ids(provider, ids) {
+            Ok(next) => next,
+            Err(refused) => return PickResult::Refused(refused.line(provider)),
+        };
+        let outcome = apply_pick(paths, provider, current, &next);
+        PickResult::Done(PickDone {
+            state: match outcome.state {
+                PickState::Applied => AnswerState::Applied,
+                PickState::NotSetUp => AnswerState::NotSetUp,
+                PickState::SaveFailed => AnswerState::SaveFailed,
+                PickState::ApplyFailed => AnswerState::ApplyFailed,
+            },
+            changed: outcome.changed,
+            lines: outcome.lines,
+        })
+    }
 }
 
 /// The wrapper that mounts `/mcp` on the router's forward handler. The token is made here, and

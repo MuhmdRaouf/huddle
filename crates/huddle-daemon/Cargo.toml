@@ -15,6 +15,7 @@ huddle-mcp.workspace = true
 huddle-procs.workspace = true
 huddle-router.workspace = true
 huddle-sessions.workspace = true
+huddle-setup.workspace = true
 tokio.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

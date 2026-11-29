@@ -28,6 +28,7 @@ use crate::live_view::{
     self, JobRow, ProcessUsage, SessionsReading, Snapshot, SnapshotInputs, Supervision, Wiring,
     WiringState,
 };
+use crate::model_pick_answer::ModelPicker;
 use crate::quota::QuotaFetcher;
 use crate::text_answer::{self, TextReads};
 use huddle_catalog::providers::providers;
@@ -38,8 +39,8 @@ use huddle_router::connect::Phase;
 use huddle_router::live::{LaneMeta, LiveState};
 use huddle_router::rows::RecentRow;
 use huddle_router::server::{
-    HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
-    full_body, json_answer,
+    HISTORY_PATH, Handler, LIVE_PATH, MODELS_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH,
+    anthropic_error, full_body, json_answer,
 };
 use huddle_sessions::{Session, Worktree};
 
@@ -248,6 +249,8 @@ pub struct Dashboard {
     enabled: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Asks each set-up provider for its quota while a page is open.
     quota: Option<Arc<QuotaFetcher>>,
+    /// Lists a provider's models and saves the pick; without it the models path is a 404.
+    model_picker: Option<ModelPicker>,
     /// The server's drain: the live feed ends once it starts, and the page reconnects to the
     /// router that took over.
     drain: Option<watch::Receiver<Phase>>,
@@ -339,6 +342,7 @@ impl Dashboard {
             text_reads: TextReads::default(),
             enabled,
             quota: None,
+            model_picker: None,
             drain: None,
             feeds: Mutex::new(VecDeque::new()),
             history_cache: Arc::default(),
@@ -452,6 +456,12 @@ impl Dashboard {
         self
     }
 
+    /// Answers the models path: a GET lists a provider's models, a POST saves the pick.
+    pub fn with_model_picker(mut self, picker: ModelPicker) -> Dashboard {
+        self.model_picker = Some(picker);
+        self
+    }
+
     /// Takes the permits of history reads from `limit`, which other readers of the history in
     /// this process share.
     pub fn with_history_limit(mut self, limit: Arc<HistoryLimit>) -> Dashboard {
@@ -466,17 +476,21 @@ impl Dashboard {
     }
 
     /// The handler the router entry serves the page, the state, the live feed, the history and the text
-    /// with: it answers a GET of each of those paths and nothing else.
+    /// with: it answers a GET of each of those paths, and a GET or POST of the models path.
     pub fn handler(self: Arc<Self>) -> Handler {
         Arc::new(move |req: Request<Incoming>| {
             let dashboard = Arc::clone(&self);
-            Box::pin(async move { dashboard.answer(&req).await })
+            Box::pin(async move { dashboard.answer(req).await })
         })
     }
 
-    /// The answer for a GET of one of the five paths, or a 404, with `nosniff` on its head.
-    async fn answer(self: &Arc<Self>, req: &Request<Incoming>) -> Response<RespBody> {
-        let mut response = self.route(req).await;
+    /// The answer for one of the paths, or a 404, with `nosniff` on its head.
+    async fn answer(self: &Arc<Self>, req: Request<Incoming>) -> Response<RespBody> {
+        let mut response = if req.uri().path() == MODELS_PATH {
+            self.models_route(req).await
+        } else {
+            self.route(&req).await
+        };
         response.headers_mut().insert(
             HeaderName::from_static("x-content-type-options"),
             HeaderValue::from_static("nosniff"),
@@ -508,6 +522,20 @@ impl Dashboard {
                 )
                 .await
             }
+            _ => no_such_path(),
+        }
+    }
+
+    /// The models path, reached only through the router entry's guard: a GET lists, a POST
+    /// saves. Any other method, or no picker, is a 404.
+    async fn models_route(&self, req: Request<Incoming>) -> Response<RespBody> {
+        let Some(picker) = &self.model_picker else {
+            return no_such_path();
+        };
+        let enabled = (self.enabled)();
+        match *req.method() {
+            Method::GET => picker.list(req.uri().query(), &enabled).await,
+            Method::POST => picker.save(req.into_body(), &enabled).await,
             _ => no_such_path(),
         }
     }
