@@ -14,6 +14,7 @@ use huddle_config::paths::Paths;
 use huddle_procs::detached::{DetachSpec, start_detached_with_input};
 use huddle_procs::live::is_alive;
 
+use super::browser::{Browser, SystemBrowser};
 use super::key_page::{random_hex, read_record, record_path};
 
 /// How long the helper has to write its record.
@@ -52,7 +53,8 @@ pub fn open(
     start_detached_with_input(&spec, input.as_bytes()).ok()?;
     let port = wait_for_port(paths, provider)?;
     let url = format!("http://127.0.0.1:{port}/key/{}/{token}", provider.id);
-    browse(env, &url);
+    // A browser that does not start is ignored: the link is printed too.
+    SystemBrowser { env }.open(&url);
     Some(url)
 }
 
@@ -114,24 +116,4 @@ fn wait_for_port(paths: &Paths, provider: &Provider) -> Option<u16> {
         sleep(Duration::from_millis(20));
     }
     None
-}
-
-/// Hands the link to the browser command; a failure to open it is ignored, since the link is
-/// printed too. `HUDDLE_BROWSER` replaces `open` / `xdg-open`.
-fn browse(env: &Env, url: &str) {
-    let default = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let program = env
-        .get("HUDDLE_BROWSER")
-        .filter(|value| !value.is_empty())
-        .unwrap_or(default);
-    let _ = Command::new(program)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
 }

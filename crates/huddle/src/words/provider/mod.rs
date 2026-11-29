@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod checklist;
 pub mod finish;
 pub mod guide;
@@ -34,7 +35,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         "key-page" if rest.is_empty() => key_page::run(provider, env),
         "setup" => setup::run(provider, env),
         "remove" => remove::run(provider, env),
-        "models" => models::run(provider, rest, env, guide::on_terminal()),
+        "models" => models::run(provider, rest, env, models::Terminal::now()),
         "usage" => usage::run(provider, env),
         _ => unknown_action(provider.id),
     }

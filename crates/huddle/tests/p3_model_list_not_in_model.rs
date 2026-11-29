@@ -44,7 +44,7 @@ fn settings(home: &TempHome) -> PathBuf {
 
 /// The listing's lines, after checking it ran cleanly.
 fn listing(home: &TempHome, url: &str) -> Vec<String> {
-    let out = huddle(home, &["provider", "zai", "models"], url);
+    let out = huddle(home, &["provider", "zai", "models", "--no-open"], url);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     stdout.lines().map(str::to_owned).collect()

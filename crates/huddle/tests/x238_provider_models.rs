@@ -63,7 +63,11 @@ fn chosen(home: &TempHome) -> Option<Vec<String>> {
 fn x238_models_lists_the_live_list() {
     let home = TempHome::new();
     let fake = fake_list(200, LIST);
-    let out = huddle(&home, &["provider", "kimi", "models"], &fake.url());
+    let out = huddle(
+        &home,
+        &["provider", "kimi", "models", "--no-open"],
+        &fake.url(),
+    );
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     assert!(
@@ -86,7 +90,11 @@ fn x238_models_lists_the_live_list() {
 #[test]
 fn x238_a_dead_upstream_lists_built_in() {
     let home = TempHome::new();
-    let out = huddle(&home, &["provider", "kimi", "models"], &dead_url());
+    let out = huddle(
+        &home,
+        &["provider", "kimi", "models", "--no-open"],
+        &dead_url(),
+    );
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     assert!(
@@ -185,7 +193,11 @@ fn x238_remove_the_last_leaves_none() {
     assert!(!agent(&home, "kimi-k3").exists());
     let json = fs::read_to_string(settings(&home)).unwrap_or_default();
     assert!(!json.contains("kimi-"), "{json}");
-    let listing = huddle(&home, &["provider", "kimi", "models"], &dead_url());
+    let listing = huddle(
+        &home,
+        &["provider", "kimi", "models", "--no-open"],
+        &dead_url(),
+    );
     let listed = text(&listing.stdout);
     assert!(listed.contains("[ ] kimi-k3  Kimi K3\n"), "{listed}");
     assert!(!listed.contains("[x]"), "{listed}");
@@ -226,8 +238,16 @@ fn x238_the_key_never_reaches_stdout_or_stderr() {
     let fake = fake_list(200, LIST);
     let refusing = fake_list(401, "{}");
     let runs = [
-        huddle(&home, &["provider", "kimi", "models"], &fake.url()),
-        huddle(&home, &["provider", "kimi", "models"], &refusing.url()),
+        huddle(
+            &home,
+            &["provider", "kimi", "models", "--no-open"],
+            &fake.url(),
+        ),
+        huddle(
+            &home,
+            &["provider", "kimi", "models", "--no-open"],
+            &refusing.url(),
+        ),
         huddle(
             &home,
             &["provider", "kimi", "models", "add", KEY],

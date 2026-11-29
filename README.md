@@ -111,7 +111,7 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 | MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage`, `/huddle:minimax:models` |
 | Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
 
-`/huddle:<p>:models` lists the provider's models and marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it; `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Each model shows under its name, such as `GLM 5.3 Flash`; a label you gave a row yourself stays. Restart Claude Code to see it.
+`/huddle:<p>:models` lists the provider's models and marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it. It also opens the dashboard's tick list for that provider in your browser, at `http://127.0.0.1:<port>/#providers?provider=<p>`; when no browser opens, it prints that link. `huddle provider <p> models --no-open` prints the list only. `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Each model shows under its name, such as `GLM 5.3 Flash`; a label you gave a row yourself stays. Restart Claude Code to see it.
 In a terminal, `huddle provider <p> models` is a checkbox list: up/down or j/k move, space ticks, enter saves like `set`, esc or q leaves without change.
 
 `setup` checks the key with the provider, enables the lane, starts the router and
@@ -310,7 +310,8 @@ It shows:
   Failing, Needs a fix, Not set up), plan windows or balance with the reset,
   requests, errors by cause, first-token time, tokens, API price, models,
   agents and next step. A row opens the key, lane, `/model` entries and
-  commands. Its Models list, read when the row opens, ticks which models
+  commands, and `#providers?provider=<p>` opens that provider's row. Its
+  Models list, read when the row opens, ticks which models
   `/model` shows; a tick saves at once, and Claude Code shows it after a
   restart. The picker works on this machine only (`127.0.0.1`, `localhost` or
   `[::1]`); opened through a dashboard host, it says to pick on this machine or

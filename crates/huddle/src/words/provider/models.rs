@@ -1,7 +1,9 @@
 //! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models with the
 //! picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
 //! the pick in models.toml, then makes `/model` and the agent files follow it at once. The list is asked here, in the CLI process, never through the router.
-//! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`.
+//! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`; with
+//! stdout not a terminal (how `/huddle:<p>:models` runs it in Claude Code) it prints the list and
+//! opens the dashboard's tick list for the provider in the browser, unless `--no-open`.
 //! An id is never echoed: it may be a pasted key.
 
 use std::io::Write;
@@ -12,7 +14,7 @@ use huddle_catalog::prices::price_of;
 use huddle_catalog::providers::Provider;
 use huddle_config::env::Env;
 use huddle_config::models_file;
-use huddle_config::paths::Paths;
+use huddle_config::paths::{Paths, router_port};
 use huddle_dashboard::model_list::{KeysFor, ListSource, ModelLists, Trigger, catalog_list_urls};
 use huddle_router::dispatch::os_roots;
 use huddle_router::keycache::sources_for;
@@ -21,7 +23,64 @@ use huddle_setup::model_pick::{CheckedIds, PickState, apply_pick, checked_ids};
 use huddle_setup::settings::{load_doc, settings_path};
 use serde_json::{Map, Value};
 
+use super::browser::{Browser, SystemBrowser};
 use super::checklist::{self, Picked, Row};
+
+/// Which ends of the word are a terminal, read once by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Terminal {
+    pub stdin: bool,
+    pub stdout: bool,
+}
+
+impl Terminal {
+    /// Stdin and stdout of this process.
+    pub fn now() -> Terminal {
+        // SAFETY: isatty only reads the state of the given descriptor.
+        unsafe {
+            Terminal {
+                stdin: libc::isatty(0) == 1,
+                stdout: libc::isatty(1) == 1,
+            }
+        }
+    }
+}
+
+/// How the bare word shows the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Show {
+    /// Both ends a terminal: the checkbox list.
+    Checkboxes,
+    /// The printed list only.
+    Print,
+    /// The printed list, then the dashboard's tick list in the browser.
+    PrintAndOpen,
+}
+
+/// `--no-open` always prints only. Otherwise a terminal on both ends gets the checkbox list, and
+/// a stdout that is not a terminal gets the tick list opened too.
+fn show(terminal: Terminal, no_open: bool) -> Show {
+    match (no_open, terminal.stdin && terminal.stdout, terminal.stdout) {
+        (true, _, _) => Show::Print,
+        (false, true, _) => Show::Checkboxes,
+        (false, false, false) => Show::PrintAndOpen,
+        (false, false, true) => Show::Print,
+    }
+}
+
+/// The dashboard's Providers page with `provider`'s drawer open, on the router's port.
+fn tick_list_url(port: u16, provider: &str) -> String {
+    format!("http://127.0.0.1:{port}/#providers?provider={provider}")
+}
+
+/// Opens the tick list and says so; a browser that does not start leaves the link to open.
+fn open_line(browser: &dyn Browser, url: &str) -> String {
+    if browser.open(url) {
+        format!("opened in your browser: {url}")
+    } else {
+        format!("open in your browser: {url}")
+    }
+}
 
 /// What the user asked the word to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +128,9 @@ struct ListRow {
     state: RowState,
 }
 
-/// `terminal` is whether stdin and stdout are both a terminal, decided by the caller.
-pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: bool) -> i32 {
-    let Some(action) = parse(args) else {
+/// `terminal` is decided by the caller.
+pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Terminal) -> i32 {
+    let Some((action, no_open)) = parse(args) else {
         return usage(provider.id);
     };
     let paths = match Paths::from_env(env) {
@@ -91,7 +150,8 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: bo
         let written = written_ids(provider, &paths);
         let rows = list_rows(provider, &listed, &picked, written.as_deref());
         let lines = render(provider, &listed, &rows);
-        if terminal {
+        let show = show(terminal, no_open);
+        if show == Show::Checkboxes {
             print_lines(&lines[..1]);
             return match checklist::run(rows.iter().map(checkbox).collect()) {
                 Picked::Save(ids) => apply(provider, &paths, current.as_deref(), &Action::Set(ids)),
@@ -106,6 +166,17 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: bo
             };
         }
         print_lines(&lines);
+        if show == Show::PrintAndOpen {
+            match router_port(env) {
+                Ok(port) => print_lines(&[open_line(
+                    &SystemBrowser { env },
+                    &tick_list_url(port, provider.id),
+                )]),
+                Err(error) => {
+                    let _ = writeln!(std::io::stderr(), "{error}");
+                }
+            }
+        }
         return 0;
     }
     apply(provider, &paths, current.as_deref(), &action)
@@ -137,16 +208,18 @@ fn checkbox(row: &ListRow) -> Row {
     }
 }
 
-/// `[]` lists; `add`/`remove` take one id or more; `set` takes any number, none included.
-fn parse(args: &[String]) -> Option<Action> {
+/// `[]` lists and `[--no-open]` lists without the browser (the second value);
+/// `add`/`remove` take one id or more; `set` takes any number, none included.
+fn parse(args: &[String]) -> Option<(Action, bool)> {
     let Some((word, ids)) = args.split_first() else {
-        return Some(Action::List);
+        return Some((Action::List, false));
     };
     let ids = ids.to_vec();
     match word.as_str() {
-        "add" if !ids.is_empty() => Some(Action::Add(ids)),
-        "remove" if !ids.is_empty() => Some(Action::Remove(ids)),
-        "set" => Some(Action::Set(ids)),
+        "--no-open" if ids.is_empty() => Some((Action::List, true)),
+        "add" if !ids.is_empty() => Some((Action::Add(ids), false)),
+        "remove" if !ids.is_empty() => Some((Action::Remove(ids), false)),
+        "set" => Some((Action::Set(ids), false)),
         _ => None,
     }
 }
@@ -380,6 +453,7 @@ fn usage(provider: &str) -> i32 {
         "huddle provider {provider} models: unknown action (not shown, in case it is a key).
 
   huddle provider {provider} models                 list the models; [x] is in /model unless marked
+  huddle provider {provider} models --no-open       list them without opening the dashboard
   huddle provider {provider} models add <id>...     show these too
   huddle provider {provider} models remove <id>...  stop showing these
   huddle provider {provider} models set <id>...     show exactly these
@@ -599,10 +673,72 @@ mod tests {
             next_choice(kimi(), &set, Some(&strings(&["kimi-k3"]))),
             Ok(strings(&["kimi-k2.6", "kimi-k9"]))
         );
-        assert_eq!(parse(&strings(&["set"])), Some(Action::Set(Vec::new())));
+        assert_eq!(
+            parse(&strings(&["set"])),
+            Some((Action::Set(Vec::new()), false))
+        );
         assert_eq!(parse(&strings(&["add"])), None);
         let zai = provider_by_id("zai").expect("zai");
         let add = Action::Add(strings(&["glm-5.4[1m]"]));
         assert_eq!(next_choice(zai, &add, None), Ok(strings(&["glm-5.4"])));
+    }
+
+    #[test]
+    fn p5_no_open_lists_only_and_takes_no_other_word() {
+        assert_eq!(parse(&[]), Some((Action::List, false)));
+        assert_eq!(parse(&strings(&["--no-open"])), Some((Action::List, true)));
+        assert_eq!(parse(&strings(&["--no-open", "kimi-k3"])), None);
+        assert_eq!(
+            parse(&strings(&["add", "--no-open"])).map(|p| p.1),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn p5_only_a_stdout_off_a_terminal_opens_the_tick_list() {
+        let at = |stdin, stdout| Terminal { stdin, stdout };
+        assert_eq!(show(at(true, true), false), Show::Checkboxes);
+        assert_eq!(show(at(false, false), false), Show::PrintAndOpen);
+        assert_eq!(show(at(true, false), false), Show::PrintAndOpen);
+        assert_eq!(show(at(false, true), false), Show::Print);
+        for (stdin, stdout) in [(true, true), (false, false), (true, false), (false, true)] {
+            assert_eq!(show(at(stdin, stdout), true), Show::Print);
+        }
+    }
+
+    /// A browser that records the links it is handed and answers `starts`.
+    struct FakeBrowser {
+        starts: bool,
+        handed: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Browser for FakeBrowser {
+        fn open(&self, url: &str) -> bool {
+            self.handed.borrow_mut().push(url.to_owned());
+            self.starts
+        }
+    }
+
+    #[test]
+    fn p5_the_tick_list_link_names_the_port_and_provider() {
+        let url = tick_list_url(48123, "zai");
+        assert_eq!(url, "http://127.0.0.1:48123/#providers?provider=zai");
+        let started = FakeBrowser {
+            starts: true,
+            handed: Default::default(),
+        };
+        assert_eq!(
+            open_line(&started, &url),
+            "opened in your browser: http://127.0.0.1:48123/#providers?provider=zai"
+        );
+        assert_eq!(*started.handed.borrow(), vec![url.clone()]);
+        let missing = FakeBrowser {
+            starts: false,
+            handed: Default::default(),
+        };
+        assert_eq!(
+            open_line(&missing, &url),
+            "open in your browser: http://127.0.0.1:48123/#providers?provider=zai"
+        );
     }
 }

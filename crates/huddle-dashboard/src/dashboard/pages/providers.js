@@ -47,7 +47,12 @@ const priceCell=x=>x.cost==null?(x.n&&!HP.lane?checking():NA):costCell({cost_usd
 const servedCell=x=>{const m=x.models.length||x.nModels;return `${m} model${m===1?'':'s'}${x.built?'':` · ${x.nAgents} agent${x.nAgents===1?'':'s'}`}`};
 const provStat=()=>liveRange()?'':HP.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:HP.lane?'':`<div class="legendrow">${checking()}</div>`;
 const errSplit=r=>{const e=r.filter(x=>x.err).sort((a,b)=>b.err-a.err);return e.length?e.slice(0,3).map(x=>`${esc(x.name)} ${x.err.toLocaleString('en-US')}`).join(' · '):'no errors'};
-PAGES.providers={title:'Providers',after:loadProviders,body:()=>head('Providers','Where your model requests go, and what each provider still needs.',reg('provn',()=>PL.rows.length?`<span class="note">${provSetUp()}/${provTotal()} set up</span>`:''))+reg('pstat',provStat)+
+/* #providers?provider=<p> (the link /huddle:<p>:models opens): the query goes at once, and that provider's drawer opens
+   once the provider list is in; each refresh of the page checks again */
+let PDEEP=null;
+function provDeep(){const id=new URLSearchParams(location.hash.split('?')[1]||'').get('provider');if(id!=null){PDEEP=id;history.replaceState(null,'','#providers')}
+ if(PDEEP==null||PL.state!=='ready')return;const k=PDEEP;PDEEP=null;if(provRows().some(p=>p.id===k))setTimeout(()=>openDrawer('provider:'+k))}
+PAGES.providers={title:'Providers',after:()=>{loadProviders();provDeep()},body:()=>head('Providers','Where your model requests go, and what each provider still needs.',reg('provn',()=>PL.rows.length?`<span class="note">${provSetUp()}/${provTotal()} set up</span>`:''))+reg('pstat',()=>{provDeep();return provStat()})+
  `<div class="card kpis k3">${reg('provk',()=>{const r=provRows(),n=sum(r.map(x=>x.n)),e=sum(r.map(x=>x.err));return kpiGrid([
   {k:'Set up',v:PL.rows.length?provSetUp():'—',small:PL.rows.length?`of ${provTotal()}`:'',d:PL.rows.length?'with a key and a lane':'Checking…'},
   {k:'Requests',v:n.toLocaleString('en-US'),d:`in ${rangeText()}, every provider`},
