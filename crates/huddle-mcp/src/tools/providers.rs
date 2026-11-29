@@ -59,8 +59,8 @@ pub fn providers(sources: &dyn Sources) -> ProvidersAnswer {
             name: setup.display.to_string(),
             lane: setup.lane,
             key_present: setup.key_present,
-            models: setup.models.iter().map(|id| id.to_string()).collect(),
-            agents: setup.agents.iter().map(|id| id.to_string()).collect(),
+            models: setup.models,
+            agents: setup.agents,
         })
         .collect();
     ProvidersAnswer { providers }
@@ -289,7 +289,10 @@ mod tests {
                         slash: provider.slash,
                         lane: *id != "kimi",
                         key_present: true,
-                        models: vec![provider.main.id],
+                        models: huddle_catalog::models::newest(provider)
+                            .map(|m| m.id.to_string())
+                            .into_iter()
+                            .collect(),
                         agents: Vec::new(),
                     }
                 })

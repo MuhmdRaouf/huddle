@@ -307,7 +307,7 @@ fn m3_providers_never_carry_a_key() {
     huddle_config::providers_file::set_enabled(&paths.config_dir, "zai", true).unwrap();
     let agents = paths.claude_dir.join("agents");
     std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(agents.join("glm-5.3.md"), "managed-by: huddle\n").unwrap();
+    std::fs::write(agents.join("glm-5.4.md"), "managed-by: huddle\n").unwrap();
 
     let mut session = Session::start(&home, &[("ZAI_API_KEY", SENTINEL_KEY)]);
     let answer = session.tool("huddle_providers", json!({}));
@@ -316,8 +316,8 @@ fn m3_providers_never_carry_a_key() {
     let zai = providers.iter().find(|p| p["id"] == "zai").unwrap();
     assert_eq!(zai["lane"], true);
     assert_eq!(zai["key_present"], true);
-    assert_eq!(zai["agents"], json!(["glm-5.3"]));
-    assert!(zai["models"].as_array().unwrap().len() >= 2);
+    assert_eq!(zai["agents"], json!(["glm-5.4"]));
+    assert_eq!(zai["models"], json!(["glm-5.4[1m]"]));
     assert_eq!(zai["next_step"], "ready");
     let kimi = providers.iter().find(|p| p["id"] == "kimi").unwrap();
     assert_eq!(kimi["lane"], false);

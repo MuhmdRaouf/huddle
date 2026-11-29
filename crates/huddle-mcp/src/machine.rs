@@ -6,8 +6,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use huddle_catalog::models::models_for;
 use huddle_catalog::providers::providers;
 use huddle_config::env::Env;
+use huddle_config::models_file::chosen;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_history::History;
@@ -38,8 +40,10 @@ pub struct ProviderSetup {
     pub slash: &'static str,
     pub lane: bool,
     pub key_present: bool,
-    pub models: Vec<&'static str>,
-    pub agents: Vec<&'static str>,
+    /// The chosen models' Claude Code ids, or the newest built-in one when none is chosen.
+    pub models: Vec<String>,
+    /// The ids among them whose agent file exists.
+    pub agents: Vec<String>,
 }
 
 impl Machine {
@@ -49,7 +53,8 @@ impl Machine {
         db.is_file().then(|| History::open_read(&db).ok()).flatten()
     }
 
-    /// The five providers: lane in `providers.toml`, whether a key exists, models and agent files.
+    /// The five providers: lane in `providers.toml`, whether a key exists, the chosen models and
+    /// their agent files. An unreadable `models.toml` reads as no choice.
     pub fn provider_setups(&self) -> Vec<ProviderSetup> {
         let known: Vec<&str> = providers().iter().map(|p| p.id).collect();
         let enabled = read_enabled(&self.paths.config_dir, &known).unwrap_or_default();
@@ -62,12 +67,14 @@ impl Machine {
                     .key_env
                     .iter()
                     .any(|name| self.env.get(name).is_some_and(|v| !v.trim().is_empty()));
-                let models = vec![provider.main.id, provider.flash.id];
-                let agents = models
+                let picked = chosen(&self.paths.config_dir, provider.id).ok().flatten();
+                let wanted = models_for(provider, picked.as_deref());
+                let agents = wanted
                     .iter()
-                    .copied()
-                    .filter(|id| agents_dir.join(format!("{id}.md")).is_file())
+                    .filter(|m| agents_dir.join(format!("{}.md", m.id)).is_file())
+                    .map(|m| m.id.clone())
                     .collect();
+                let models = wanted.into_iter().map(|m| m.claude_id).collect();
                 ProviderSetup {
                     id: provider.id,
                     display: provider.display,
@@ -162,5 +169,41 @@ pub(crate) mod fixtures {
             env,
             port,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{TempHome, machine};
+    use huddle_config::models_file::set_chosen;
+
+    fn kimi(home: &std::path::Path) -> super::ProviderSetup {
+        machine(home, 1)
+            .provider_setups()
+            .into_iter()
+            .find(|p| p.id == "kimi")
+            .unwrap()
+    }
+
+    #[test]
+    fn x233_the_providers_tool_lists_the_chosen_models() {
+        let home = TempHome::new("x233-chosen");
+        let m = machine(&home, 1);
+        let ids = vec!["kimi-x9-made-up".to_string(), "kimi-k3".to_string()];
+        set_chosen(&m.paths.config_dir, "kimi", &ids).unwrap();
+        let agents = m.paths.claude_dir.join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("kimi-x9-made-up.md"), "x").unwrap();
+        let setup = kimi(&home);
+        assert_eq!(setup.models, ids);
+        assert_eq!(setup.agents, vec!["kimi-x9-made-up".to_string()]);
+    }
+
+    #[test]
+    fn x233_no_choice_lists_the_newest() {
+        let home = TempHome::new("x233-newest");
+        let setup = kimi(&home);
+        assert_eq!(setup.models, vec!["kimi-k3".to_string()]);
+        assert!(setup.agents.is_empty());
     }
 }
