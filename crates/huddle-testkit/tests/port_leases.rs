@@ -113,3 +113,47 @@ fn x125_the_lease_guard_holds_its_port_until_it_drops() {
         "the port is leasable again at once"
     );
 }
+
+#[test]
+fn x255_a_leased_port_binds_while_other_threads_spawn_children() {
+    use std::collections::VecDeque;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let home = TempHome::new();
+    let dir = home.root().join("leases");
+    let done = Arc::new(AtomicBool::new(false));
+    // Children that live past the lease: one that inherits a probe socket keeps its port bound.
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let done = done.clone();
+            thread::spawn(move || {
+                let mut children = VecDeque::new();
+                while !done.load(Ordering::Relaxed) {
+                    children.push_back(Command::new("sleep").arg("0.3").spawn().unwrap());
+                    if children.len() >= 16 {
+                        children.pop_front().unwrap().wait().unwrap();
+                    }
+                }
+                for mut child in children {
+                    child.wait().unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut busy = Vec::new();
+    for _ in 0..400 {
+        let port = ports::free_in(&dir, 21000, 21999).unwrap();
+        if let Err(err) = TcpListener::bind(("127.0.0.1", port)) {
+            busy.push(format!("{port}: {err}"));
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    for spawner in spawners {
+        spawner.join().unwrap();
+    }
+    assert!(
+        busy.is_empty(),
+        "leased ports another process held: {busy:?}"
+    );
+}

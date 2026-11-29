@@ -116,13 +116,114 @@ pub fn free_in(dir: &Path, first: u16, last: u16) -> io::Result<u16> {
 fn binds_within(port: u16, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     loop {
-        match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(_) => return true,
-            Err(err) if err.kind() == io::ErrorKind::AddrInUse && Instant::now() < deadline => {
-                thread::sleep(BIND_RETRY);
-            }
-            Err(_) => return false,
+        match probe_bind(port) {
+            Probe::Bound => return true,
+            Probe::InUse if Instant::now() < deadline => thread::sleep(BIND_RETRY),
+            Probe::InUse | Probe::Failed => return false,
         }
+    }
+}
+
+enum Probe {
+    Bound,
+    InUse,
+    Failed,
+}
+
+const PROBE_BOUND: libc::c_int = 0;
+const PROBE_IN_USE: libc::c_int = 1;
+const PROBE_FAILED: libc::c_int = 2;
+
+// Binds 127.0.0.1:`port` once, in a forked child, with the reuse rule the router's own bind uses.
+// The probe socket must never exist in the test process: on macOS a socket is created first and
+// marked close-on-exec after, so a child another test thread spawns in between inherits it, hands
+// it on to the router it starts, and the port stays bound long after the probe. The test process
+// is multi-threaded, so the child makes only async-signal-safe calls (socket, setsockopt, bind,
+// close, _exit) and touches no memory the fork could have left locked.
+fn probe_bind(port: u16) -> Probe {
+    let addr = loopback(port);
+    let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: the child runs only async-signal-safe calls on values computed before the fork and
+    // always ends in `_exit`; the parent only waits for that child.
+    unsafe {
+        match libc::fork() {
+            -1 => Probe::Failed,
+            0 => {
+                let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+                if fd < 0 {
+                    libc::_exit(PROBE_FAILED);
+                }
+                let one: libc::c_int = 1;
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_REUSEADDR,
+                    std::ptr::addr_of!(one).cast(),
+                    std::mem::size_of_val(&one) as libc::socklen_t,
+                );
+                let code = if libc::bind(fd, std::ptr::addr_of!(addr).cast(), len) == 0 {
+                    PROBE_BOUND
+                } else if *errno() == libc::EADDRINUSE {
+                    PROBE_IN_USE
+                } else {
+                    PROBE_FAILED
+                };
+                libc::close(fd);
+                libc::_exit(code)
+            }
+            child => {
+                let mut status: libc::c_int = 0;
+                loop {
+                    if libc::waitpid(child, &mut status, 0) == child {
+                        break;
+                    }
+                    if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                        return Probe::Failed;
+                    }
+                }
+                match (libc::WIFEXITED(status), libc::WEXITSTATUS(status)) {
+                    (true, PROBE_BOUND) => Probe::Bound,
+                    (true, PROBE_IN_USE) => Probe::InUse,
+                    _ => Probe::Failed,
+                }
+            }
+        }
+    }
+}
+
+fn loopback(port: u16) -> libc::sockaddr_in {
+    let sin_addr = libc::in_addr {
+        s_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+    };
+    #[cfg(target_os = "macos")]
+    let addr = libc::sockaddr_in {
+        sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr,
+        sin_zero: [0; 8],
+    };
+    #[cfg(not(target_os = "macos"))]
+    let addr = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr,
+        sin_zero: [0; 8],
+    };
+    addr
+}
+
+// The calling thread's errno: a plain thread-local read, safe in the forked child.
+unsafe fn errno() -> *mut libc::c_int {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `__error` answers the calling thread's errno location.
+    unsafe {
+        libc::__error()
+    }
+    #[cfg(not(target_os = "macos"))]
+    // SAFETY: `__errno_location` answers the calling thread's errno location.
+    unsafe {
+        libc::__errno_location()
     }
 }
 
