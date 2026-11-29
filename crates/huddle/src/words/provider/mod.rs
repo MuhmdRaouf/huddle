@@ -4,6 +4,7 @@ pub mod key;
 pub mod key_page;
 pub mod key_page_launch;
 pub mod masked;
+pub mod models;
 pub mod ready_note;
 pub mod remove;
 pub mod setup;
@@ -32,6 +33,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         "key-page" if rest.is_empty() => key_page::run(provider, env),
         "setup" => setup::run(provider, env),
         "remove" => remove::run(provider, env),
+        "models" => models::run(provider, rest, env),
         "usage" => usage::run(provider, env),
         _ => unknown_action(provider.id),
     }
@@ -46,6 +48,7 @@ fn unknown_action(provider: &str) -> i32 {
 huddle never takes a key on the command line.
 
   huddle provider {provider}          set {provider} up; asks for the key, hidden
+  huddle provider {provider} models   list and pick models
   huddle provider {provider} usage    tokens and cost
   huddle provider {provider} remove   turn {provider} off
 
