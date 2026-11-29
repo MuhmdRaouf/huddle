@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.11
+
+You pick a provider's models with checkboxes, in a terminal or on the dashboard through your own domain, and what you pick shows in `/model` under a readable name.
+
+From the next session start after the upgrade, the `/model` rows an earlier huddle wrote for a provider you set up leave `/model` unless you picked their model, such as a left-over `glm-5.3`. A row you changed stays. A row you wrote by hand that looks exactly like one huddle writes counts as huddle's too. Put a model back with `/huddle:<provider>:models add <id>`.
+
+### Models
+
+- GLM 5.4 is written as `glm-5.4`, without the `[1m]` suffix, so `/model` can show it on an account without the 1M context window. A `glm-5.4[1m]` row and agent that huddle added are rewritten at the next session start.
+- Every model huddle writes to `/model` has a readable name, such as `GLM 5.3 Flash`. A label you gave a row stays, and a huddle row labelled with its raw id gets its name back.
+- Z.ai's built-in list names `GLM 5.4`, `GLM 5.3` and `GLM 5.3 Flash`. Setup still picks the newest only.
+- `set` and `remove` also take out the rows an earlier huddle wrote; the effort saved for such a model stays in `settings.json`. `huddle uninstall` still puts the file back byte for byte, rows it held before huddle included.
+
+### Commands
+
+- In a terminal, `huddle provider <provider> models` is a checkbox list: up/down or j/k move, space ticks, enter saves like `set`, esc or q leaves without change. Saving with nothing ticked asks for a second enter.
+- The model list marks a picked model that `/model` does not hold yet `not in /model yet`, with the command that writes it.
+- `/huddle:<provider>:models` also opens the dashboard's tick list for that provider in your browser, and prints the link when no browser opens. `--no-open` prints the list only.
+
+### History
+
+- A history view over 30 days or more of a large history (about 200,000 requests in the range or more) reads on 4 connections in parallel, so 90-day views answer about 3 times faster.
+- One huddle process runs at most 4 such scan threads at once; long views asked together take turns.
+
+### Dashboard
+
+- The tick list in a provider's drawer also works through a dashboard host you listed, when the request's Host and `https` Origin are exactly that name.
+- huddle has no sign-in: whoever can open the dashboard through a listed host can tick and untick a set-up provider's models there, which changes `~/.claude/settings.json` and `~/.claude/agents` on this machine. Put the host behind your own access control. The picker never reads or sets a key and never adds a provider.
+- Your reverse proxy must pass the `Host` header unchanged, as Caddy does by default; with nginx, add `proxy_set_header Host $host;`.
+- A provider's drawer says how many of its models are in `/model`, and `#providers?provider=<provider>` opens its row.
+
 ## 0.0.10
 
 You choose each provider's models, every request shows what went in and what came out, every list filters the same way, and the router loses its known stalls.
