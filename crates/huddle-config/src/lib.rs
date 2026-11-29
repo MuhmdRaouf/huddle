@@ -5,5 +5,6 @@ pub mod dashboard_hosts;
 pub mod env;
 pub mod files;
 pub mod mcp_token;
+pub mod models_file;
 pub mod paths;
 pub mod providers_file;
