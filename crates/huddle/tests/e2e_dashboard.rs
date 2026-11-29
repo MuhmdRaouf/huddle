@@ -386,6 +386,7 @@ fn a_request_through_connect_shows_with_its_session() {
         Some(recent_of(daemon.port)).filter(|r| !r.is_empty())
     });
     assert_eq!(recent[0]["lane"], "anthropic");
+    assert_eq!(recent[0]["status"], 200);
     assert_eq!(recent[0]["session"], SESSION);
     assert_eq!(recent[0]["tokens_in"], 120);
 }

@@ -954,3 +954,21 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   10 s): the proxy is resolved and its addresses raced like a direct dial, and the wait for its
   CONNECT answer gives up in 10 s. The direct dial path keeps its own deadlines. A failed proxy
   dial names `target=api`, never the proxy's host.
+
+## 2026-11-29, a whole answer could be recorded as a client that left
+
+- **What happened:** a CI run recorded a 200 answer that reached the client in full as "client
+  left" (499) with no tokens, so the dashboard showed the request with its session and an empty
+  token count. It happened once, on a loaded runner, to a non-streamed Anthropic answer through
+  CONNECT; the same race fits any answer with a Content-Length on any path.
+- **Cause:** hyper's server drops the client's side of an answer the moment it writes the last
+  announced byte, without asking the body for its end. The pump watched that close first
+  (`biased`), so when its thread paused between handing over the last frame and reading the
+  upstream body's end, the close won and the answer ended as `ClientClosed`: no usage, no
+  pooled socket.
+- **Guard:** crates/huddle-router/src/anthropic.rs:x256_a_body_at_its_announced_length_is_whole_when_the_server_drops_its_side,
+  crates/huddle-router/src/anthropic.rs:x256_an_h2_body_with_no_bytes_owed_is_whole_before_its_end_stream_flag
+- **Rule:** an answer body that has reached its announced length is whole: the pump ends it as
+  finished before it looks at the client's side, on HTTP/1 by the body's end and on HTTP/2 by a
+  remaining size of 0, before the END_STREAM flag. Only a close while bytes are still owed by the
+  upstream is a client that left.

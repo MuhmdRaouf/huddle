@@ -677,55 +677,83 @@ async fn pump(
             return;
         }
     }
+    match relay(&mut body, idle, &tx, &mut shape.tap, &mut tail, &mut bytes).await {
+        Relayed::Whole => {
+            conn.finish();
+            if let Some(tap) = shape.tap.as_mut() {
+                tap.end();
+            }
+            done.finish(AnswerOutcome::Finished {
+                status,
+                bytes,
+                trace,
+            });
+        }
+        Relayed::ClientLeft => {
+            // Dropping the body and the connection ends the upstream call too.
+            done.finish(AnswerOutcome::ClientClosed { bytes });
+        }
+        Relayed::Broken(code) => end_failed(code, sse, &tail, bytes, &tx, &mut done).await,
+    }
+}
+
+/// How the relay of an answer body ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Relayed {
+    /// The upstream body reached its end.
+    Whole,
+    /// The client's side closed before the body ended.
+    ClientLeft,
+    /// The upstream body broke or fell silent past the idle limit.
+    Broken(FailureCode),
+}
+
+/// Forwards every frame of the upstream body the moment it arrives, under the silence budget.
+async fn relay<B>(
+    body: &mut B,
+    idle: Duration,
+    tx: &mpsc::Sender<Result<Frame<Bytes>, BodyCut>>,
+    tap: &mut Option<Box<dyn AnswerTap>>,
+    tail: &mut BoundaryTail,
+    bytes: &mut u64,
+) -> Relayed
+where
+    B: Body<Data = Bytes> + Unpin,
+{
     let closed = tx.closed();
     tokio::pin!(closed);
     loop {
+        // A body that announced its length is whole at its last byte. The server drops the
+        // client's side the moment it wrote that byte, often before the upstream body reports
+        // its end; that close is the answer delivered, not a client that left. An HTTP/2 body
+        // reports its end only with the END_STREAM flag, which can trail the last bytes, so a
+        // remaining size of exactly 0 counts as the end too.
+        if body.is_end_stream() || body.size_hint().exact() == Some(0) {
+            return Relayed::Whole;
+        }
         let next = tokio::select! {
             biased;
             // The client's side of the channel closes when its connection ends, so a silent
             // upstream does not hold the request until the idle limit.
-            () = &mut closed => {
-                done.finish(AnswerOutcome::ClientClosed { bytes });
-                return;
-            }
+            () = &mut closed => return Relayed::ClientLeft,
             next = tokio::time::timeout(idle, body.frame()) => next,
         };
         match next {
             Ok(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
-                    bytes += data.len() as u64;
+                    *bytes += data.len() as u64;
                     tail.push(data);
-                    if let Some(tap) = shape.tap.as_mut() {
+                    if let Some(tap) = tap.as_mut() {
                         tap.chunk(data);
                     }
                 }
                 if tx.send(Ok(frame)).await.is_err() {
-                    // The client left: dropping the body and the connection ends the upstream
-                    // call too.
-                    done.finish(AnswerOutcome::ClientClosed { bytes });
-                    return;
+                    return Relayed::ClientLeft;
                 }
             }
-            Ok(None) => {
-                conn.finish();
-                if let Some(tap) = shape.tap.as_mut() {
-                    tap.end();
-                }
-                done.finish(AnswerOutcome::Finished {
-                    status,
-                    bytes,
-                    trace,
-                });
-                return;
-            }
-            Ok(Some(Err(_))) => {
-                end_failed(FailureCode::EAborted, sse, &tail, bytes, &tx, &mut done).await;
-                return;
-            }
-            Err(_) => {
-                end_failed(FailureCode::ETimedOut, sse, &tail, bytes, &tx, &mut done).await;
-                return;
-            }
+            Ok(None) => return Relayed::Whole,
+            Ok(Some(Err(_))) => return Relayed::Broken(FailureCode::EAborted),
+            Err(_) => return Relayed::Broken(FailureCode::ETimedOut),
         }
     }
 }
@@ -1138,6 +1166,7 @@ fn unreachable_answer() -> Response<RespBody> {
 mod tests {
     use super::*;
     use crate::upstream::NextChunk;
+    use hyper::body::SizeHint;
     use std::convert::Infallible;
 
     const KIB64: usize = 64 * 1024;
@@ -1158,6 +1187,100 @@ mod tests {
                 .poll_recv(cx)
                 .map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk))))
         }
+    }
+
+    /// An upstream body that hands over its last announced byte and has not yet reported its
+    /// end: hyper's body knows it is at its end from the length alone.
+    struct LastByteSent(Option<Bytes>);
+
+    impl Body for LastByteSent {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            match self.get_mut().0.take() {
+                Some(last) => Poll::Ready(Some(Ok(Frame::data(last)))),
+                None => Poll::Pending,
+            }
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+    }
+
+    #[tokio::test]
+    async fn x256_a_body_at_its_announced_length_is_whole_when_the_server_drops_its_side() {
+        let (tx, mut rx) = mpsc::channel(8);
+        // The server writes the last announced byte, then drops its side of the answer.
+        let server = tokio::spawn(async move { rx.recv().await.is_some() });
+        let mut body = LastByteSent(Some(Bytes::from_static(b"{}")));
+        let (mut tap, mut tail, mut bytes) = (None, BoundaryTail::new(), 0);
+
+        let relayed = relay(
+            &mut body,
+            Duration::from_secs(5),
+            &tx,
+            &mut tap,
+            &mut tail,
+            &mut bytes,
+        )
+        .await;
+
+        assert!(server.await.expect("server"), "the client got the byte");
+        assert_eq!((relayed, bytes), (Relayed::Whole, 2));
+    }
+
+    /// An HTTP/2 upstream body that hands over its last announced byte while its END_STREAM
+    /// flag has not arrived: its remaining size is 0, and it does not report its end.
+    struct LastH2DataSent(Option<Bytes>);
+
+    impl Body for LastH2DataSent {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            match self.get_mut().0.take() {
+                Some(last) => Poll::Ready(Some(Ok(Frame::data(last)))),
+                None => Poll::Pending,
+            }
+        }
+
+        fn is_end_stream(&self) -> bool {
+            false
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.0.as_ref().map_or(0, |last| last.len() as u64))
+        }
+    }
+
+    #[tokio::test]
+    async fn x256_an_h2_body_with_no_bytes_owed_is_whole_before_its_end_stream_flag() {
+        let (tx, mut rx) = mpsc::channel(8);
+        // The server writes the last announced byte, then drops its side of the answer.
+        let server = tokio::spawn(async move { rx.recv().await.is_some() });
+        let mut body = LastH2DataSent(Some(Bytes::from_static(b"{}")));
+        let (mut tap, mut tail, mut bytes) = (None, BoundaryTail::new(), 0);
+
+        let relayed = relay(
+            &mut body,
+            Duration::from_secs(5),
+            &tx,
+            &mut tap,
+            &mut tail,
+            &mut bytes,
+        )
+        .await;
+
+        assert!(server.await.expect("server"), "the client got the byte");
+        assert_eq!((relayed, bytes), (Relayed::Whole, 2));
     }
 
     fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
