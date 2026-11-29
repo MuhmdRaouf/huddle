@@ -375,3 +375,72 @@ async fn x245_with_no_port_the_path_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn x248_a_lookalike_origin_is_refused() {
+    let rig = entry().await;
+    for origin in [
+        "http://localhost.evil.com".to_string(),
+        "http://127.0.0.1.evil.com".to_string(),
+        format!("http://127.0.0.1:{}.evil.com", rig.port),
+    ] {
+        for method in ["POST", "GET"] {
+            let resp = raw(rig.port, req(method, &local(&rig), &json_from(&origin))).await;
+            assert_refused(
+                &rig,
+                &resp,
+                "403",
+                "permission_error",
+                "huddle-router router: wrong Origin",
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn x248_a_multipart_or_text_post_is_415() {
+    let rig = entry().await;
+    let origin = format!("http://127.0.0.1:{}", rig.port);
+    for typ in [
+        "multipart/form-data; boundary=x",
+        "text/plain; application/json",
+    ] {
+        let extra = format!("Origin: {origin}\r\nContent-Type: {typ}\r\n");
+        let resp = raw(rig.port, req("POST", &local(&rig), &extra)).await;
+        assert_refused(
+            &rig,
+            &resp,
+            "415",
+            "invalid_request_error",
+            "huddle-router router: JSON only",
+        );
+    }
+}
+
+#[tokio::test]
+async fn x248_an_uppercase_json_type_is_accepted() {
+    let rig = entry().await;
+    let origin = format!("http://127.0.0.1:{}", rig.port);
+    let extra = json_from(&origin).replace("application/json", "APPLICATION/JSON");
+    let resp = raw(rig.port, req("POST", &local(&rig), &extra)).await;
+    assert_eq!(body_of(&resp), "admin", "{resp}");
+    assert_eq!(rig.admin.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.forwards.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn x248_a_rebinding_host_is_421() {
+    let rig = entry().await;
+    let origin = format!("http://127.0.0.1:{}", rig.port);
+    let host = format!("evil.example:{}", rig.port);
+    for case in [req("POST", &host, &json_from(&origin)), get(&host, "")] {
+        let resp = raw(rig.port, case).await;
+        assert_refused(
+            &rig,
+            &resp,
+            "421",
+            "invalid_request_error",
+            "huddle-router router: wrong Host",
+        );
+    }
+}

@@ -7477,3 +7477,16 @@ fn x247_the_picker_says_list_unknown() {
 fn x247_the_commands_name_the_models_command() {
     assert!(PAGE.contains("cmd(`/huddle:${x.id}:models`)"));
 }
+
+#[test]
+fn x248_a_dashboard_host_read_says_pick_on_this_machine() {
+    let read = x247_after("fetch('/huddle-router/models?provider='", 300);
+    assert!(
+        read.contains("x.status===421?{st:'error',err:`Pick models on this machine, or with /huddle:${id}:models.`}"),
+        "a 421 from a dashboard host names the two ways to pick: {read}"
+    );
+    assert!(
+        read.contains("typeof d.error==='string'"),
+        "only a text error reaches the drawer, never an error object: {read}"
+    );
+}
