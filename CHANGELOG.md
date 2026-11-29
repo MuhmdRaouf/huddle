@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.0.10
+
+You choose each provider's models, every request shows what went in and what came out, every list filters the same way, and the router loses its known stalls.
+
+After the upgrade, a provider you already set up keeps only its newest built-in model in `/model` and in the agents, from the next session start: `glm-5.3` and `glm-5.3-flash` leave huddle, and a second model such as `kimi-k2.6` or `deepseek-flash` leaves until you pick it again with `/huddle:<provider>:models add <id>`.
+
+### Models
+
+- `/huddle:<provider>:models` (`huddle provider <provider> models`) lists a provider's models and takes `add`, `remove` and `set`. A pick changes `/model` and the agent files at once; restart Claude Code to see it.
+- The list comes from the provider's own list API, asked with your key when you open it. A short built-in list shows when that fails. A model with no known price reads as no price.
+- The Providers page ticks the same models in a provider's drawer. The picker works on this machine only; opened through a dashboard host, it says so.
+- huddle writes one agent per picked model and removes it when you unpick the model. `settings.json` still goes back byte for byte on uninstall.
+- Setup picks the newest built-in model, so a provider works right after `/huddle:setup`.
+- Setup accepts a key when the provider's answer says only that the model used for the check is unavailable.
+- Z.ai's built-in model is `glm-5.4`, with no price yet. Past `glm-5.3` requests keep their cost.
+
+### Router
+
+- Requests to Anthropic share one HTTP/2 connection when it is offered; `[router] http2 = false` in `config.toml` keeps HTTP/1.1.
+- The router connects to the API host when a tunnel opens and keeps up to 64 idle connections to it.
+- A dial tries a host's addresses 250 ms apart with a 5 s limit per connect, and a proxy's connect, its answer and the TLS handshake have deadlines, so a dead address no longer stalls a request.
+- An upload that moves no byte for 10 minutes is ended with a 504 and one log line.
+- A request the client cancels is dropped upstream at once, leaves nothing in flight and counts as an error nowhere.
+- A stale pooled connection is retried only before the request body is fully sent.
+- Headers named by a `Connection` header are dropped from requests and answers.
+- A tunnel or relay that carries no byte for 10 minutes is closed.
+- Event log lines are queued, so a slow disk no longer holds a request.
+- A request body's memory is reserved as it arrives and capped at the announced length.
+- The router raises its open-file limit, `/huddle-router/health` shows the limit and the open count, and an accept error writes one log line a minute.
+- The router always asks Anthropic for an uncompressed answer, so its tokens are read.
+
+### Request text
+
+- `huddle capture on` or `/huddle:capture on` stores each request's text. It is off by default; `off` keeps what is stored and `huddle capture forget` deletes it, the text of requests still running included.
+- Text is kept in `text.db` (mode 0600), compressed, each message once, for 7 days or up to 2048 MB.
+- Keys huddle holds and known secret shapes are replaced with `[redacted]` before a text is stored. A secret in a shape not on the list is stored as written.
+- A request's drawer shows its input and output with a copy button. Anyone who can open the dashboard, a dashboard host included, can read stored text.
+
+### History and cost
+
+- Every request row keeps whether it streamed, the router's time, the connection kind and dial time, request and answer bytes, the attempts and the one-hour cache-write tokens, and says why when its tokens are missing.
+- Every Claude model Anthropic publishes has a price, and one-hour cache writes are priced at the one-hour rate.
+- A total that leaves requests unpriced says how many, on the dashboard and in the MCP usage tool, which also counts cache tokens once.
+- History search takes several values, excludes, number ranges, a failure reason and a prefix, sorts and pages on the server, and counts the values of each filter.
+- An unknown key, or a single-valued key given twice, in a history address answers 400.
+- At most four history reads run at once, the MCP's included, so overlapping long ranges no longer pile up memory.
+
+### Dashboard
+
+- Twelve pages sit in five groups. Errors is a view of Requests and Models a view of Usage; old links still open.
+- Overview answers what needs you, whether things are healthy, what is running and what it costs before any chart.
+- Requests, Sessions and Agents share one filter bar. A view lives in the address, and clicking a value filters by it; shift-click excludes it.
+- Requests is one table over live and stored requests, filtered, sorted and paged by the server.
+- A live tick changes only the rows that changed, and the live feed sends only those.
+- On a phone, lists keep three columns and open the rest in the drawer, and filters open in a sheet.
+- Lists show loading, error and empty states apart, and an unknown value is never shown as 0.
+- The same number reads the same on every page: open sessions, request rate, waiting and working sessions, and costs.
+- Needs you lists the sessions waiting for your turn, and a quota reading shows how old it is.
+- The From and To of a custom range can be typed.
+- With no page open, a finished request gets its agent and tokens without running `git`.
+- A page from another site cannot read the dashboard's data, and every answer says `nosniff`.
+
+### Harnesses and jobs
+
+- The Harnesses page and `huddle setup` show installed and not installed tools in plain words, and huddle looks for them on your login shell's `PATH`.
+- A job never starts a tool that is not installed, and a job that cannot start names the next step.
+- A dead job's clock stops, and a finished job keeps its count of changed files.
+
+### Commands
+
+- `huddle router status` names the next step and says whether the proxy and the certificate are wired.
+- `/huddle:setup` says when it is downloading or building.
+- `huddle uninstall` and removing a provider say to restart Claude Code.
+- `/huddle:update` says when the plugin is ahead of the binary and what to run.
+
+### Fixes
+
+- The errors table and its chart read the same rows, and the 15-minute totals count every request, not only the last 200.
+- A history row holding broken text is listed and counted instead of failing the search.
+- The history fill logs how many rows it cannot credit.
+- A stopping router logs the requests it cuts.
+
+### Tests
+
+- A test caps the memory allocations and tasks the router spends per request and per answer frame.
+
 ## 0.0.9
 
 A lighter router: bodies stream through, the dashboard costs a fraction of its CPU, and the worker runs on fewer threads.
