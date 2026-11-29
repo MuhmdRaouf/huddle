@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::fs;
 
 use crate::live_view::Wiring;
+use huddle_catalog::models::{ModelInfo, models_for};
 use huddle_catalog::providers::{Provider, providers};
 use huddle_config::dashboard_hosts;
+use huddle_config::models_file;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file;
 use serde_json::Value;
@@ -36,11 +38,14 @@ pub struct PluginsReport {
     pub checks: Vec<Check>,
 }
 
+/// The models each provider offers, by provider id.
+type Wanted = HashMap<&'static str, Vec<ModelInfo>>;
+
 /// The report for one reading of the machine.
-pub fn report(facts: &Facts) -> PluginsReport {
+fn report(facts: &Facts, wanted: &Wanted) -> PluginsReport {
     PluginsReport {
         state: Phase::Ready,
-        rows: rows(facts),
+        rows: rows(facts, wanted),
         checks: health::checks(facts),
     }
 }
@@ -54,37 +59,54 @@ pub fn read(
     wiring: Wiring,
     keys: &HashMap<&'static str, bool>,
 ) -> PluginsReport {
-    let agents: HashMap<&'static str, usize> = providers()
+    let wanted = wanted(&paths.config_dir);
+    let agents: HashMap<&'static str, usize> = wanted
         .iter()
-        .map(|provider| (provider.id, managed_agents(&paths.claude_dir, provider)))
+        .map(|(id, models)| (*id, managed_agents(&paths.claude_dir, models)))
         .collect();
     let known: Vec<&str> = providers().iter().map(|provider| provider.id).collect();
     let installed_plugins =
         fs::read_to_string(paths.claude_dir.join("plugins/installed_plugins.json")).ok();
     let carried = carried_versions(installed_plugins.as_deref());
     let settings = fs::read_to_string(paths.claude_dir.join("settings.json")).ok();
-    report(&Facts {
-        version,
-        port,
-        installed_plugins: installed_plugins.as_deref(),
-        carried: &carried,
-        settings: settings.as_deref(),
-        wiring,
-        enabled: providers_file::read_enabled(&paths.config_dir, &known)
-            .map_err(|error| error.to_string()),
-        config_hosts: dashboard_hosts::read(&dashboard_hosts::config_path(paths))
-            .map(|hosts| hosts.len())
-            .map_err(|error| error.to_string()),
-        keys,
-        agents: &agents,
-    })
+    report(
+        &Facts {
+            version,
+            port,
+            installed_plugins: installed_plugins.as_deref(),
+            carried: &carried,
+            settings: settings.as_deref(),
+            wiring,
+            enabled: providers_file::read_enabled(&paths.config_dir, &known)
+                .map_err(|error| error.to_string()),
+            config_hosts: dashboard_hosts::read(&dashboard_hosts::config_path(paths))
+                .map(|hosts| hosts.len())
+                .map_err(|error| error.to_string()),
+            keys,
+            agents: &agents,
+        },
+        &wanted,
+    )
 }
 
-/// The provider's agent files that carry huddle's `managed-by` marker.
-fn managed_agents(claude_dir: &std::path::Path, provider: &Provider) -> usize {
-    [provider.main.id, provider.flash.id]
+/// Each provider's models from the chosen list in `models.toml`; a missing or unreadable list
+/// gives the provider's newest built-in model.
+fn wanted(config_dir: &std::path::Path) -> Wanted {
+    providers()
         .iter()
-        .filter(|id| {
+        .map(|provider| {
+            let chosen = models_file::chosen(config_dir, provider.id).ok().flatten();
+            (provider.id, models_for(provider, chosen.as_deref()))
+        })
+        .collect()
+}
+
+/// The wanted models whose `<id>.md` agent file carries huddle's `managed-by` marker.
+fn managed_agents(claude_dir: &std::path::Path, wanted: &[ModelInfo]) -> usize {
+    wanted
+        .iter()
+        .filter(|model| {
+            let id = &model.id;
             fs::read_to_string(claude_dir.join("agents").join(format!("{id}.md")))
                 .is_ok_and(|text| text.lines().any(|line| line.trim() == "managed-by: huddle"))
         })
@@ -148,24 +170,27 @@ fn carried_versions(installed_plugins: Option<&str>) -> HashMap<String, String> 
         .collect()
 }
 
-fn rows(facts: &Facts) -> Vec<PluginRow> {
+fn rows(facts: &Facts, wanted: &Wanted) -> Vec<PluginRow> {
     let picker = picker_models(facts.settings);
     providers()
         .iter()
-        .map(|provider| row(provider, facts, &picker))
+        .map(|provider| {
+            let models = wanted.get(provider.id).map(Vec::as_slice).unwrap_or(&[]);
+            row(provider, facts, &picker, models)
+        })
         .collect()
 }
 
-fn row(provider: &Provider, facts: &Facts, picker: &[String]) -> PluginRow {
+fn row(provider: &Provider, facts: &Facts, picker: &[String], wanted: &[ModelInfo]) -> PluginRow {
     let lane_on = facts
         .enabled
         .as_ref()
         .is_ok_and(|enabled| enabled.iter().any(|name| name == provider.id));
     let key = facts.keys.get(provider.id).copied().unwrap_or(false);
     let set_up = lane_on && key;
-    let models = [provider.main.id, provider.flash.id]
+    let models = wanted
         .iter()
-        .filter(|id| picker.iter().any(|held| held == *id))
+        .filter(|model| picker.iter().any(|held| *held == model.claude_id))
         .count();
     PluginRow {
         name: provider.id.to_string(),
@@ -221,8 +246,16 @@ mod tests {
         std::sync::LazyLock::new(HashMap::new);
 
     const SETTINGS: &str = r#"{"modelPicker":{"options":[
-        {"model":"glm-5.3","label":"GLM 5.3"},{"model":"glm-5.3-flash","label":"GLM 5.3 Flash"},
+        {"model":"glm-5.4[1m]","label":"GLM 5.4"},{"model":"glm-5.3","label":"GLM 5.3"},
         {"model":"kimi-k3","label":"Kimi K3"}]}}"#;
+
+    /// What a home with no `models.toml` wants: each provider's newest built-in model.
+    fn newest() -> Wanted {
+        providers()
+            .iter()
+            .map(|provider| (provider.id, models_for(provider, None)))
+            .collect()
+    }
 
     fn facts<'a>(keys: &'a HashMap<&'static str, bool>) -> Facts<'a> {
         Facts {
@@ -249,14 +282,14 @@ mod tests {
     #[test]
     fn a_set_up_provider_shows_its_lane_models_and_key_with_no_next_step() {
         let keys = HashMap::from([("zai", true)]);
-        let rows = rows(&facts(&keys));
+        let rows = rows(&facts(&keys), &newest());
         assert_eq!(
             *row(&rows, "zai"),
             PluginRow {
                 name: "zai".into(),
                 key: true,
                 lane: Some("glm-*".into()),
-                models: 2,
+                models: 1,
                 agents: 0,
                 set_up: true,
                 next: None,
@@ -267,7 +300,7 @@ mod tests {
     #[test]
     fn a_lane_without_a_key_names_setup() {
         let keys = HashMap::from([("zai", false)]);
-        let rows = rows(&facts(&keys));
+        let rows = rows(&facts(&keys), &newest());
         let zai = row(&rows, "zai");
         assert!(zai.lane.is_some() && !zai.set_up);
         assert_eq!(zai.next.as_deref(), Some("/huddle:zai:setup"));
@@ -276,7 +309,7 @@ mod tests {
     #[test]
     fn a_key_without_a_lane_names_setup() {
         let keys = HashMap::from([("kimi", true)]);
-        let rows = rows(&facts(&keys));
+        let rows = rows(&facts(&keys), &newest());
         let kimi = row(&rows, "kimi");
         assert!(kimi.key && !kimi.set_up);
         assert_eq!(kimi.lane, None);
@@ -289,7 +322,11 @@ mod tests {
         let mut f = facts(&keys);
         f.settings = Some("{");
         f.enabled = Err("unreadable".into());
-        assert!(rows(&f).iter().all(|r| !r.set_up && r.models == 0));
+        assert!(
+            rows(&f, &newest())
+                .iter()
+                .all(|r| !r.set_up && r.models == 0)
+        );
     }
 
     #[test]
@@ -399,7 +436,7 @@ mod tests {
         assert_eq!(report.state, Phase::Ready);
         let zai = row(&report.rows, "zai");
         assert!(zai.set_up && zai.key);
-        assert_eq!(zai.models, 2);
+        assert_eq!(zai.models, 1);
         let config = report
             .checks
             .iter()
@@ -439,15 +476,15 @@ mod tests {
         providers_file::set_enabled(&paths.config_dir, "zai", true).expect("providers.toml");
         fs::create_dir_all(paths.claude_dir.join("agents")).expect("agents dir");
         fs::write(
-            paths.claude_dir.join("agents/glm-5.3.md"),
-            "---\nname: glm-5.3\nmanaged-by: huddle\n---\n",
+            paths.claude_dir.join("agents/glm-5.4.md"),
+            "---\nname: glm-5.4\nmanaged-by: huddle\n---\n",
         )
         .expect("agent");
         fs::write(
-            paths.claude_dir.join("agents/glm-5.3-flash.md"),
-            "---\nname: mine\n---\n",
+            paths.claude_dir.join("agents/glm-5.3.md"),
+            "---\nname: glm-5.3\nmanaged-by: huddle\n---\n",
         )
-        .expect("foreign agent");
+        .expect("unwanted agent");
         let keys = HashMap::from([("zai", true)]);
 
         let report = read(&paths, "0.0.6", 4835, Wiring::default(), &keys);
@@ -470,5 +507,48 @@ mod tests {
             json.get("installed").is_none() && json.get("version").is_none(),
             "{json}"
         );
+    }
+
+    fn kimi_home(chosen: &[&str], held: &str) -> (huddle_testkit::temp_home::TempHome, Paths) {
+        use huddle_config::env::Env;
+        use huddle_config::models_file;
+        use huddle_testkit::temp_home::TempHome;
+
+        let home = TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        let chosen: Vec<String> = chosen.iter().map(|id| id.to_string()).collect();
+        models_file::set_chosen(&paths.config_dir, "kimi", &chosen).expect("models.toml");
+        let settings = serde_json::json!({"modelPicker": {"options": [
+            {"model": held, "label": held}
+        ]}});
+        fs::create_dir_all(paths.claude_dir.join("agents")).expect("agents dir");
+        fs::write(paths.claude_dir.join("settings.json"), settings.to_string()).expect("settings");
+        fs::write(
+            paths.claude_dir.join(format!("agents/{held}.md")),
+            format!("---\nname: {held}\nmanaged-by: huddle\n---\n"),
+        )
+        .expect("agent");
+        (home, paths)
+    }
+
+    #[test]
+    fn x232_a_ticked_model_is_counted() {
+        let (_home, paths) = kimi_home(&["kimi-k9"], "kimi-k9");
+
+        let report = read(&paths, "0.0.10", 4835, Wiring::default(), &HashMap::new());
+
+        let kimi = row(&report.rows, "kimi");
+        assert_eq!((kimi.models, kimi.agents), (1, 1), "{kimi:?}");
+    }
+
+    #[test]
+    fn x232_an_unticked_model_is_not_counted() {
+        let (_home, paths) = kimi_home(&["kimi-k9"], "kimi-k3");
+
+        let report = read(&paths, "0.0.10", 4835, Wiring::default(), &HashMap::new());
+
+        let kimi = row(&report.rows, "kimi");
+        assert_eq!((kimi.models, kimi.agents), (0, 0), "{kimi:?}");
     }
 }
