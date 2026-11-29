@@ -112,6 +112,7 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 | Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
 
 `/huddle:<p>:models` lists the provider's models and marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it; `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Restart Claude Code to see it.
+In a terminal, `huddle provider <p> models` is a checkbox list: up/down or j/k move, space ticks, enter saves like `set`, esc or q leaves without change.
 
 `setup` checks the key with the provider, enables the lane, starts the router and
 adds the models to `/model`. A provider it cannot reach reads as

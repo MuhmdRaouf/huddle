@@ -51,7 +51,7 @@ pub fn run(provider: &'static Provider, env: &Env) -> i32 {
     }
 }
 
-fn on_terminal() -> bool {
+pub(super) fn on_terminal() -> bool {
     unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
 }
 

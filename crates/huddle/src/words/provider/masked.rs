@@ -123,14 +123,14 @@ fn is_continuation(byte: u8) -> bool {
 
 /// The terminal's mode on stdin, put back on drop. `panic=abort` skips drops on a panic, so
 /// callers also end a read by dropping the guard before they return.
-struct RawMode {
+pub(super) struct RawMode {
     saved: libc::termios,
 }
 
 impl RawMode {
     /// Echo, line editing and signal keys off; one byte per read. None when stdin has no
     /// terminal mode to change.
-    fn enter() -> Option<RawMode> {
+    pub(super) fn enter() -> Option<RawMode> {
         let mut saved = unsafe { std::mem::zeroed::<libc::termios>() };
         if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
             return None;
@@ -153,7 +153,7 @@ impl Drop for RawMode {
 }
 
 /// The next byte of stdin; None at the end of input or on a read error.
-fn read_byte() -> Option<u8> {
+pub(super) fn read_byte() -> Option<u8> {
     let mut byte = 0u8;
     loop {
         let count = unsafe { libc::read(0, (&mut byte as *mut u8).cast(), 1) };
