@@ -17,7 +17,8 @@ concurrency:
 # Flow:
 #   1. Plan: which parts changed (a manual run checks everything). A part whose marker file is missing is skipped.
 #   2. Repository rules on every push: secrets, AI attribution, the pre-commit hooks (Markdown, YAML, workflows, hygiene), the plugin catalogue.
-#   3. Tests: format and clippy on ubuntu, the suite on ubuntu and macOS, and the router overhead gate alone on its runner.
+#   3. Tests: format and clippy on ubuntu, the unit and e2e suites in shards on ubuntu and macOS, and the router overhead
+#      gate alone on its runner.
 #   4. Release: the four release binaries, each built on a runner of its own CPU, and the 12 MB size ceiling on every binary.
 #   5. All checks passed: the one check branch protection requires; a skipped job counts as passed.
 # Runners are pinned so an image migration never changes the toolchain under a green build. Third-party actions are
@@ -189,8 +190,13 @@ jobs:
           restore-keys: rust-${{ runner.os }}-clippy-${{ steps.toolchain.outputs.cachekey }}-
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The suite in parts, so each part fits the 10 minute cap: the unit half (mise run test:unit) in three shards and the
+  # e2e half (mise run test:e2e) in two. An integration test target's shard is the POSIX cksum of its name modulo the
+  # shard count; unit shard 1 also runs every lib and bin test and every doc test. Each cargo call selects the whole
+  # workspace, so dependency features resolve as in a whole-workspace build, and every test target, the doc tests
+  # included, runs in exactly one part.
   rust-test:
-    name: "Test: Rust (${{ matrix.runner }})"
+    name: "Test: Rust ${{ matrix.part.half }} ${{ matrix.part.shard }}/${{ matrix.part.of }} (${{ matrix.runner }})"
     needs: plan
     if: needs.plan.outputs.rust == 'true'
     runs-on: ${{ matrix.runner }}
@@ -199,6 +205,12 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-26.04, macos-26]
+        part:
+          - { half: unit, shard: 1, of: 3, libs: true }
+          - { half: unit, shard: 2, of: 3 }
+          - { half: unit, shard: 3, of: 3 }
+          - { half: e2e, shard: 1, of: 2 }
+          - { half: e2e, shard: 2, of: 2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -216,7 +228,57 @@ jobs:
           key: rust-${{ runner.os }}-test-${{ steps.toolchain.outputs.cachekey }}-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'crates/**/*.rs') }}
           restore-keys: rust-${{ runner.os }}-test-${{ steps.toolchain.outputs.cachekey }}-${{ matrix.runner }}-
       - name: Tests (nothing left in TMPDIR, no process left running)
-        run: cargo run -q -p huddle-testkit --bin huddle-test-guard -- --workspace --locked -- --test-threads=8
+        env:
+          HALF: ${{ matrix.part.half }}
+          SHARD: ${{ matrix.part.shard }}
+          SHARDS: ${{ matrix.part.of }}
+          LIBS: ${{ matrix.part.libs }}
+        run: |
+          in_shard() {
+            sum=$(printf '%s' "$1" | cksum | cut -d ' ' -f 1)
+            [ $((sum % SHARDS + 1)) -eq "$SHARD" ]
+          }
+          half_of() {
+            if [ "$1" = huddle ] || grep -Fxq "$1 $2" release/e2e-tests; then echo e2e; else echo unit; fi
+          }
+          # The names of this part's integration test targets, and the packages that own them.
+          names=" "
+          owners=" "
+          for test_file in crates/*/tests/*.rs; do
+            pkg=$(basename "$(dirname "$(dirname "$test_file")")")
+            target=$(basename "$test_file" .rs)
+            if [ "$(half_of "$pkg" "$target")" = "$HALF" ] && in_shard "$target"; then
+              case $names in *" $target "*) ;; *) names="$names$target " ;; esac
+              owners="$owners$pkg "
+            fi
+          done
+          # A --test name selects that target in every package; a package whose target of the same name belongs to
+          # another part is excluded, which leaves the feature resolution unchanged.
+          excludes=" "
+          for test_file in crates/*/tests/*.rs; do
+            pkg=$(basename "$(dirname "$(dirname "$test_file")")")
+            target=$(basename "$test_file" .rs)
+            case $names in *" $target "*) ;; *) continue ;; esac
+            if [ "$(half_of "$pkg" "$target")" != "$HALF" ] || ! in_shard "$target"; then
+              case $owners in *" $pkg "*) echo "$pkg owns targets in this part and a $target of another part"; exit 1 ;; esac
+              case $excludes in *" $pkg "*) ;; *) excludes="$excludes$pkg " ;; esac
+            fi
+          done
+          guard() {
+            cargo run -q -p huddle-testkit --bin huddle-test-guard -- --workspace "$@" --locked --no-fail-fast -- --test-threads=8
+          }
+          status=0
+          if [ "$names" != " " ]; then
+            args=()
+            for pkg in $excludes; do args+=(--exclude "$pkg"); done
+            for target in $names; do args+=(--test "$target"); done
+            guard "${args[@]}" || status=1
+          fi
+          if [ "$LIBS" = true ]; then
+            guard --lib --bins || status=1
+            guard --doc || status=1
+          fi
+          exit "$status"
 
   # The timing gates: release build only, alone on their runner so no other load competes with the timings. The router
   # overhead gate, and the history gate (every view answers in 300 ms on a 90-day, million-row database).
