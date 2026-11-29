@@ -313,9 +313,9 @@ It shows:
   commands, and `#providers?provider=<p>` opens that provider's row. Its
   Models list, read when the row opens, ticks which models
   `/model` shows; a tick saves at once, and Claude Code shows it after a
-  restart. The picker works on this machine only (`127.0.0.1`, `localhost` or
-  `[::1]`); opened through a dashboard host, it says to pick on this machine or
-  with `/huddle:<p>:models`.
+  restart. The picker works on the loopback and through a listed dashboard
+  host (see below). The drawer says how many of the provider's models are in
+  `/model`, out of the models its list holds.
 - Projects (one row per git repository), Worktrees (grouped by repository, with
   Stale and Uncommitted filters and the command that removes one) and Jobs
   (finished jobs stay for the chosen range, with outcome and review state).
@@ -377,9 +377,16 @@ personal data, a secret split by JSON escapes and a secret split across two bloc
 3. `huddle remove-dashboard-host huddle.example.com` takes the name back out.
    `huddle router status` lists the hosts.
 
-A listed host reaches the page, `/huddle-router/state` and
-`/huddle-router/live` and nothing else: model requests, keys and the health
-check answer 421. A page from another site cannot read the dashboard's data:
+A listed host reaches the page, `/huddle-router/state`,
+`/huddle-router/live` and the model picker (`/huddle-router/models`) and
+nothing else: model requests, keys and the health check answer 421. The picker
+answers only when the Host is exactly the listed name (no port, no trailing
+dot) and, for a tick, the Origin is exactly `https://<that name>`, the browser
+says `same-origin` and the body is JSON. So whoever can open the dashboard
+through a listed host can tick and untick a set-up provider's models there,
+which changes `~/.claude/settings.json` and `~/.claude/agents` on this machine:
+put the host behind your own access control. The picker never reads or sets a
+key and never adds a provider. A page from another site cannot read the dashboard's data:
 a browser read the router sees as cross-site is refused unless its Origin is
 the loopback or a listed host. Requests with no browser metadata — curl, the
 CLI, the MCP — work as before. The page has no login, so keep the domain on a

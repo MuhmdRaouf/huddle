@@ -23,6 +23,7 @@ use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
 use crate::health::{FdGauge, HEALTH_PATH, health_answer};
+use crate::models_guard::{PickerRefusal, picker_refusal};
 use crate::upstream::{IDLE_TIMEOUT, MAX_BUF_SIZE};
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
@@ -43,8 +44,9 @@ pub const TEXT_PATH: &str = "/huddle-router/text";
 /// The path `huddle capture forget` posts to before it deletes the stored text.
 pub const FORGET_PATH: &str = "/huddle-router/forget";
 
-/// The models of a provider: a GET reads its list, a POST writes the pick. Only this machine's
-/// dashboard page may reach it; see `models_refusal`.
+/// The models of a provider: a GET reads its list, a POST writes the pick. Only the dashboard
+/// page, on the loopback or through a configured dashboard host, may reach it; see
+/// `models_guard::picker_refusal`.
 pub const MODELS_PATH: &str = "/huddle-router/models";
 
 pub const ROUTER_NAME: &str = "huddle-router";
@@ -453,57 +455,22 @@ fn cross_site(req: &Request<Incoming>) -> bool {
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"cross-site"))
 }
 
-/// The refusal for a request to `MODELS_PATH` that does not come from this machine's dashboard
-/// page, or `None` when it does. Both methods need a loopback Host, a `sec-fetch-site` of
-/// `same-origin` when one is sent, and an Origin, when one is sent, that is exactly one of the
-/// loopback origins. A POST changes state, so it also needs an Origin (a browser sends one with
-/// every POST, so its absence means the page did not send it) and a JSON body, which a page
-/// cannot send cross-origin without a preflight.
+/// The refusal for a request to `MODELS_PATH` that does not come from the dashboard page, on the
+/// loopback or through a configured dashboard host, or `None` when it does: the rule is
+/// `models_guard::picker_refusal`.
 fn models_refusal(
     req: &Request<Incoming>,
     port: u16,
     dashboard_hosts: &[String],
 ) -> Option<Response<RespBody>> {
-    let headers = req.headers();
-    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
-    if !matches!(classify_host(host, port, dashboard_hosts), HostKind::Local) {
-        return Some(wrong_host());
-    }
-    let write = match *req.method() {
-        Method::GET => false,
-        Method::POST => true,
-        _ => return Some(only_get_and_post()),
-    };
-    // `to_str` takes only printable ASCII, space and tab; an Origin with any other byte is
-    // refused like a wrong one.
-    let origin = match headers.get(ORIGIN).map(HeaderValue::to_str) {
-        None => None,
-        Some(Ok(origin)) => Some(origin.to_ascii_lowercase()),
-        Some(Err(_)) => return Some(wrong_origin()),
-    };
-    let origin_ok = match origin {
-        Some(origin) => loopback_origins(port).contains(&origin),
-        None => !write,
-    };
-    if !origin_ok {
-        return Some(wrong_origin());
-    }
-    if headers
-        .get_all(SEC_FETCH_SITE)
-        .iter()
-        .any(|site| !site.as_bytes().eq_ignore_ascii_case(b"same-origin"))
-    {
-        return Some(cross_site_refused());
-    }
-    let json = headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
-    if write && !json {
-        return Some(json_only());
-    }
-    None
+    let refusal = picker_refusal(req.method(), req.headers(), port, dashboard_hosts)?;
+    Some(match refusal {
+        PickerRefusal::WrongHost => wrong_host(),
+        PickerRefusal::OnlyGetAndPost => only_get_and_post(),
+        PickerRefusal::WrongOrigin => wrong_origin(),
+        PickerRefusal::CrossSite => cross_site_refused(),
+        PickerRefusal::JsonOnly => json_only(),
+    })
 }
 
 /// Serves a request to `MODELS_PATH`: the admin handler gets it only when `models_refusal`

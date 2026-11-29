@@ -7479,14 +7479,22 @@ fn x247_the_commands_name_the_models_command() {
 }
 
 #[test]
-fn x248_a_dashboard_host_read_says_pick_on_this_machine() {
+fn p6_the_list_read_has_no_this_machine_branch() {
     let read = x247_after("fetch('/huddle-router/models?provider='", 300);
     assert!(
-        read.contains("x.status===421?{st:'error',err:`Pick models on this machine, or with /huddle:${id}:models.`}"),
-        "a 421 from a dashboard host names the two ways to pick: {read}"
+        !read.contains("421") && !PAGE.contains("Pick models on this machine"),
+        "a configured dashboard host gets the same list as the loopback: {read}"
     );
     assert!(
         read.contains("typeof d.error==='string'"),
         "only a text error reaches the drawer, never an error object: {read}"
     );
+}
+
+#[test]
+fn p6_the_drawer_counts_models_in_model_out_of_the_list() {
+    assert!(!PAGE.contains("in the picker"));
+    assert!(PAGE.contains("`${x.nModels} of ${m} in /model`"));
+    assert!(PAGE.contains("`${x.nModels} in /model`"));
+    assert!(PAGE.contains("${inModel(x)}"));
 }

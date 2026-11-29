@@ -1,6 +1,6 @@
-//! X245: `/huddle-router/models` reaches the admin handler only from this machine's dashboard
-//! page: a GET (the list read) and a JSON POST (the pick write). Every other request to the path
-//! is refused by the entry and never forwarded.
+//! X245: `/huddle-router/models` reaches the admin handler only from the dashboard page, on the
+//! loopback or through a configured dashboard host: a GET (the list read) and a JSON POST (the
+//! pick write). Every other request to the path is refused by the entry and never forwarded.
 
 use huddle_router::server::{
     EntryCtx, Handler, MODELS_PATH, ServerLimits, bind, entry_handler, full_body, serve,
@@ -146,24 +146,49 @@ async fn x245_a_local_json_post_reaches_the_admin_handler() {
 }
 
 #[tokio::test]
-async fn x245_a_dashboard_host_cannot_post() {
+async fn x245_a_dashboard_host_with_a_port_is_421() {
+    let rig = entry().await;
+    let origin = format!("https://{DASHBOARD_HOST}");
+    let host = format!("{DASHBOARD_HOST}:{}", rig.port);
+    for method in ["POST", "GET"] {
+        let resp = raw(rig.port, req(method, &host, &json_from(&origin))).await;
+        assert_refused(
+            &rig,
+            &resp,
+            "421",
+            "invalid_request_error",
+            "huddle-router router: wrong Host",
+        );
+    }
+}
+
+#[tokio::test]
+async fn x245_a_dashboard_host_with_a_loopback_origin_is_refused() {
     let rig = entry().await;
     let origin = format!("http://127.0.0.1:{}", rig.port);
-    for host in [
-        format!("{DASHBOARD_HOST}:{}", rig.port),
-        DASHBOARD_HOST.to_string(),
-    ] {
-        for method in ["POST", "GET"] {
-            let resp = raw(rig.port, req(method, &host, &json_from(&origin))).await;
-            assert_refused(
-                &rig,
-                &resp,
-                "421",
-                "invalid_request_error",
-                "huddle-router router: wrong Host",
-            );
-        }
+    for method in ["POST", "GET"] {
+        let resp = raw(rig.port, req(method, DASHBOARD_HOST, &json_from(&origin))).await;
+        assert_refused(
+            &rig,
+            &resp,
+            "403",
+            "permission_error",
+            "huddle-router router: wrong Origin",
+        );
     }
+}
+
+#[tokio::test]
+async fn p6_a_dashboard_host_with_its_https_origin_reaches_the_admin_handler() {
+    let rig = entry().await;
+    let origin = format!("https://{DASHBOARD_HOST}");
+    let post = format!("{}Sec-Fetch-Site: same-origin\r\n", json_from(&origin));
+    let resp = raw(rig.port, req("POST", DASHBOARD_HOST, &post)).await;
+    assert_eq!(body_of(&resp), "admin", "{resp}");
+    let resp = raw(rig.port, get(DASHBOARD_HOST, "")).await;
+    assert_eq!(body_of(&resp), "admin", "{resp}");
+    assert_eq!(rig.admin.load(Ordering::SeqCst), 2);
+    assert_eq!(rig.forwards.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

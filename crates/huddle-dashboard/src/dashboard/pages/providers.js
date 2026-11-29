@@ -70,12 +70,14 @@ PAGES.providers={title:'Providers',after:()=>{loadProviders();provDeep()},body:(
  `<div class="notebox">${ic('info')}<span>Keys stay in the operating system's key store. This page only learns whether a key exists, never its value.</span></div>`};
 /* models:start */
 /* A provider's model list, read when its drawer opens. TEXT_GEN moves on every drawer open and close,
-   so an answer that lands after either is dropped. The router answers 421 to a dashboard host: ticking works on this
-   machine only. Ids, labels and errors reach the page through esc(). */
+   so an answer that lands after either is dropped. It works on the loopback and through a configured dashboard host
+   alike. Ids, labels and errors reach the page through esc(). */
 let MP=null;
+/* how many of the provider's models are in /model, out of the models its list holds once that list is in */
+const inModel=x=>{const m=MP&&MP.id===x.id&&MP.g===TEXT_GEN&&MP.st==='ok'?arr(MP.d.models).length:0;return m?`${x.nModels} of ${m} in /model`:`${x.nModels} in /model`};
 function loadPick(id){const g=TEXT_GEN,m={id,g,st:'loading'};MP=m;
  fetch('/huddle-router/models?provider='+encodeURIComponent(id),{credentials:'same-origin',cache:'no-store'})
-  .then(x=>x.status===421?{st:'error',err:`Pick models on this machine, or with /huddle:${id}:models.`}:x.json().then(d=>x.ok?{st:'ok',d}:{st:'error',err:d&&typeof d.error==='string'&&d.error}),()=>({st:'error'}))
+  .then(x=>x.json().then(d=>x.ok?{st:'ok',d}:{st:'error',err:d&&typeof d.error==='string'&&d.error}),()=>({st:'error'}))
   .then(v=>{if(MP!==m||g!==TEXT_GEN)return;Object.assign(m,v);renderDrawer(true)})}
 function modelsBlock(id){if(!MP||MP.id!==id||MP.g!==TEXT_GEN)loadPick(id);const m=MP,d=m.d;
  const body=m.st==='loading'?'<div class="allclear">loading…</div>':m.st==='error'?`<div class="mpm badc">${esc(m.err||'The list could not be loaded.')}</div>`:

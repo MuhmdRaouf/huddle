@@ -106,7 +106,7 @@ const DRAWERS={
     <div class="fact"><div class="k">Errors</div><div class="v">${x.err.toLocaleString('en-US')}</div></div>
     ${x.built?'':`<div class="fact"><div class="k">Agents</div><div class="v">${x.nAgents?x.nAgents+' agent'+(x.nAgents===1?'':'s'):'None'}</div></div>`}
    </div>
-   ${x.built?`<div class="notebox">${ic('info')}<span>Requests for claude-* models go straight to Anthropic.</span></div>`:`<div><h4>/model entries <span class="faint">${x.models.length||x.nModels}</span></h4><div class="card list">${x.models.map(m=>`<div class="li"><div class="grow mono">${esc(m)}</div></div>`).join('')||`<div class="allclear">${ic('info')} ${x.nModels?x.nModels+' in the picker':'None in the picker'}</div>`}</div></div>`}
+   ${x.built?`<div class="notebox">${ic('info')}<span>Requests for claude-* models go straight to Anthropic.</span></div>`:`<div><h4>/model entries <span class="faint">${x.models.length||x.nModels}</span></h4><div class="card list">${x.models.map(m=>`<div class="li"><div class="grow mono">${esc(m)}</div></div>`).join('')||`<div class="allclear">${ic('info')} ${inModel(x)}</div>`}</div></div>`}
    ${!x.built&&x.laneOn?modelsBlock(x.id):''}
    ${chips}
   </div>`},
