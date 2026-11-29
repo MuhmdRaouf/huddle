@@ -972,3 +972,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   finished before it looks at the client's side, on HTTP/1 by the body's end and on HTTP/2 by a
   remaining size of 0, before the END_STREAM flag. Only a close while bytes are still owed by the
   upstream is a client that left.
+
+## 2026-11-30, an e2e request lost a refused answer to a reset
+
+- **What happened:** `x248_a_post_without_origin_or_to_a_dashboard_host_with_a_port_changes_nothing`
+  failed about 1 run in 5 at "the router answered", although the router had sent its 403.
+- **Cause:** the e2e helper `try_request` wrote the head and the body in two writes and dropped
+  the whole exchange on any write or read error. The router refuses such a POST on its headers
+  and closes without reading the body; a body that lands after that close gets a TCP reset, and
+  the reset failed the write or the read after the 403 had arrived.
+- **Guard:** crates/huddle/tests/p8_refused_post_answer.rs:p8_a_post_refused_on_its_head_still_returns_the_answer_sent_before_the_reset,
+  crates/huddle/tests/p8_refused_post_answer.rs:p8_a_connection_closed_before_any_answer_returns_none
+- **Rule:** an e2e client writes a request in one write and keeps an answer that arrived before a
+  reset. Only a connection that sent no answer is a failed request.

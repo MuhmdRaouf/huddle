@@ -183,7 +183,11 @@ impl Reply {
     }
 }
 
-/// One HTTP/1.1 request to the router; None when the connection itself failed.
+/// One HTTP/1.1 request to the router; None when no answer arrived.
+///
+/// The head and body go out in one write, so a small body arrives with its head. A server that
+/// refuses on the head closes without reading the body, and the reset that follows can fail the
+/// write or the read: the answer received before it is still returned.
 pub fn try_request(
     port: u16,
     method: &str,
@@ -201,10 +205,11 @@ pub fn try_request(
         text.push_str(&format!("{k}: {v}\r\n"));
     }
     text.push_str("\r\n");
-    stream.write_all(text.as_bytes()).ok()?;
-    stream.write_all(body).ok()?;
+    let mut message = text.into_bytes();
+    message.extend_from_slice(body);
+    let _ = stream.write_all(&message);
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).ok()?;
+    let _ = stream.read_to_end(&mut raw);
     parse_reply(&raw)
 }
 
