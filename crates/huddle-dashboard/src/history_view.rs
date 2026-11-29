@@ -268,30 +268,49 @@ fn values_of<T>(
 /// The longest `q` a search takes, in characters.
 const MAX_Q_CHARS: usize = 100;
 
-/// The keys a search reads besides the filters and ranges below.
-const SEARCH_KEYS: [&str; 10] = [
-    "view",
-    "range",
-    "from",
-    "to",
-    "tz_offset_min",
-    "limit",
-    "offset",
-    "sort",
-    "before",
-    "facets",
-];
-const SEARCH_VALUE_KEYS: [&str; 6] = ["model", "lane", "session", "agent", "project", "status"];
-const SEARCH_RANGE_KEYS: [&str; 4] = ["dur", "ttft", "tok_in", "tok_out"];
+/// The keys every view reads.
+const COMMON_KEYS: [&str; 5] = ["view", "range", "from", "to", "tz_offset_min"];
 
-/// Whether a search reads `key`: a plain key, a filter or its `-` exclude form, a range or `q`.
-fn is_search_key(key: &str) -> bool {
-    let filter = key.strip_prefix('-').unwrap_or(key);
-    SEARCH_KEYS.contains(&key)
-        || SEARCH_VALUE_KEYS.contains(&filter)
-        || filter == "reason"
-        || SEARCH_RANGE_KEYS.contains(&key)
-        || key == "q"
+/// The search filters: each also has a `-` exclude form, and both may repeat.
+const SEARCH_FILTER_KEYS: [&str; 7] = [
+    "model", "lane", "session", "agent", "project", "status", "reason",
+];
+
+/// The keys `view` reads once each besides `COMMON_KEYS`; none for a view that does not exist.
+fn view_keys(view: &str) -> Option<&'static [&'static str]> {
+    match view {
+        "buckets" => Some(&["session", "project"]),
+        "totals" => Some(&["by", "models", "session", "sessions", "project"]),
+        "search" => Some(&[
+            "limit", "offset", "sort", "before", "facets", "q", "dur", "ttft", "tok_in", "tok_out",
+        ]),
+        "meta" => Some(&[]),
+        _ => None,
+    }
+}
+
+/// Refuses a key `view` does not read, and a single-valued key given twice, even empty. The
+/// refusal names a key only when the view reads it, so it never echoes the caller's own text.
+fn check_keys(view: &str, pairs: &[(String, String)]) -> Result<(), Refusal> {
+    let Some(own) = view_keys(view) else {
+        return Ok(());
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for (key, _) in pairs {
+        let key = key.as_str();
+        let filter = key.strip_prefix('-').unwrap_or(key);
+        if view == "search" && SEARCH_FILTER_KEYS.contains(&filter) {
+            continue;
+        }
+        if !COMMON_KEYS.contains(&key) && !own.contains(&key) {
+            return Err(bad("unknown key"));
+        }
+        if seen.contains(&key) {
+            return Err(bad(format!("{key} must be given once")));
+        }
+        seen.push(key);
+    }
+    Ok(())
 }
 
 /// The sort a search asks for: `at`, `dur`, `ttft`, `tok_in` or `tok_out`, `-` first for
@@ -400,6 +419,9 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             .map(|(_, value)| value.as_str())
             .filter(|value| !value.is_empty())
     };
+    if let Some(view) = get("view") {
+        check_keys(view, &pairs)?;
+    }
     let window = window_of(get("range"), get("from"), get("to"), now_ms, keep_days)?;
     let tz_offset_min = match get("tz_offset_min") {
         None => 0,
@@ -446,9 +468,6 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             Ok(Query::Totals(window, by, shape))
         }
         Some("search") => {
-            if let Some((key, _)) = pairs.iter().find(|(key, _)| !is_search_key(key)) {
-                return Err(bad(format!("{key} is not a search key")));
-            }
             let mut filter = Filter::new(window.range());
             filter.model = values_of(&pairs, "model", |v| Ok(v.to_owned()))?;
             filter.lane = values_of(&pairs, "lane", |v| Ok(v.to_owned()))?;

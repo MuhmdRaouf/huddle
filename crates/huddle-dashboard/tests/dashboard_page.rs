@@ -4537,6 +4537,7 @@ async function make(env){
   rfFresh:()=>true,
   HQ:'/huddle-router/history?view=',
   rangeQuery:()=>env.rangeQuery||'range=24h&tz_offset_min=120',
+  tzQuery:()=>'tz_offset_min=120',
   rangeText:()=>'last 24 hours',
   checking:()=>'Checking…',
   clampNote:()=>'',pricesLine:()=>'',
@@ -4628,7 +4629,7 @@ const TICK: &str = "const arr=v=>Array.isArray(v)?v:[],num=v=>typeof v==='number
 #[test]
 fn x63_the_requests_query_carries_the_chips_and_facets() {
     let base = "/huddle-router/history?view=search&range=24h&tz_offset_min=120";
-    let facets = "facets=status,model,lane,project,session,agent,reason";
+    let facets = "facets=status,model,lane,project,agent,reason";
     let q1 = format!("{base}&model=glm-5.3&-lane=zai&{facets}&limit=100");
     let q2 = format!("{base}&model=glm-5.3&-lane=zai&{facets}&limit=100&before=1760000000000:42");
     let q3 = format!("{base}&model=glm-5.3&-lane=zai&sort=-dur&{facets}&limit=100&offset=2");
@@ -4725,6 +4726,103 @@ fn x63_the_new_pill_counts_from_the_server_total() {
     let panel = v["panel"].as_str().expect("panel");
     assert!(panel.contains("data-rnew"), "the pill renders: {panel}");
     assert!(panel.contains("7 new"), "the pill names the count: {panel}");
+}
+
+/// Boots the whole joined page script in bun over a DOM that swallows every call, then calls
+/// each loader that reads the history, on a live, a preset and a custom range. Answers the URLs
+/// asked for and the page's clock. No fetch ever answers.
+fn run_history_loaders() -> (Vec<String>, u64) {
+    let open = PAGE.find("<script>\n").expect("a script tag") + "<script>\n".len();
+    let close = PAGE.rfind("</script>").expect("a closing script tag");
+    // The driver goes inside the script's own function scope, before the wrapper closes.
+    let body = PAGE[open..close]
+        .strip_suffix("})();\n")
+        .expect("the script is one wrapped function");
+    let script = serde_json::to_string(&format!("{body}{HISTORY_DRIVER}}})();")).expect("script");
+    let out = run_bun(&format!(
+        "const urls=[];\n\
+         const stub=()=>new Proxy(()=>{{}},{{apply:()=>stub(),set:()=>true,get:(_,k)=>\n\
+          k===Symbol.toPrimitive?()=>'':k===Symbol.iterator?()=>[].values():k==='then'?undefined:k==='length'?0:stub()}});\n\
+         const globals={{document:stub(),window:stub(),navigator:stub(),history:stub(),\n\
+          location:{{hash:'#overview',host:'127.0.0.1',port:''}},\n\
+          localStorage:{{getItem:()=>null,setItem:()=>{{}}}},\n\
+          fetch:u=>{{urls.push(String(u));return new Promise(()=>{{}})}},\n\
+          EventSource:function(){{return stub()}},matchMedia:()=>stub(),\n\
+          setTimeout:()=>0,setInterval:()=>0,clearTimeout:()=>{{}},clearInterval:()=>{{}},\n\
+          requestAnimationFrame:()=>0,innerWidth:1280,innerHeight:800,CSS:{{escape:String}}}};\n\
+         new Function(...Object.keys(globals),{script})(...Object.values(globals));\n\
+         console.log(JSON.stringify({{urls:urls.filter(u=>u.startsWith('/huddle-router/history')),now:Date.now()}}));"
+    ));
+    let urls = out["urls"]
+        .as_array()
+        .expect("urls")
+        .iter()
+        .map(|url| url.as_str().expect("url").to_string())
+        .collect();
+    (urls, out["now"].as_u64().expect("now"))
+}
+
+/// Runs inside the page's own scope, so it sets the page's state and calls its loaders.
+const HISTORY_DRIVER: &str = r#"const at=Date.now();
+for(const [n,range] of ['15m','24h','custom'].entries()){
+ HIST.range=range;HIST.from=at-72e5;HIST.to=at-1000;OV.at=0;RC.at=0;RC.busy=false;
+ loadMeta();loadHistory();
+ page='overview';loadOvCost();
+ loadUsage();loadProviders();
+ page='agents';loadAgentTotals();
+ SESS=[{id:'s one'},{id:'s2'}];
+ for(const p of ['sessions','projects']){page=p;loadTotals()}
+ DR={k:'session',id:'s one',key:'session:s one'};loadTotals();
+ DR={k:'project',id:'/work/a b',key:'project:/work/a b'};loadTotals();
+ DR=null;SESS=[];
+ page='requests';
+ location.hash='#requests?model=glm-5.3,kimi&-lane=zai&status=error&dur=1..2&q=a%20b';
+ loadReqCost();reqStart();
+ HS.data={next:'1000:1',rows:[],total:9};reqPage('next');
+ HS.newest=at-5000-n;reqTick();
+ LV.requests.st.sort='-dur';HS.cursor=null;HS.stack=[];HS.rows=[{},{}];HS.data={rows:[],total:5};reqPage('next');
+ loadErrors()}
+"#;
+
+#[test]
+fn x213_every_url_the_page_sends_to_history_parses() {
+    let (urls, now) = run_history_loaders();
+    let refused: Vec<String> = urls
+        .iter()
+        .filter_map(|url| {
+            let query = url.split_once('?').expect("a query").1;
+            huddle_dashboard::history_view::parse(query, now, 90)
+                .err()
+                .map(|refusal| format!("{url}: {refusal:?}"))
+        })
+        .collect();
+    assert!(refused.is_empty(), "the history path refuses: {refused:#?}");
+    for asked in [
+        "view=meta",
+        "view=buckets&range=",
+        "view=buckets&from=",
+        "view=totals&by=day&",
+        "view=totals&by=model&",
+        "view=totals&by=project&",
+        "view=totals&by=lane&",
+        "view=totals&by=reason&",
+        "view=totals&by=session&models=0&sessions=",
+        "view=totals&by=session&session=",
+        "view=totals&by=agent&",
+        "&session=s%20one",
+        "&project=%2Fwork%2Fa%20b",
+        "view=search&range=15m&limit=500",
+        "&limit=100&before=",
+        "&limit=100&offset=",
+        "&limit=500",
+    ] {
+        assert!(
+            urls.iter().any(|url| url.contains(asked)),
+            "no loader asked {asked}: {urls:#?}"
+        );
+    }
+    let ticks = urls.iter().filter(|url| url.ends_with("&limit=1")).count();
+    assert_eq!(ticks, 3, "one tick on each range: {urls:#?}");
 }
 
 #[test]
@@ -5046,17 +5144,21 @@ fn x68_the_cause_view_keeps_the_chart_and_the_cause_list() {
         "the rows are the newest 500 errors: {rows_url}"
     );
     assert!(
-        groups_url.contains("totals&by=reason&") && groups_url.contains("status=error"),
-        "the groups count errors over the range: {groups_url}"
+        groups_url.contains("totals&by=reason&") && !groups_url.contains("status="),
+        "the groups read the range only: {groups_url}"
     );
     assert!(
         chart_url.contains("buckets&"),
         "the chart reads the same range's buckets: {chart_url}"
     );
-    for url in &fetched {
+    assert!(
+        rows_url.contains("model=glm-5.3"),
+        "the model chip narrows the rows: {rows_url}"
+    );
+    for url in [groups_url, chart_url] {
         assert!(
-            url.contains("model=glm-5.3"),
-            "the model chip narrows every error query: {url}"
+            !url.contains("model="),
+            "the groups and the chart read the range only: {url}"
         );
     }
     assert_eq!(v["view"], "cause", "the view key lands in the list state");

@@ -1,15 +1,15 @@
 /* ---------- the error data behind Requests' cause view: one source for the groups, the chart and the sessions hit ---------- */
 const EG={q:null,at:0,rows:[],total:0,red:[],bk:null,err:false};
-/* the queries carry the range plus the lane, model and status chips the bar holds; the cause view
-   stays an errors view, so with no status chip it still counts errors */
+/* the row search carries the lane, model and status chips the bar holds, and with no status chip
+   it still asks for errors; the reason totals and the buckets read the range only */
 function errChips(st){const p=[];['lane','model','status'].forEach(k=>{const s=st.f[k];if(!s)return;
  s.in.forEach(v=>p.push(k+'='+lenc(v)));s.out.forEach(v=>p.push('-'+k+'='+lenc(v)))});
  if(!st.f.status||!st.f.status.in.length)p.push('status=error');
  return p.join('&')}
-function loadErrors(){const st=(LV.requests&&LV.requests.st)||{f:{}},chips=errChips(st),q=rangeQuery()+(chips?'&'+chips:'');
+function loadErrors(){const st=(LV.requests&&LV.requests.st)||{f:{}},chips=errChips(st),range=rangeQuery(),q=range+(chips?'&'+chips:'');
  if(EG.q===q&&rfFresh(EG.at))return;
  if(EG.q!==q){EG.rows=[];EG.red=[];EG.bk=null;EG.total=0;EG.err=false}EG.q=q;EG.at=Date.now();
- Promise.all([hget(HQ+'search&'+q+'&limit=500'),hget(HQ+'totals&by=reason&'+q),hget(HQ+'buckets&'+q)]).then(([d,r,b])=>{if(EG.q!==q)return;EG.rows=arr(d.rows).map(hrow);EG.red=arr(r&&r.totals);EG.bk=b;EG.total=n0(d.total);EG.err=false;paint()},()=>{if(EG.q!==q)return;EG.err=true;paint()})}
+ Promise.all([hget(HQ+'search&'+q+'&limit=500'),hget(HQ+'totals&by=reason&'+range),hget(HQ+'buckets&'+range)]).then(([d,r,b])=>{if(EG.q!==q)return;EG.rows=arr(d.rows).map(hrow);EG.red=arr(r&&r.totals);EG.bk=b;EG.total=n0(d.total);EG.err=false;paint()},()=>{if(EG.q!==q)return;EG.err=true;paint()})}
 const errSess=r=>r.sess||(r.s&&r.s.id)||null;
 const causeName=(code,reason)=>reason==='quota'?'Quota used up':code===529?'Overloaded':code===429?'Throttled':code===502?'Upstream failed':code===499?'Cancelled':code===401||code===403?'Key refused':errDef(code,reason)[0];
 /* what to do about one cause; a used-up quota says when it resets */

@@ -43,7 +43,7 @@ const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,
 /* column sort keys the server owns; every other column sorts only the visible page */
 const RSORT={time:'at',ttft:'ttft',in:'tok_in',out:'tok_out'};
 const SRV_SORTS=['at','dur','ttft','tok_in','tok_out'];
-const FACETS='facets=status,model,lane,project,session,agent,reason';
+const FACETS='facets=status,model,lane,project,agent,reason';
 const reqSt=()=>(LV.requests||{}).st||{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
 const reqKeyset=st=>st.sort===''||st.sort==='-at';
 const reqClean=st=>!lcount(st)&&!st.q&&reqKeyset(st);
@@ -58,7 +58,7 @@ function reqLoad(){const e=LV.requests;if(!e)return;const q=reqQuery(e.st),n=++H
 function reqAuto(){const st=reqSt();
  return window.scrollY<=200&&!DR&&!HS.cursor&&!HS.stack.length&&!HS.off&&!lcount(st)&&!st.q&&reqKeyset(st)}
 function reqTick(){const e=LV.requests;if(!e||reqSt().view==='cause'||!HS.newest||HS.newest>=curRange().to)return;
- const q=HQ+'search&'+rangeQuery()+'&'+lserver(e.st)+'&from='+(HS.newest+1)+'&to='+Date.now()+'&limit=1';
+ const q=HQ+'search&'+tzQuery()+'&'+lserver(e.st)+'&from='+(HS.newest+1)+'&to='+Date.now()+'&limit=1';
  hget(q).then(d=>{if(!d||typeof d!=='object')return;HS.new=n0(d.total);
   if(HS.new>0&&reqAuto()){reqReset();reqLoad()}else paint()},()=>{})}
 function reqPage(dir){const st=reqSt(),d=HS.data;if(!d)return;

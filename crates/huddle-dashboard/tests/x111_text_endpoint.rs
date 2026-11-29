@@ -422,6 +422,12 @@ async fn x178_every_answer_kind_says_nosniff() {
         ("/", "", 406),
         ("/huddle-router/state?recent_after=x", "", 400),
         ("/huddle-router/history?view=search&dur=a..b", "", 400),
+        ("/huddle-router/history?view=search&zzcanary=1", "", 400),
+        (
+            "/huddle-router/history?view=search&limit=1&limit=2",
+            "",
+            400,
+        ),
         ("/huddle-router/history?view=nope", "", 404),
         ("/huddle-router/text?capture=abc", "", 400),
     ] {

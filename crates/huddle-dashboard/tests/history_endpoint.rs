@@ -354,6 +354,63 @@ async fn t6_bad_parameters_are_400_and_an_unknown_view_404() {
 }
 
 #[tokio::test]
+async fn x213_an_unknown_key_is_a_400_on_every_view() {
+    let rig = rig(true).await;
+    for view in ["buckets", "totals", "search", "meta"] {
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?view={view}&zzcanary=1"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{view}: {status}");
+        assert!(!body.contains("zzcanary"), "{view}: {body}");
+        assert_eq!(body.trim(), "unknown key", "{view}");
+    }
+}
+
+#[tokio::test]
+async fn x213_a_repeated_single_key_is_a_400() {
+    let rig = rig(true).await;
+    for (query, key) in [
+        ("view=buckets&range=1h&range=24h", "range"),
+        ("view=buckets&session=s1&session=s2", "session"),
+        ("view=totals&by=model&by=lane", "by"),
+        ("view=meta&tz_offset_min=0&tz_offset_min=0", "tz_offset_min"),
+        ("view=search&limit=1&limit=2", "limit"),
+        ("view=search&sort=at&sort=-at", "sort"),
+        ("view=search&dur=1..2&dur=5..6", "dur"),
+        ("view=search&q=&q=", "q"),
+        ("view=search&from=1&from=2&to=3", "from"),
+        ("view=search&view=search", "view"),
+    ] {
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+        assert_eq!(body.trim(), format!("{key} must be given once"), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn x213_the_multi_valued_filters_still_repeat() {
+    let rig = rig(true).await;
+    json(
+        &rig,
+        "view=search&model=a&model=b&-lane=c&status=ok&status=error",
+    )
+    .await;
+    json(
+        &rig,
+        "view=search&session=a&session=b&agent=c&agent=d&project=e&project=f&reason=g&reason=h&-model=i&-model=j",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn t6_a_missing_database_answers_empty_results() {
     let rig = rig(false).await;
     let b = json(&rig, "view=buckets").await;
@@ -867,7 +924,10 @@ async fn x57_an_unknown_filter_key_is_a_400() {
         )
         .await;
         assert!(status.contains("400"), "{query}: {status}");
-        assert!(body.contains("modle"), "{query}: names the key: {body}");
+        assert!(
+            !body.contains("modle"),
+            "{query}: never echoes the key: {body}"
+        );
     }
     let known = json(
         &rig,
