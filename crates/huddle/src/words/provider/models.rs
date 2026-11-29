@@ -1,6 +1,6 @@
 //! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models with the
-//! picked ones marked, and changes the pick in models.toml, then makes `/model` and the agent
-//! files follow it at once. The list is asked here, in the CLI process, never through the router.
+//! picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
+//! the pick in models.toml, then makes `/model` and the agent files follow it at once. The list is asked here, in the CLI process, never through the router.
 //! An id is never echoed: it may be a pasted key.
 
 use std::io::Write;
@@ -17,6 +17,8 @@ use huddle_router::dispatch::os_roots;
 use huddle_router::keycache::sources_for;
 use huddle_router::upstream::{IDLE_TIMEOUT, UpstreamClient, UpstreamConfig};
 use huddle_setup::model_pick::{CheckedIds, PickState, apply_pick, checked_ids};
+use huddle_setup::settings::{load_doc, settings_path};
+use serde_json::{Map, Value};
 
 /// What the user asked the word to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,28 @@ enum Action {
     Add(Vec<String>),
     Remove(Vec<String>),
     Set(Vec<String>),
+}
+
+/// Where one model of the list stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    /// Not picked: `[ ]`.
+    Unpicked,
+    /// Picked, and `/model` holds it (or the provider is not set up, so `/model` holds none of
+    /// its models and setup writes the pick): `[x]`.
+    Picked,
+    /// Picked, but `/model` does not hold it yet: an upgrade chose it and no apply has run.
+    NotWritten,
+}
+
+/// The state of the model whose `/model` id is `claude_id`. `written` is the model ids in
+/// `/model`, or `None` when the provider is not set up.
+fn row_state(claude_id: &str, picked: bool, written: Option<&[String]>) -> RowState {
+    match (picked, written) {
+        (false, _) => RowState::Unpicked,
+        (true, Some(written)) if written.iter().all(|id| id != claude_id) => RowState::NotWritten,
+        (true, _) => RowState::Picked,
+    }
 }
 
 /// The provider's list as the word shows it.
@@ -52,7 +76,8 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env) -> i32 {
             .into_iter()
             .map(|model| model.id)
             .collect();
-        print_lines(&render(provider, &listed, &picked));
+        let written = written_ids(provider, &paths);
+        print_lines(&render(provider, &listed, &picked, written.as_deref()));
         return 0;
     }
     let next = match next_choice(provider, &action, current.as_deref())
@@ -128,14 +153,21 @@ fn next_choice(
     }
 }
 
-/// One line per model: the list's ids in order, then each picked id the list lacks.
-fn render(provider: &Provider, listed: &Listed, picked: &[String]) -> Vec<String> {
+/// One line per model: the list's ids in order, then each picked id the list lacks. When a
+/// picked model is not in `/model` yet, the last line names the `add` that writes it.
+fn render(
+    provider: &Provider,
+    listed: &Listed,
+    picked: &[String],
+    written: Option<&[String]>,
+) -> Vec<String> {
     let mut lines = vec![if listed.live {
         format!("list: live from {}", provider.display)
     } else {
         "list: built-in (the live list is unknown)".to_owned()
     }];
     let mut shown: Vec<&str> = Vec::new();
+    let mut unwritten: Vec<String> = Vec::new();
     let in_list = listed.ids.iter().map(String::as_str);
     let extra = picked
         .iter()
@@ -146,12 +178,14 @@ fn render(provider: &Provider, listed: &Listed, picked: &[String]) -> Vec<String
             continue;
         }
         shown.push(id);
-        let mark = if picked.iter().any(|p| base_id(p) == base_id(id)) {
-            "[x]"
-        } else {
-            "[ ]"
-        };
         let info = info_of(provider, id);
+        let is_picked = picked.iter().any(|p| base_id(p) == base_id(id));
+        let state = row_state(&info.claude_id, is_picked, written);
+        let mark = if state == RowState::Unpicked {
+            "[ ]"
+        } else {
+            "[x]"
+        };
         let mut line = format!("{mark} {}", info.claude_id);
         if provider.builtin.iter().any(|m| m.id == base_id(id)) {
             line.push_str(&format!("  {}", info.label));
@@ -159,13 +193,51 @@ fn render(provider: &Provider, listed: &Listed, picked: &[String]) -> Vec<String
         if price_of(&info.id).is_none() {
             line.push_str("  no price");
         }
+        if state == RowState::NotWritten {
+            line.push_str("  not in /model yet");
+            unwritten.push(base_id(id).to_owned());
+        }
         lines.push(line);
     }
     lines.push(format!(
         "pick: huddle provider {} models add <id>",
         provider.id
     ));
+    if !unwritten.is_empty() {
+        let them = if unwritten.len() == 1 { "it" } else { "them" };
+        lines.push(format!(
+            "not in /model yet; write {them}: huddle provider {} models add {}",
+            provider.id,
+            unwritten.join(" ")
+        ));
+    }
     lines
+}
+
+/// The model ids `/model` holds now (`modelPicker.options` in Claude Code's settings), or
+/// `None` when the provider is not set up or the settings cannot be read: then no row is
+/// marked as not written.
+fn written_ids(provider: &Provider, paths: &Paths) -> Option<Vec<String>> {
+    let enabled =
+        huddle_config::providers_file::read_enabled(&paths.config_dir, &[provider.id]).ok()?;
+    if enabled.iter().all(|id| id != provider.id) {
+        return None;
+    }
+    let (_, doc) = load_doc(&settings_path(paths)).ok()?;
+    Some(picker_ids(&doc))
+}
+
+/// The `model` of each row in `modelPicker.options`.
+fn picker_ids(doc: &Map<String, Value>) -> Vec<String> {
+    doc.get("modelPicker")
+        .and_then(|picker| picker.get("options"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("model")?.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One ask of the provider's list with the user's key, at most 10 s. Any failure is the
@@ -235,7 +307,7 @@ fn usage(provider: &str) -> i32 {
         std::io::stderr(),
         "huddle provider {provider} models: unknown action (not shown, in case it is a key).
 
-  huddle provider {provider} models                 list the models; [x] shows in /model
+  huddle provider {provider} models                 list the models; [x] is in /model unless marked
   huddle provider {provider} models add <id>...     show these too
   huddle provider {provider} models remove <id>...  stop showing these
   huddle provider {provider} models set <id>...     show exactly these
@@ -263,7 +335,7 @@ mod tests {
             ids: strings(&["kimi-k9", "kimi-k3", "kimi-k2.6"]),
             live: true,
         };
-        let lines = render(kimi(), &listed, &strings(&["kimi-k9", "kimi-k3"]));
+        let lines = render(kimi(), &listed, &strings(&["kimi-k9", "kimi-k3"]), None);
         assert_eq!(
             lines,
             strings(&[
@@ -279,9 +351,68 @@ mod tests {
             ids: strings(&["glm-5.4"]),
             live: false,
         };
-        let lines = render(zai, &built_in, &strings(&["glm-5.4"]));
+        let lines = render(zai, &built_in, &strings(&["glm-5.4"]), None);
         assert_eq!(lines[0], "list: built-in (the live list is unknown)");
         assert_eq!(lines[1], "[x] glm-5.4[1m]  GLM 5.4  no price");
+    }
+
+    #[test]
+    fn p3_row_state_tells_picked_from_written() {
+        let written = strings(&["kimi-k3"]);
+        assert_eq!(row_state("kimi-k3", true, Some(&written)), RowState::Picked);
+        assert_eq!(
+            row_state("kimi-k9", true, Some(&written)),
+            RowState::NotWritten
+        );
+        assert_eq!(
+            row_state("kimi-k9", false, Some(&written)),
+            RowState::Unpicked
+        );
+        assert_eq!(
+            row_state("kimi-k3", false, Some(&written)),
+            RowState::Unpicked
+        );
+        assert_eq!(row_state("kimi-k9", true, None), RowState::Picked);
+        assert_eq!(row_state("kimi-k9", true, Some(&[])), RowState::NotWritten);
+    }
+
+    #[test]
+    fn p3_the_listing_marks_a_pick_not_in_model_yet() {
+        let listed = Listed {
+            ids: strings(&["kimi-k9", "kimi-k3", "kimi-k2.6"]),
+            live: true,
+        };
+        let picked = strings(&["kimi-k9", "kimi-k3"]);
+        let lines = render(kimi(), &listed, &picked, Some(&strings(&["kimi-k3"])));
+        assert_eq!(
+            lines,
+            strings(&[
+                "list: live from Moonshot Kimi",
+                "[x] kimi-k9  no price  not in /model yet",
+                "[x] kimi-k3  Kimi K3",
+                "[ ] kimi-k2.6  Kimi K2.6",
+                "pick: huddle provider kimi models add <id>",
+                "not in /model yet; write it: huddle provider kimi models add kimi-k9",
+            ])
+        );
+        let both = render(kimi(), &listed, &picked, Some(&[]));
+        assert_eq!(
+            both.last().map(String::as_str),
+            Some("not in /model yet; write them: huddle provider kimi models add kimi-k9 kimi-k3")
+        );
+        let agree = render(kimi(), &listed, &picked, Some(&picked));
+        assert_eq!(agree, render(kimi(), &listed, &picked, None));
+        assert!(agree.iter().all(|line| !line.contains("not in /model")));
+    }
+
+    #[test]
+    fn p3_picker_ids_reads_the_model_rows() {
+        let doc: Map<String, Value> = serde_json::from_str(
+            r#"{"modelPicker":{"options":[{"model":"glm-5.3","label":"GLM 5.3"},{"label":"x"}]}}"#,
+        )
+        .expect("json");
+        assert_eq!(picker_ids(&doc), strings(&["glm-5.3"]));
+        assert!(picker_ids(&Map::new()).is_empty());
     }
 
     #[test]
@@ -290,7 +421,7 @@ mod tests {
             ids: strings(&["kimi-k3"]),
             live: true,
         };
-        let lines = render(kimi(), &listed, &strings(&["kimi-k8", "kimi-k3"]));
+        let lines = render(kimi(), &listed, &strings(&["kimi-k8", "kimi-k3"]), None);
         assert_eq!(lines[1], "[x] kimi-k3  Kimi K3");
         assert_eq!(lines[2], "[x] kimi-k8  no price");
         assert_eq!(lines.len(), 4);
