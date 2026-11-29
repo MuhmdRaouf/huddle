@@ -6,18 +6,17 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use huddle_catalog::models::{base_id, claims, info_of, models_for};
+use huddle_catalog::models::{base_id, info_of, models_for};
 use huddle_catalog::prices::price_of;
 use huddle_catalog::providers::Provider;
 use huddle_config::env::Env;
-use huddle_config::models_file::{self, MAX_ID_BYTES};
+use huddle_config::models_file;
 use huddle_config::paths::Paths;
 use huddle_dashboard::model_list::{KeysFor, ListSource, ModelLists, Trigger, catalog_list_urls};
 use huddle_router::dispatch::os_roots;
 use huddle_router::keycache::sources_for;
 use huddle_router::upstream::{IDLE_TIMEOUT, UpstreamClient, UpstreamConfig};
-use huddle_setup::agent_files::{self, AgentChange};
-use huddle_setup::model_entries;
+use huddle_setup::model_pick::{apply_pick, checked_ids};
 
 /// What the user asked the word to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,38 +76,6 @@ fn parse(args: &[String]) -> Option<Action> {
     }
 }
 
-/// Checks every id as models.toml does and against the lane's prefixes, and gives each as the
-/// provider's own id (`glm-5.4[1m]` is stored as `glm-5.4`). A refused id is named by its place.
-fn checked_ids(provider: &Provider, ids: &[String]) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for (place, id) in ids.iter().enumerate() {
-        if !safe_id(id) || !claims(provider, id) {
-            return Err(format!(
-                "id {} is not a {} model id (ids start with {})",
-                place + 1,
-                provider.display,
-                provider.model_prefixes.join(" or ")
-            ));
-        }
-        out.push(info_of(provider, id).id);
-    }
-    Ok(out)
-}
-
-/// Whether a typed id is safe to store and to name a file by: the whole id is at most 128 bytes,
-/// and the id without one trailing `[1m]` is 1 or more bytes of `A-Z a-z 0-9 . _ -`, does not
-/// start with a dot and holds no `..`.
-fn safe_id(id: &str) -> bool {
-    let base = base_id(id);
-    id.len() <= MAX_ID_BYTES
-        && !base.is_empty()
-        && base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !base.starts_with('.')
-        && !base.contains("..")
-}
-
 /// The pick after the action. `add` and `remove` start from what `/model` shows now: the
 /// newest built-in model when nothing is chosen yet.
 fn next_choice(
@@ -125,7 +92,7 @@ fn next_choice(
         Action::List => Ok(now),
         Action::Add(ids) => {
             let mut next = now;
-            for id in checked_ids(provider, ids)? {
+            for id in checked_ids(provider, ids).map_err(|refused| refused.line(provider))? {
                 if next.iter().all(|kept| !same(kept, &id)) {
                     next.push(id);
                 }
@@ -133,7 +100,7 @@ fn next_choice(
             Ok(next)
         }
         Action::Remove(ids) => {
-            let gone = checked_ids(provider, ids)?;
+            let gone = checked_ids(provider, ids).map_err(|refused| refused.line(provider))?;
             Ok(now
                 .into_iter()
                 .filter(|kept| gone.iter().all(|id| !same(kept, id)))
@@ -141,7 +108,7 @@ fn next_choice(
         }
         Action::Set(ids) => {
             let mut next: Vec<String> = Vec::new();
-            for id in checked_ids(provider, ids)? {
+            for id in checked_ids(provider, ids).map_err(|refused| refused.line(provider))? {
                 if next.iter().all(|kept| !same(kept, &id)) {
                     next.push(id);
                 }
@@ -224,63 +191,20 @@ fn ask_list(provider: &'static Provider, env: &Env, paths: &Paths) -> Listed {
     }
 }
 
-/// Stores the pick, then, when the provider is set up, makes `/model` and the agent files
-/// follow it. A provider not set up keeps the pick for its setup.
+/// Applies the pick through the shared path and prints what it did. A choice that could not
+/// be saved goes to stderr.
 fn pick(
     provider: &'static Provider,
     paths: &Paths,
     current: Option<&[String]>,
     next: &[String],
 ) -> i32 {
-    let before: Vec<String> = models_for(provider, current)
-        .into_iter()
-        .map(|model| model.id)
-        .collect();
-    if let Err(error) = models_file::set_chosen(&paths.config_dir, provider.id, next) {
-        return fail(&format!("could not save the choice: {error}"));
+    let outcome = apply_pick(paths, provider, current, next);
+    if outcome.failed && !outcome.set_up {
+        return fail(&outcome.lines.join("\n"));
     }
-    let enabled = huddle_config::providers_file::read_enabled(&paths.config_dir, &[provider.id])
-        .unwrap_or_default();
-    if enabled.iter().all(|id| id != provider.id) {
-        print_lines(&[format!(
-            "{} is not set up; {}setup shows the pick in /model.",
-            provider.id, provider.slash
-        )]);
-        return 0;
-    }
-    let mut lines = Vec::new();
-    let mut failed = false;
-    let mut changed = before != next;
-    match model_entries::apply(paths, provider) {
-        Ok(outcome) => {
-            changed |= outcome.changed;
-            lines.extend(outcome.lines);
-        }
-        Err(error) => {
-            failed = true;
-            lines.push(format!("could not update settings.json: {error}"));
-        }
-    }
-    match agent_files::sync_provider(paths, provider) {
-        Ok(AgentChange { done, kept }) => {
-            if !done.is_empty() {
-                lines.push(format!("agents: {}", done.join(", ")));
-            }
-            lines.extend(
-                kept.iter()
-                    .map(|name| format!("{name} exists and is not huddle's; left as it is")),
-            );
-        }
-        Err(error) => {
-            failed = true;
-            lines.push(format!("could not write the agents: {error}"));
-        }
-    }
-    if changed && !failed {
-        lines.push("Restart Claude Code to see the change in /model.".to_owned());
-    }
-    print_lines(&lines);
-    if failed { 1 } else { 0 }
+    print_lines(&outcome.lines);
+    if outcome.failed { 1 } else { 0 }
 }
 
 fn print_lines(lines: &[String]) {
@@ -391,18 +315,6 @@ mod tests {
         assert!(next_choice(qwen, &dotted, None).is_err());
         let fine = Action::Add(strings(&["kimi-k9[1m]", "kimi-K_9.1"]));
         assert!(next_choice(kimi(), &fine, None).is_ok());
-    }
-
-    #[test]
-    fn x241_a_long_id_with_its_suffix_is_refused_without_echo() {
-        let at_cap = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 9));
-        assert_eq!(at_cap.len(), MAX_ID_BYTES);
-        assert!(safe_id(&at_cap));
-        let over = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 8));
-        assert!(!safe_id(&over));
-        let ids = strings(&["kimi-k3", &over]);
-        let refused = next_choice(kimi(), &Action::Add(ids), None).expect_err("refused");
-        assert!(!refused.contains(&over));
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod erase;
 pub mod install;
 pub mod ledger_file;
 pub mod model_entries;
+pub mod model_pick;
 pub mod old_plugins;
 pub mod provider_setup;
 pub mod settings;
