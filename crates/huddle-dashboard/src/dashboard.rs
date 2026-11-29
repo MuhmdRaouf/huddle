@@ -41,7 +41,7 @@ use huddle_router::server::{
     HISTORY_PATH, Handler, LIVE_PATH, PAGE_PATH, RespBody, STATE_PATH, TEXT_PATH, anthropic_error,
     full_body, json_answer,
 };
-use huddle_sessions::Worktree;
+use huddle_sessions::{Session, Worktree};
 
 /// What a client that cannot read gzip is told.
 const NEEDS_GZIP: &str =
@@ -96,6 +96,9 @@ pub type KeyPresent = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 /// a blocking thread, once per history request.
 pub type HistoryOpen = Arc<dyn Fn() -> Option<History> + Send + Sync>;
 
+/// The sessions the credit pass reads: a cached reading, the same handle until the next lands.
+pub type CreditSessions = Arc<dyn Fn() -> Arc<Vec<Session>> + Send + Sync>;
+
 /// What the snapshot needs from outside the router. Each closure answers from a cache and
 /// never blocks: a slow read refreshes the cache off the request path.
 #[derive(Clone)]
@@ -121,6 +124,9 @@ pub struct DashboardInputs {
     /// Claude Code's sessions and the projects' worktrees: the cached reading itself, the same
     /// handle until the next reading lands. Asked only while a page is open.
     pub sessions: Arc<dyn Fn() -> Arc<SessionsReading> + Send + Sync>,
+    /// Claude Code's sessions without the worktrees, for the credit pass: the cached reading
+    /// itself, the same handle until the next reading lands. Asked only while no page is open.
+    pub credit_sessions: CreditSessions,
     /// The plugin page: `{state, rows, checks}`. Asked only while a page is open.
     pub plugins: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
     /// The harness page: `{state, rows}`. Asked only while a page is open. The flag is true when
@@ -218,6 +224,10 @@ impl Default for DashboardInputs {
                 let none = Arc::new(SessionsReading::default());
                 move || Arc::clone(&none)
             }),
+            credit_sessions: Arc::new({
+                let none = Arc::new(Vec::new());
+                move || Arc::clone(&none)
+            }),
             plugins: Arc::new(checking),
             harnesses: Arc::new(|_| checking()),
             history: Arc::new(|| None),
@@ -247,6 +257,8 @@ pub struct Dashboard {
     history_cache: Arc<HistoryCache>,
     /// The last sessions reading and its joined copy for snapshots.
     reading: Mutex<Reading>,
+    /// The credit sessions reading last credited, told by its address like `Reading::source`.
+    credited: Mutex<Weak<Vec<Session>>>,
     /// The `machine` event written for the latest joined reading.
     machine_frame: Mutex<Option<FrameSlot>>,
     /// The one snapshot builder every open feed reads from, while a feed is open.
@@ -331,6 +343,7 @@ impl Dashboard {
             feeds: Mutex::new(VecDeque::new()),
             history_cache: Arc::default(),
             reading: Mutex::default(),
+            credited: Mutex::new(Weak::new()),
             machine_frame: Mutex::new(None),
             hub: Mutex::new(None),
             credit_after: CREDIT_AFTER,
@@ -418,7 +431,18 @@ impl Dashboard {
                     () = drained(self.drain.clone()) => return,
                 }
             }
-            self.machine();
+            self.credit_from();
+        }
+    }
+
+    /// Credits the live state from the latest credit sessions reading, once per reading. The
+    /// reading has no worktrees, so a pass starts no `git`.
+    fn credit_from(&self) {
+        let latest = (self.inputs.credit_sessions)();
+        let mut credited = self.credited.lock().unwrap_or_else(PoisonError::into_inner);
+        if !std::ptr::eq(credited.as_ptr(), Arc::as_ptr(&latest)) {
+            self.live.credit(&latest);
+            *credited = Arc::downgrade(&latest);
         }
     }
 
@@ -1431,16 +1455,13 @@ mod l28_tests {
         );
     }
 
-    type Sessions = Arc<dyn Fn() -> Arc<SessionsReading> + Send + Sync>;
+    type Sessions = super::CreditSessions;
 
     /// A sessions input that models the daemon's cache: the first ask returns the old reading
     /// and starts a read; the tagged reading comes back from the next ask on.
     fn cache_like(asks: Arc<AtomicUsize>) -> Sessions {
-        let old = Arc::new(SessionsReading::default());
-        let tagged = Arc::new(SessionsReading {
-            sessions: vec![session("req_A")],
-            worktrees: Vec::new(),
-        });
+        let old = Arc::new(Vec::new());
+        let tagged = Arc::new(vec![session("req_A")]);
         Arc::new(move || {
             if asks.fetch_add(1, Ordering::Relaxed) == 0 {
                 Arc::clone(&old)
@@ -1453,7 +1474,7 @@ mod l28_tests {
     /// A dashboard on `sessions` with a 40 ms quiet wait and a 20 ms follow-up wait.
     fn fast(live: &Arc<LiveState>, sessions: Sessions) -> Arc<Dashboard> {
         let inputs = DashboardInputs {
-            sessions,
+            credit_sessions: sessions,
             ..DashboardInputs::default()
         };
         let dashboard = Arc::new(
@@ -1488,7 +1509,7 @@ mod l28_tests {
     async fn l28_a_pass_stops_after_two_follow_up_asks() {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let never = Arc::new(SessionsReading::default());
+        let never = Arc::new(Vec::new());
         let sessions: Sessions = Arc::new({
             let asks = Arc::clone(&asks);
             move || {
@@ -1519,12 +1540,9 @@ mod l28_tests {
     fn counting() -> (Arc<Dashboard>, Arc<LiveState>, Arc<AtomicUsize>) {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let after = Arc::new(SessionsReading {
-            sessions: vec![session("req_A")],
-            worktrees: Vec::new(),
-        });
+        let after = Arc::new(vec![session("req_A")]);
         let inputs = DashboardInputs {
-            sessions: Arc::new({
+            credit_sessions: Arc::new({
                 let asks = Arc::clone(&asks);
                 move || {
                     asks.fetch_add(1, Ordering::Relaxed);
@@ -1570,7 +1588,7 @@ mod l28_tests {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
         let inputs = DashboardInputs {
-            sessions: cache_like(Arc::clone(&asks)),
+            credit_sessions: cache_like(Arc::clone(&asks)),
             ..DashboardInputs::default()
         };
         let dashboard = Arc::new(
@@ -1628,12 +1646,9 @@ mod l28_tests {
     async fn x48_a_steady_load_asks_at_most_once_per_max_wait() {
         let live = Arc::new(LiveState::new(now_ms()));
         let times = Arc::new(Mutex::new(Vec::<std::time::Instant>::new()));
-        let tagged = Arc::new(SessionsReading {
-            sessions: vec![session("req_A")],
-            worktrees: Vec::new(),
-        });
+        let tagged = Arc::new(vec![session("req_A")]);
         let inputs = DashboardInputs {
-            sessions: Arc::new({
+            credit_sessions: Arc::new({
                 let times = Arc::clone(&times);
                 move || {
                     if let Ok(mut times) = times.lock() {
@@ -1719,11 +1734,11 @@ mod l28_tests {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
         let inputs = DashboardInputs {
-            sessions: Arc::new({
+            credit_sessions: Arc::new({
                 let asks = Arc::clone(&asks);
                 move || {
                     asks.fetch_add(1, Ordering::Relaxed);
-                    Arc::new(SessionsReading::default())
+                    Arc::new(Vec::new())
                 }
             }),
             ..DashboardInputs::default()
@@ -1741,9 +1756,9 @@ mod l28_tests {
     async fn l46_the_drain_ends_the_pass_during_its_follow_up_wait() {
         let live = Arc::new(LiveState::new(now_ms()));
         let asks = Arc::new(AtomicUsize::new(0));
-        let never = Arc::new(SessionsReading::default());
+        let never = Arc::new(Vec::new());
         let inputs = DashboardInputs {
-            sessions: Arc::new({
+            credit_sessions: Arc::new({
                 let asks = Arc::clone(&asks);
                 move || {
                     asks.fetch_add(1, Ordering::Relaxed);
@@ -1900,6 +1915,144 @@ mod l28_tests {
             0,
             "only the cache keeps a reading alive; the dashboard holds a Weak",
         );
+    }
+}
+
+#[cfg(test)]
+mod x243_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use huddle_sessions::{RequestTag, Session, SessionState, Usage};
+
+    use super::{Dashboard, DashboardInputs, SessionsReading};
+    use huddle_config::clock::now_ms;
+    use huddle_router::live::{Finish, LiveState, RequestStart};
+    use huddle_router::rows::RecentRow;
+
+    fn session() -> Session {
+        Session {
+            id: "s1".into(),
+            title: String::new(),
+            project: None,
+            repo: None,
+            worktree: None,
+            cwd: Some("/p/huddle".into()),
+            branch: None,
+            model: None,
+            state: SessionState::YourTurn,
+            started_ms: None,
+            last_ms: None,
+            state_since_ms: None,
+            open_tasks: 0,
+            question_tool: None,
+            context_tokens: None,
+            context_limit: 200_000,
+            cache_ttl_ms: 300_000,
+            last_request_ms: None,
+            agents: Vec::new(),
+            request_ids: vec![RequestTag {
+                request_id: "req_A".into(),
+                agent_id: "agent-x".into(),
+                usage: Usage {
+                    input: 10,
+                    cache_read: 200,
+                    cache_write: 30,
+                    output: 70,
+                },
+                stop: Some("end_turn".into()),
+            }],
+        }
+    }
+
+    /// A request that finished with the upstream id `req_A`, whose session tag lands later.
+    fn finish_request(live: &LiveState) {
+        let id = live.start(RequestStart {
+            session: Some("s1".into()),
+            model: "claude-opus-5-5".into(),
+            lane: "anthropic".into(),
+            now_ms: now_ms(),
+        });
+        live.finish(
+            id,
+            Finish {
+                status: 200,
+                upstream_id: Some("req_A".into()),
+                now_ms: now_ms(),
+                ..Finish::default()
+            },
+        );
+    }
+
+    /// What a credit sets on a row: the agent, the usage and the stop reason.
+    type Credited = (
+        Option<String>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<u64>,
+        Option<String>,
+    );
+
+    fn credited(live: &LiveState) -> Credited {
+        let (_, rows, _) = live.recent_since(0, None);
+        let row: &RecentRow = rows.first().expect("the finished request");
+        (
+            row.agent.clone(),
+            row.tokens_in,
+            row.tokens_out,
+            row.cache_read,
+            row.cache_write,
+            row.stop.clone(),
+        )
+    }
+
+    #[tokio::test]
+    async fn x243_the_credit_pass_never_asks_for_the_page_reading() {
+        let live = Arc::new(LiveState::new(now_ms()));
+        let page_reads = Arc::new(AtomicUsize::new(0));
+        let tagged = Arc::new(vec![session()]);
+        let inputs = DashboardInputs {
+            // Stands in for the reader that also lists the worktrees.
+            sessions: Arc::new({
+                let page_reads = Arc::clone(&page_reads);
+                move || {
+                    page_reads.fetch_add(1, Ordering::Relaxed);
+                    Arc::new(SessionsReading::default())
+                }
+            }),
+            credit_sessions: Arc::new(move || Arc::clone(&tagged)),
+            ..DashboardInputs::default()
+        };
+        let dashboard = Arc::new(
+            Dashboard::new(Arc::clone(&live), inputs, Arc::new(Vec::new))
+                .with_credit_after(Duration::from_millis(10)),
+        );
+        dashboard.credit_after_finishes();
+        finish_request(&live);
+        let start = std::time::Instant::now();
+        while credited(&live).0.is_none() && start.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(page_reads.load(Ordering::Relaxed), 0, "no page reading");
+        let by_pass = credited(&live);
+        assert_eq!(by_pass.0.as_deref(), Some("s1:agent-x"));
+
+        // The same session credited the page's way, through `machine()`.
+        let page_live = Arc::new(LiveState::new(now_ms()));
+        let machine = Arc::new(SessionsReading {
+            sessions: vec![session()],
+            worktrees: Vec::new(),
+        });
+        let page_inputs = DashboardInputs {
+            sessions: Arc::new(move || Arc::clone(&machine)),
+            ..DashboardInputs::default()
+        };
+        let page = Dashboard::new(Arc::clone(&page_live), page_inputs, Arc::new(Vec::new));
+        finish_request(&page_live);
+        page.machine();
+        assert_eq!(by_pass, credited(&page_live));
     }
 }
 

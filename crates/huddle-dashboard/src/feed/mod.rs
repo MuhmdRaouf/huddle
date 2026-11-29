@@ -17,7 +17,7 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
-use huddle_sessions::{Limits, SessionScanner, worktrees};
+use huddle_sessions::{Limits, Session, SessionScanner, worktrees};
 use tokio::runtime::Handle;
 
 use self::checks::harnesses::{self};
@@ -111,14 +111,27 @@ pub fn start(
         Arc::new(move || read_all(&paths, port, &presence, keep_days))
     };
     let cache = Cache::new(reading, WINDOW, runtime.clone());
+    // The page cache and the credit cache share one scanner: `scan` rebuilds its cursors on
+    // every call, so either cache's read leaves them right for the other.
+    let scanner = Arc::new(Mutex::new(SessionScanner::default()));
     let sessions = Cache::new(
         Arc::new({
-            let paths = paths.clone();
-            // The cache runs one read at a time, so the scanner's lock is never contended.
-            let scanner = Mutex::new(SessionScanner::default());
+            let (paths, scanner) = (paths.clone(), Arc::clone(&scanner));
             move || {
                 let mut scanner = scanner.lock().unwrap_or_else(PoisonError::into_inner);
                 read_machine(&paths, &mut scanner)
+            }
+        }),
+        SESSIONS_WINDOW,
+        runtime.clone(),
+    );
+    // The credit pass reads only the sessions: no worktree, so no `git`.
+    let credit_sessions = Cache::new(
+        Arc::new({
+            let paths = paths.clone();
+            move || {
+                let mut scanner = scanner.lock().unwrap_or_else(PoisonError::into_inner);
+                read_sessions(&paths, &mut scanner)
             }
         }),
         SESSIONS_WINDOW,
@@ -160,6 +173,7 @@ pub fn start(
         process: Arc::new(move || *process.latest()),
         supervision: Arc::new(move || read_supervision(&*router_record, &record_paths)),
         sessions: Arc::new(move || sessions.latest()),
+        credit_sessions: Arc::new(move || credit_sessions.latest()),
         plugins: Arc::new(move || json_of(&*plugin_checks.latest())),
         harnesses: Arc::new(move |fresh| {
             json_of(&*if fresh {
@@ -245,10 +259,14 @@ fn read_keys(env: &Env, store: &dyn Keystore) -> HashMap<&'static str, bool> {
         .collect()
 }
 
-/// The sessions, read through `scanner` so a log is read only where it changed, and the
-/// worktrees of their folders.
+/// The sessions, read through `scanner` so a log is read only where it changed.
+fn read_sessions(paths: &Paths, scanner: &mut SessionScanner) -> Vec<Session> {
+    scanner.scan(&paths.claude_dir, now_ms(), Limits::default())
+}
+
+/// The sessions, as `read_sessions` reads them, and the worktrees of their folders.
 fn read_machine(paths: &Paths, scanner: &mut SessionScanner) -> SessionsReading {
-    let sessions = scanner.scan(&paths.claude_dir, now_ms(), Limits::default());
+    let sessions = read_sessions(paths, scanner);
     let cwds: Vec<PathBuf> = sessions
         .iter()
         .filter_map(|session| session.cwd.as_deref().map(PathBuf::from))
@@ -417,6 +435,33 @@ mod tests {
         assert_eq!(wiring_of(None, 4835, |_| true), Wiring::default());
         assert_eq!(wiring_of(Some("{"), 4835, |_| true), Wiring::default());
         assert_eq!(wiring_of(Some("{}"), 4835, |_| true), Wiring::default());
+    }
+
+    #[test]
+    fn x243_read_sessions_lists_what_read_machine_lists() {
+        let home = huddle_testkit::temp_home::TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        // The log's folder is a plain folder, not a git repo.
+        let project = home.root().join("work").join("plain");
+        std::fs::create_dir_all(&project).expect("the project folder");
+        let logs = paths.claude_dir.join("projects").join("-work-plain");
+        std::fs::create_dir_all(&logs).expect("the projects folder");
+        let at = huddle_config::clock::iso_utc_ms(now_ms());
+        let cwd = project.display();
+        let lines = [
+            format!(
+                r#"{{"type":"user","timestamp":"{at}","cwd":"{cwd}","message":{{"role":"user","content":"hi"}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","cwd":"{cwd}","requestId":"req_A","message":{{"model":"m","stop_reason":"end_turn","usage":{{"input_tokens":3,"output_tokens":5}}}}}}"#
+            ),
+        ];
+        std::fs::write(logs.join("s1.jsonl"), lines.join("\n") + "\n").expect("the log");
+        let sessions = read_sessions(&paths, &mut SessionScanner::default());
+        let machine = read_machine(&paths, &mut SessionScanner::default());
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert_eq!(sessions, machine.sessions);
     }
 
     #[test]
