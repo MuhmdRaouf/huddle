@@ -1,5 +1,5 @@
 ---
-description: Turn minimax off: its models out of /model, huddle-router stops routing this provider, stored key removed
+description: Turn minimax off: its models out of /model, its agents deleted, huddle-router stops routing this provider, stored key removed
 allowed-tools: Bash(sh:*)
 ---
 

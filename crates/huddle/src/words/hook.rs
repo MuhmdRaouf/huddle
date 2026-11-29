@@ -119,9 +119,9 @@ fn session_start(env: &Env, paths: &Paths, exe: &Path) {
     }
 }
 
-/// One pass over the enabled providers: re-applies a plugin update's wiring removal and names
-/// each provider whose key is missing. Every failure stays silent: a hook never disturbs the
-/// session it observes.
+/// One pass over the enabled providers: re-applies a plugin update's wiring removal, keeps one
+/// agent file per ticked model and names each provider whose key is missing. Every failure stays
+/// silent: a hook never disturbs the session it observes.
 fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
     let enabled = huddle_config::providers_file::read_enabled(
         &paths.config_dir,
@@ -134,6 +134,7 @@ fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
             continue;
         };
         let _ = huddle_setup::model_entries::apply(paths, provider);
+        let _ = huddle_setup::agent_files::sync_provider(paths, provider);
         if !key_present(env, paths, provider) {
             let enter = match provider.key_env.first() {
                 Some(name) => format!(

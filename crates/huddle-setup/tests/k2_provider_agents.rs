@@ -1,3 +1,4 @@
+use huddle_catalog::models::{models_for, newest};
 use huddle_catalog::providers::providers;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
@@ -12,14 +13,14 @@ fn paths_for(home: &TempHome) -> Paths {
 #[test]
 fn k2_every_provider_has_two_agents_with_bare_names() {
     for provider in providers() {
-        for model in [provider.main, provider.flash] {
-            let text = provider_agent_text(provider, model.id);
+        for model in models_for(provider, None) {
+            let text = provider_agent_text(provider, &model);
             assert!(
                 text.contains(&format!("\nname: {}\n", model.id)),
                 "{}",
                 provider.id
             );
-            assert!(text.contains(&format!("\nmodel: {}\n", model.id)));
+            assert!(text.contains(&format!("\nmodel: {}\n", model.claude_id)));
             assert!(text.contains("\nmanaged-by: huddle\n"));
             assert!(!text.contains(&format!("{}:", provider.id)), "{text}");
             assert!(!text.contains("/zai:setup"), "{text}");
@@ -37,6 +38,6 @@ fn k2_the_family_sync_keeps_provider_agents() {
     sync_provider(&paths, zai).expect("sync provider");
     sync(&paths).expect("sync");
     let dir = paths.claude_dir.join("agents");
-    assert!(dir.join("glm-5.3.md").exists());
-    assert!(dir.join("glm-5.3-flash.md").exists());
+    let newest = newest(zai).expect("zai has a built-in model");
+    assert!(dir.join(format!("{}.md", newest.id)).exists());
 }

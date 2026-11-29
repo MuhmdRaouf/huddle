@@ -1,5 +1,6 @@
 //! `huddle provider <p> remove`: the lane out, the settings back the way the ledger found
-//! them, the provider's agents and the stored key gone. The router keeps serving the other providers.
+//! them, the provider's agents, its chosen models and the stored key gone. The router keeps
+//! serving the other providers.
 
 use std::io::Write;
 
@@ -59,6 +60,10 @@ pub fn run(provider: &'static Provider, env: &Env) -> i32 {
             failed = true;
             lines.push(format!("could not remove the agents: {error}"));
         }
+    }
+    if let Err(error) = huddle_config::models_file::forget(&paths.config_dir, provider.id) {
+        failed = true;
+        lines.push(format!("could not clear the chosen models: {error}"));
     }
     if let Err(error) = platform_default(&paths).delete(provider.id) {
         failed = true;

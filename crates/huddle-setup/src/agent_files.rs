@@ -7,7 +7,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use huddle_catalog::providers::{Provider, providers};
+use huddle_catalog::models::{ModelInfo, claimed_by, claims, models_for};
+use huddle_catalog::providers::Provider;
+use huddle_config::models_file;
 use huddle_config::paths::Paths;
 
 /// The marker line that says a file is huddle's to manage.
@@ -31,12 +33,15 @@ pub enum AgentFilesError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// models.toml could not be read, so huddle does not know which agents are wanted.
+    Models(models_file::ModelsFileError),
 }
 
 impl std::fmt::Display for AgentFilesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AgentFilesError::Io { path, source } => write!(f, "{}: {}", path.display(), source),
+            AgentFilesError::Models(error) => write!(f, "{error}"),
         }
     }
 }
@@ -45,6 +50,7 @@ impl std::error::Error for AgentFilesError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             AgentFilesError::Io { source, .. } => Some(source),
+            AgentFilesError::Models(error) => Some(error),
         }
     }
 }
@@ -76,7 +82,7 @@ pub fn sync(paths: &Paths) -> Result<(), AgentFilesError> {
     Ok(())
 }
 
-/// What `sync_provider` and `remove_provider` did with a provider's two agent files.
+/// What `sync_provider` and `remove_provider` did with a provider's agent files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentChange {
     /// The model ids whose files are huddle's after a sync, or were huddle's and are gone after
@@ -86,40 +92,51 @@ pub struct AgentChange {
     pub kept: Vec<String>,
 }
 
-/// Writes the provider's main and flash agents. A file without huddle's marker is left alone
-/// and named in `kept`.
+/// Writes one agent per wanted model (`models_for` the provider's choice in models.toml), then
+/// deletes each managed file of the provider that no wanted model names. A file without huddle's
+/// marker is never touched; it is named in `kept` when it holds a wanted name. A model whose id
+/// is not a safe file stem gets no file.
 pub fn sync_provider(paths: &Paths, provider: &Provider) -> Result<AgentChange, AgentFilesError> {
+    let chosen =
+        models_file::chosen(&paths.config_dir, provider.id).map_err(AgentFilesError::Models)?;
+    let wanted: Vec<ModelInfo> = models_for(provider, chosen.as_deref())
+        .into_iter()
+        .filter(|model| is_safe_stem(&model.id))
+        .collect();
     let dir = paths.claude_dir.join("agents");
     ensure_dir(&dir)?;
     sweep_stale_temps(&dir)?;
     let mut change = AgentChange::default();
-    for id in provider_model_ids(provider) {
-        let name = format!("{id}.md");
-        if write_wanted(&dir, &name, &provider_agent_text(provider, id))? {
-            change.done.push(id.to_string());
+    for model in &wanted {
+        let name = format!("{}.md", model.id);
+        if write_wanted(&dir, &name, &provider_agent_text(provider, model))? {
+            change.done.push(model.id.clone());
         } else {
             change.kept.push(name);
+        }
+    }
+    for (stem, path) in managed_provider_files(&dir, provider)? {
+        if wanted.iter().all(|model| model.id != stem) {
+            delete_file(&path)?;
         }
     }
     Ok(change)
 }
 
-/// Deletes the provider's agent files that carry huddle's marker.
+/// Deletes every managed agent file whose name the provider's lane claims.
 pub fn remove_provider(paths: &Paths, provider: &Provider) -> Result<AgentChange, AgentFilesError> {
     let dir = paths.claude_dir.join("agents");
     let mut change = AgentChange::default();
-    for id in provider_model_ids(provider) {
-        let name = format!("{id}.md");
-        let path = dir.join(&name);
-        match std::fs::read(&path) {
-            Ok(bytes) if is_managed(&bytes) => {
-                delete_file(&path)?;
-                change.done.push(id.to_string());
-            }
-            Ok(_) => change.kept.push(name),
-            Err(_) => {}
-        }
+    match std::fs::metadata(&dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(change),
+        Err(source) => return Err(AgentFilesError::Io { path: dir, source }),
     }
+    for (stem, path) in managed_provider_files(&dir, provider)? {
+        delete_file(&path)?;
+        change.done.push(stem);
+    }
+    change.done.sort();
     Ok(change)
 }
 
@@ -195,15 +212,38 @@ fn write_wanted(dir: &Path, name: &str, content: &str) -> Result<bool, AgentFile
     }
 }
 
-fn provider_model_ids(provider: &Provider) -> [&'static str; 2] {
-    [provider.main.id, provider.flash.id]
+/// The stems and paths of the managed `.md` files whose stem the provider's lane claims.
+fn managed_provider_files(
+    dir: &Path,
+    provider: &Provider,
+) -> Result<Vec<(String, PathBuf)>, AgentFilesError> {
+    let mut found = Vec::new();
+    for (name, path) in managed_files(dir)? {
+        if let Some(stem) = name.strip_suffix(".md")
+            && claims(provider, stem)
+        {
+            found.push((stem.to_string(), path));
+        }
+    }
+    Ok(found)
 }
 
+/// Whether the id can name a file inside the agents folder: 1 to 128 bytes of
+/// `[A-Za-z0-9._[]-]`, not starting with a dot and holding no `..`. A chosen id comes from
+/// models.toml and the provider's list, so it never reaches a path unchecked.
+fn is_safe_stem(id: &str) -> bool {
+    let allowed =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'[' | b']');
+    (1..=128).contains(&id.len())
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.bytes().all(allowed)
+}
+
+/// A file some provider's lane claims belongs to `sync_provider`, not to the family sync.
 fn is_provider_agent_file(name: &str) -> bool {
-    providers()
-        .iter()
-        .flat_map(provider_model_ids)
-        .any(|id| name.strip_suffix(".md") == Some(id))
+    name.strip_suffix(".md")
+        .is_some_and(|stem| claimed_by(stem).is_some())
 }
 
 fn write_atomic(dir: &Path, name: &str, content: &str) -> Result<(), AgentFilesError> {
@@ -283,40 +323,17 @@ fn file_content(stem: &str, description: &str, id: &str) -> String {
     )
 }
 
-/// The agent file for one of the provider's two models: the main model is the capable tier and
-/// the flash model the faster one.
-pub fn provider_agent_text(provider: &Provider, model_id: &str) -> String {
-    let main = &provider.main;
-    let flash = &provider.flash;
+/// The agent file for one of the provider's models.
+pub fn provider_agent_text(provider: &Provider, model: &ModelInfo) -> String {
     let display = provider.display;
-    let (model, summary, tier, example, color) = if model_id == flash.id {
-        (
-            flash,
-            "the same work you would give a Sonnet subagent when speed matters more than depth",
-            format!("Faster, cheaper tier of {}. {NOT_FOR}", main.id),
-            "  user: \"Which services still call the v1 billing API?\"\n  assistant: \"A checkable sweep for MODEL.\"",
-            "cyan",
-        )
-    } else {
-        (
-            main,
-            "work you would give a Sonnet subagent",
-            format!(
-                "Give it one self-contained task with exact paths and proving commands. {NOT_FOR} Faster tier: {}.",
-                flash.id
-            ),
-            "  user: \"Login sometimes fails in production; why?\"\n  assistant: \"An unknown cause: I'll diagnose it myself.\"",
-            "green",
-        )
-    };
-    let id = model.id;
-    let label = model.label;
-    let example = example.replace("MODEL", id);
+    let id = &model.id;
+    let claude_id = &model.claude_id;
+    let label = &model.label;
     format!(
         "---
 name: {id}
 description: |-
-  Use this agent for {summary}, run on {display}: a clear spec or pattern, renames across files, tests for existing behaviour, fixes the project's commands can prove. It runs on {id} through huddle-router. {tier}
+  Use this agent for work you would give a Sonnet subagent, run on {display}: a clear spec or pattern, renames across files, tests for existing behaviour, fixes the project's commands can prove. It runs on {id} through huddle-router. Give it one self-contained task with exact paths and proving commands. {NOT_FOR}
 
   <example>
   user: \"Rename getUserById to findUser everywhere, tests too.\"
@@ -324,11 +341,12 @@ description: |-
   </example>
 
   <example>
-{example}
+  user: \"Login sometimes fails in production; why?\"
+  assistant: \"An unknown cause: I'll diagnose it myself.\"
   </example>
-model: {id}
+model: {claude_id}
 effort: max
-color: {color}
+color: green
 tools: {TOOLS}
 managed-by: huddle
 ---

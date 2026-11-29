@@ -56,20 +56,17 @@ fn k2_setup_writes_the_providers_two_agents() {
     let port = free_port();
     stored_zai_key(&home);
     let stdout = setup(&home, port, 200);
-    assert!(
-        stdout.contains("agents: glm-5.3, glm-5.3-flash"),
-        "{stdout}"
-    );
-    for id in ["glm-5.3", "glm-5.3-flash"] {
-        let text = fs::read_to_string(agent(&home, id)).expect("agent file");
-        assert!(text.contains(&format!("\nname: {id}\n")), "{text}");
-        assert!(text.contains(&format!("\nmodel: {id}\n")), "{text}");
-        assert!(text.contains("\nmanaged-by: huddle\n"), "{text}");
-        assert!(!text.contains("zai:"), "{text}");
-        assert!(!text.contains("/zai:setup"), "{text}");
-    }
+    assert!(stdout.contains("agents: glm-5.4\n"), "{stdout}");
+    let text = fs::read_to_string(agent(&home, "glm-5.4")).expect("agent file");
+    assert!(text.contains("\nname: glm-5.4\n"), "{text}");
+    assert!(text.contains("\nmodel: glm-5.4[1m]\n"), "{text}");
+    assert!(text.contains("\nmanaged-by: huddle\n"), "{text}");
+    assert!(!text.contains("zai:"), "{text}");
+    assert!(!text.contains("/zai:setup"), "{text}");
+    assert!(!agent(&home, "glm-5.3").exists());
+    assert!(!agent(&home, "glm-5.3-flash").exists());
     let again = setup(&home, port, 200);
-    assert!(again.contains("agents: glm-5.3, glm-5.3-flash"), "{again}");
+    assert!(again.contains("agents: glm-5.4\n"), "{again}");
 }
 
 #[test]
@@ -79,8 +76,7 @@ fn k2_a_refused_key_writes_no_agents() {
     stored_zai_key(&home);
     let stdout = setup(&home, port, 401);
     assert!(stdout.contains("refused"), "{stdout}");
-    assert!(!agent(&home, "glm-5.3").exists());
-    assert!(!agent(&home, "glm-5.3-flash").exists());
+    assert!(!agent(&home, "glm-5.4").exists());
 }
 
 #[test]
@@ -90,28 +86,26 @@ fn k2_remove_deletes_only_huddles_agent_files() {
     stored_zai_key(&home);
     let dir = home.root().join(".claude/agents");
     fs::create_dir_all(&dir).expect("mkdir");
-    let theirs = "---\nname: glm-5.3\n---\nmine\n";
-    fs::write(agent(&home, "glm-5.3"), theirs).expect("write");
+    let theirs = "---\nname: glm-5.4\n---\nmine\n";
+    fs::write(agent(&home, "glm-5.4"), theirs).expect("write");
+    fs::write(agent(&home, "glm-4.7"), theirs).expect("write");
 
     let stdout = setup(&home, port, 200);
     assert!(
-        stdout.contains("glm-5.3.md exists and is not huddle's; left as it is"),
+        stdout.contains("glm-5.4.md exists and is not huddle's; left as it is"),
         "{stdout}"
     );
     assert_eq!(
-        fs::read_to_string(agent(&home, "glm-5.3")).expect("read"),
+        fs::read_to_string(agent(&home, "glm-5.4")).expect("read"),
         theirs
     );
-    assert!(agent(&home, "glm-5.3-flash").exists());
 
     let removed = huddle(&home, port, &["provider", "zai", "remove"], &[]);
     let out = String::from_utf8_lossy(&removed.stdout).into_owned();
-    assert!(out.contains("took glm-5.3-flash out of agents"), "{out}");
-    assert_eq!(
-        fs::read_to_string(agent(&home, "glm-5.3")).expect("read"),
-        theirs
-    );
-    assert!(!agent(&home, "glm-5.3-flash").exists());
+    assert!(!out.contains("out of agents"), "{out}");
+    for id in ["glm-5.4", "glm-4.7"] {
+        assert_eq!(fs::read_to_string(agent(&home, id)).expect("read"), theirs);
+    }
 }
 
 #[test]
@@ -120,9 +114,96 @@ fn k2_uninstall_removes_provider_agents() {
     let port = free_port();
     stored_zai_key(&home);
     setup(&home, port, 200);
-    assert!(agent(&home, "glm-5.3").exists());
+    assert!(agent(&home, "glm-5.4").exists());
     let _ = huddle(&home, port, &["uninstall"], &[]);
     let _ = huddle(&home, port, &["router", "stop"], &[]);
-    assert!(!agent(&home, "glm-5.3").exists());
-    assert!(!agent(&home, "glm-5.3-flash").exists());
+    assert!(!agent(&home, "glm-5.4").exists());
+}
+
+fn managed(stem: &str) -> String {
+    format!("---\nname: {stem}\nmodel: {stem}\nmanaged-by: huddle\n---\n\nold\n")
+}
+
+fn models_toml(home: &TempHome) -> PathBuf {
+    home.root().join(".config/huddle/models.toml")
+}
+
+fn choose(home: &TempHome, ids: &str) {
+    fs::write(models_toml(home), format!("[chosen]\nzai = [{ids}]\n")).expect("models.toml");
+}
+
+/// The hook as a session runs it, against a port something already listens on, so it starts no
+/// router of its own.
+fn session_start(home: &TempHome, port: u16) -> Output {
+    huddle(
+        home,
+        port,
+        &["hook", "session-start"],
+        &[("ZAI_API_KEY", "abcdefghijklmnop")],
+    )
+}
+
+#[test]
+fn x226_session_start_syncs_the_ticked_agents() {
+    let home = TempHome::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let state = home.root().join(".local/state/huddle");
+    fs::create_dir_all(&state).expect("mkdir state");
+    fs::write(state.join("settings-ledger.toml"), "{}\n").expect("ledger");
+    let config = home.root().join(".config/huddle");
+    fs::create_dir_all(&config).expect("mkdir config");
+    fs::write(config.join("providers.toml"), "providers = [\"zai\"]\n").expect("providers");
+    let agents = home.root().join(".claude/agents");
+    fs::create_dir_all(&agents).expect("mkdir agents");
+    fs::write(agent(&home, "glm-5.3"), managed("glm-5.3")).expect("write");
+    fs::write(agent(&home, "glm-5.3-flash"), managed("glm-5.3-flash")).expect("write");
+
+    let out = session_start(&home, port);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(agent(&home, "glm-5.4").exists());
+    assert!(!agent(&home, "glm-5.3").exists(), "the old main agent goes");
+    assert!(
+        !agent(&home, "glm-5.3-flash").exists(),
+        "the old flash agent goes"
+    );
+
+    choose(&home, "\"glm-5.4\", \"glm-4.7\"");
+    assert_eq!(session_start(&home, port).status.code(), Some(0));
+    assert!(agent(&home, "glm-5.4").exists());
+    assert!(agent(&home, "glm-4.7").exists());
+
+    choose(&home, "\"glm-4.7\"");
+    assert_eq!(session_start(&home, port).status.code(), Some(0));
+    assert!(
+        !agent(&home, "glm-5.4").exists(),
+        "an unticked model's agent goes"
+    );
+    assert!(agent(&home, "glm-4.7").exists());
+    drop(listener);
+}
+
+#[test]
+fn x226_remove_forgets_the_choice() {
+    let home = TempHome::new();
+    let port = free_port();
+    stored_zai_key(&home);
+    setup(&home, port, 200);
+    choose(&home, "\"glm-5.4\", \"glm-4.7\"");
+    let stdout = setup(&home, port, 200);
+    assert!(stdout.contains("agents: glm-5.4, glm-4.7"), "{stdout}");
+
+    let removed = huddle(&home, port, &["provider", "zai", "remove"], &[]);
+    let _ = huddle(&home, port, &["router", "stop"], &[]);
+    let out = String::from_utf8_lossy(&removed.stdout).into_owned();
+    assert_eq!(removed.status.code(), Some(0), "{out}");
+    assert!(
+        out.contains("took glm-4.7 and glm-5.4 out of agents"),
+        "{out}"
+    );
+    assert!(!agent(&home, "glm-5.4").exists());
+    assert!(!agent(&home, "glm-4.7").exists());
+    let left = fs::read_to_string(models_toml(&home)).unwrap_or_default();
+    assert!(!left.contains("zai"), "{left}");
 }
