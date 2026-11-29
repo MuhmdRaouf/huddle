@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write;
 
-use crate::scan::{Interner, Sums, push_text, text_at, value_text};
+use crate::scan::{BytesInterner, Interner, Sums, push_bytes, push_digits, text_at, value_text};
 
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Row as SqlRow, StatementStatus, params_from_iter};
@@ -83,40 +82,40 @@ impl GroupBy {
         }
     }
 
-    /// Writes the key of `r` into `key`; `model_at` is the column of `model`, followed by
-    /// `at_ms` and `status`. An unknown session, agent or project is the empty key. A day is its
-    /// number since the epoch in the zone `offset_ms` east of UTC, which `totals` names
-    /// afterwards.
+    /// Writes the key of `r` into `key`, as the bytes `push_bytes` gives; `model_at` is the
+    /// column of `model`, followed by `at_ms` and `status`. An unknown session, agent or project
+    /// is the empty key. A day is its number since the epoch in the zone `offset_ms` east of
+    /// UTC, which `totals` names afterwards.
     fn write_key(
         self,
         r: &SqlRow<'_>,
         model_at: usize,
         offset_ms: i64,
-        key: &mut String,
+        key: &mut Vec<u8>,
     ) -> rusqlite::Result<()> {
         key.clear();
         match self {
             GroupBy::Reason => {
-                push_text(r, 0, key)?;
-                key.push('|');
-                push_text(r, model_at + 2, key)?;
-                key.push('|');
-                push_text(r, 1, key)?;
+                push_bytes(r, 0, key)?;
+                key.push(b'|');
+                push_bytes(r, model_at + 2, key)?;
+                key.push(b'|');
+                push_bytes(r, 1, key)?;
             }
             GroupBy::Agent => {
-                push_text(r, 1, key)?;
+                push_bytes(r, 1, key)?;
                 if key.is_empty() {
-                    push_text(r, 0, key)?;
+                    push_bytes(r, 0, key)?;
                     if !key.is_empty() {
-                        key.push_str(":main");
+                        key.extend_from_slice(b":main");
                     }
                 }
             }
             GroupBy::Day => {
                 let at: i64 = r.get(model_at + 1)?;
-                let _ = write!(key, "{}", at.saturating_add(offset_ms) / 86_400_000);
+                push_digits(at.saturating_add(offset_ms) / 86_400_000, key);
             }
-            _ => push_text(r, 0, key)?,
+            _ => push_bytes(r, 0, key)?,
         }
         Ok(())
     }
@@ -679,46 +678,66 @@ impl History {
             table = self.scanned(range)?
         ))?;
         let model_at = by.key_width();
-        let mut keys = Interner::default();
-        let mut models = Interner::default();
-        let mut sums: HashMap<(usize, usize), Sums> = HashMap::new();
-        let mut times: HashMap<usize, Vec<u64>> = HashMap::new();
-        let mut key = String::new();
+        let mut keys = BytesInterner::default();
+        let mut models = BytesInterner::default();
+        // A row costs one name lookup: its key's bytes, its model's bytes and the key's length
+        // name a pair, and a pair's key and model are looked up once, when it first appears.
+        let mut pairs = BytesInterner::default();
+        let mut pair_ids: Vec<(usize, usize)> = Vec::new();
+        let mut sums: Vec<Sums> = Vec::new();
+        let mut times: Vec<Vec<u64>> = Vec::new();
+        let mut pair = Vec::new();
         let mut rows = stmt.query(params_from_iter(&args))?;
         while let Some(r) = rows.next()? {
-            by.write_key(r, model_at, offset_ms, &mut key)?;
-            let key = keys.id(&key);
-            let model = models.id(&text_at(r, model_at)?);
-            let at = count(r, model_at + 1)?;
-            sums.entry((key, model)).or_default().add(
-                at,
-                is_error(r, model_at + 2)?,
-                r,
-                model_at + 3,
-                model_at + 8,
-            )?;
-            if let Some(ms) = opt_count(r, model_at + 7)? {
-                times.entry(key).or_default().push(ms);
+            by.write_key(r, model_at, offset_ms, &mut pair)?;
+            let key_len = pair.len();
+            push_bytes(r, model_at, &mut pair)?;
+            let model_end = pair.len();
+            pair.extend_from_slice(&key_len.to_le_bytes());
+            let id = pairs.id(&pair);
+            if id == pair_ids.len() {
+                let key = keys.id(pair.get(..key_len).unwrap_or_default());
+                let model = models.id(pair.get(key_len..model_end).unwrap_or_default());
+                pair_ids.push((key, model));
+                sums.push(Sums::default());
+                if times.len() <= key {
+                    times.resize_with(key + 1, Vec::new);
+                }
+            }
+            if let Some(sums) = sums.get_mut(id) {
+                let at = count(r, model_at + 1)?;
+                sums.add(
+                    at,
+                    is_error(r, model_at + 2)?,
+                    r,
+                    model_at + 3,
+                    model_at + 8,
+                )?;
+            }
+            let key_times = pair_ids.get(id).and_then(|(key, _)| times.get_mut(*key));
+            if let (Some(ms), Some(key_times)) = (opt_count(r, model_at + 7)?, key_times) {
+                key_times.push(ms);
             }
         }
         let names = if by == GroupBy::Day {
             self.day_names(&keys.names)?
         } else {
-            keys.names
+            keys.texts()
         };
-        let sums = sums
-            .into_iter()
-            .map(|((key, model), sums)| {
-                let key = names.get(key).cloned().unwrap_or_default();
-                let model = models.names.get(model).cloned().unwrap_or_default();
-                ((key, model), sums)
-            })
-            .collect();
-        let times = times
-            .into_iter()
-            .map(|(key, times)| (names.get(key).cloned().unwrap_or_default(), times))
-            .collect();
-        Ok((sums, times))
+        let model_names = models.texts();
+        // Two byte keys can read as one text when both hold bytes that are not UTF-8: their
+        // sums merge here.
+        let mut merged: HashMap<(String, String), Sums> = HashMap::new();
+        for ((key, model), sums) in pair_ids.into_iter().zip(sums) {
+            let name = names.get(key).cloned().unwrap_or_default();
+            let model = model_names.get(model).cloned().unwrap_or_default();
+            merged.entry((name, model)).or_default().merge(&sums);
+        }
+        let mut merged_times: HashMap<String, Vec<u64>> = HashMap::new();
+        for (name, mut times) in names.into_iter().zip(times) {
+            merged_times.entry(name).or_default().append(&mut times);
+        }
+        Ok((merged, merged_times))
     }
 
     /// Time to first token p50 and p95 over every row of `range` that has one (nearest rank).
@@ -744,14 +763,17 @@ impl History {
     }
 
     /// The `YYYY-MM-DD` name of each day number in `numbers` (decimal text), in the same order.
-    fn day_names(&self, numbers: &[String]) -> Result<Vec<String>, HistoryError> {
+    fn day_names(&self, numbers: &[Vec<u8>]) -> Result<Vec<String>, HistoryError> {
         let mut stmt = self
             .conn
             .prepare("SELECT strftime('%Y-%m-%d', ?1 * 86400, 'unixepoch')")?;
         numbers
             .iter()
             .map(|n| {
-                let day: i64 = n.parse().unwrap_or(0);
+                let day: i64 = std::str::from_utf8(n)
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
                 Ok(stmt.query_row([day], |r| r.get::<_, String>(0))?)
             })
             .collect()

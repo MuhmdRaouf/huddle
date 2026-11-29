@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::Write;
 
 use rusqlite::Row as SqlRow;
 use rusqlite::types::ValueRef;
@@ -31,16 +30,64 @@ pub(crate) fn text_at<'r>(r: &'r SqlRow<'_>, i: usize) -> rusqlite::Result<Cow<'
     Ok(value_text(r.get_ref(i)?))
 }
 
-/// Appends column `i` to `out` as `text_at` reads it, writing an integer's digits in place
-/// instead of into a new string.
-pub(crate) fn push_text(r: &SqlRow<'_>, i: usize, out: &mut String) -> rusqlite::Result<()> {
+/// Appends column `i` to `out` as the bytes of `value_text`, before its lossy UTF-8 step: TEXT
+/// and BLOB bytes as stored, an integer's digits, a real in `value_text`'s form, nothing for
+/// NULL. A scan keys its rows by these bytes and reads each distinct key as text once, so no
+/// row's text is checked on its own; the lossy step of a joined key equals the join of each
+/// part's, since the separators are ASCII.
+pub(crate) fn push_bytes(r: &SqlRow<'_>, i: usize, out: &mut Vec<u8>) -> rusqlite::Result<()> {
     match r.get_ref(i)? {
-        ValueRef::Integer(n) => {
-            let _ = write!(out, "{n}");
-        }
-        other => out.push_str(&value_text(other)),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => out.extend_from_slice(bytes),
+        ValueRef::Integer(n) => push_digits(n, out),
+        other => out.extend_from_slice(value_text(other).as_bytes()),
     }
     Ok(())
+}
+
+/// Appends the decimal digits of `n`, with a leading `-` when it is negative.
+pub(crate) fn push_digits(n: i64, out: &mut Vec<u8>) {
+    if n < 0 {
+        out.push(b'-');
+    }
+    let start = out.len();
+    let mut rest = n.unsigned_abs();
+    loop {
+        out.push(b'0' + (rest % 10) as u8);
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if let Some(digits) = out.get_mut(start..) {
+        digits.reverse();
+    }
+}
+
+/// Numbers each distinct byte string once, in first-seen order.
+#[derive(Default)]
+pub(crate) struct BytesInterner {
+    ids: HashMap<Vec<u8>, usize>,
+    pub(crate) names: Vec<Vec<u8>>,
+}
+
+impl BytesInterner {
+    pub(crate) fn id(&mut self, name: &[u8]) -> usize {
+        if let Some(&id) = self.ids.get(name) {
+            return id;
+        }
+        let id = self.names.len();
+        self.ids.insert(name.to_vec(), id);
+        self.names.push(name.to_vec());
+        id
+    }
+
+    /// Each name as `value_text` reads it, by id.
+    pub(crate) fn texts(&self) -> Vec<String> {
+        self.names
+            .iter()
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect()
+    }
 }
 
 /// Numbers each distinct name once, in first-seen order.
@@ -113,7 +160,8 @@ impl Sums {
     ) -> rusqlite::Result<()> {
         self.n += 1;
         self.err += u64::from(err);
-        self.tok_in += opt_count(r, first)?.unwrap_or(0);
+        let tok_in = opt_count(r, first)?;
+        self.tok_in += tok_in.unwrap_or(0);
         self.cache_read += opt_count(r, first + 1)?.unwrap_or(0);
         let cache_write = opt_count(r, first + 2)?.unwrap_or(0);
         let one_hour = opt_count(r, one_hour_at)?;
@@ -122,7 +170,7 @@ impl Sums {
         self.cache_write_1h += one_hour.unwrap_or(0).min(cache_write);
         self.unsplit_n += u64::from(cache_write > 0 && one_hour.is_none());
         self.tok_out += opt_count(r, first + 3)?.unwrap_or(0);
-        self.n_unknown += u64::from(opt_count(r, first)?.is_none());
+        self.n_unknown += u64::from(tok_in.is_none());
         self.first_ms = self.first_ms.min(at);
         self.last_ms = self.last_ms.max(at);
         Ok(())
@@ -181,6 +229,7 @@ mod tests {
 
     use crate::history::History;
     use crate::row::Range;
+    use crate::scan::push_digits;
 
     const DAY: u64 = 86_400_000;
 
@@ -205,5 +254,14 @@ mod tests {
             seen.iter().all(|id| *id == thread::current().id()),
             "a slice ran on another thread: {seen:?}"
         );
+    }
+
+    #[test]
+    fn x257_digits_match_the_decimal_text_of_every_integer() {
+        for n in [0, 7, -7, 10, 200, 429, -86_400_000, i64::MAX, i64::MIN] {
+            let mut out = b"key|".to_vec();
+            push_digits(n, &mut out);
+            assert_eq!(out, format!("key|{n}").into_bytes(), "{n}");
+        }
     }
 }
