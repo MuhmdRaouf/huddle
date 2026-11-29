@@ -1,0 +1,91 @@
+//! A provider's models as the rest of huddle reads them: the built-in list, the user's choice and
+//! the lane that claims an id.
+
+use crate::providers::{ModelRef, Provider, providers};
+
+/// One model as setup, the agents and the dashboard read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelInfo {
+    /// The provider's id, also the agent file stem.
+    pub id: String,
+    /// The id written into settings.json and an agent's `model:` line.
+    pub claude_id: String,
+    pub label: String,
+    pub behaves_as: Option<&'static str>,
+    pub default_effort: Option<&'static str>,
+}
+
+/// The id without one trailing `[1m]`, the context suffix Claude Code adds.
+pub fn base_id(id: &str) -> &str {
+    id.strip_suffix("[1m]").unwrap_or(id)
+}
+
+/// Whether one of the provider's lane prefixes starts the id.
+pub fn claims(provider: &Provider, id: &str) -> bool {
+    let id = base_id(id);
+    provider.model_prefixes.iter().any(|p| id.starts_with(p))
+}
+
+/// The provider whose longest lane prefix starts the id; a tie goes to the provider listed first.
+pub fn claimed_by(id: &str) -> Option<&'static Provider> {
+    let id = base_id(id);
+    let mut best: Option<(&'static Provider, usize)> = None;
+    for provider in providers() {
+        for prefix in provider.model_prefixes {
+            let longer = best.is_none_or(|(_, len)| prefix.len() > len);
+            if id.starts_with(prefix) && longer {
+                best = Some((provider, prefix.len()));
+            }
+        }
+    }
+    best.map(|(provider, _)| provider)
+}
+
+/// The provider's newest built-in model.
+pub fn newest(provider: &Provider) -> Option<&'static ModelRef> {
+    provider.builtin.first()
+}
+
+/// The built-in data for the id, or the id itself as its label with no hints.
+pub fn info_of(provider: &Provider, id: &str) -> ModelInfo {
+    let base = base_id(id);
+    match provider.builtin.iter().find(|m| m.id == base) {
+        Some(model) => from_ref(model),
+        None => ModelInfo {
+            id: id.to_string(),
+            claude_id: id.to_string(),
+            label: id.to_string(),
+            behaves_as: None,
+            default_effort: None,
+        },
+    }
+}
+
+/// The models to offer: the newest built-in one when nothing is chosen, else each chosen id the
+/// lane claims, in order, once.
+pub fn models_for(provider: &Provider, chosen: Option<&[String]>) -> Vec<ModelInfo> {
+    let Some(chosen) = chosen else {
+        return newest(provider).map(from_ref).into_iter().collect();
+    };
+    let mut out: Vec<ModelInfo> = Vec::new();
+    for id in chosen {
+        if !claims(provider, id) {
+            continue;
+        }
+        let info = info_of(provider, id);
+        if out.iter().all(|m| m.id != info.id) {
+            out.push(info);
+        }
+    }
+    out
+}
+
+fn from_ref(model: &ModelRef) -> ModelInfo {
+    ModelInfo {
+        id: model.id.to_string(),
+        claude_id: model.claude_id.unwrap_or(model.id).to_string(),
+        label: model.label.to_string(),
+        behaves_as: model.behaves_as,
+        default_effort: model.default_effort,
+    }
+}

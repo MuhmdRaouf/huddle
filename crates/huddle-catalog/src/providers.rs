@@ -1,14 +1,18 @@
 //! The five providers' fixed data: what the router and setup read, as one static table.
 //!
 //! Covers id, display, slash command, env prefix, endpoint, the two models, key env names, key
-//! file, billing and keys URLs, the strip list and the lane's model prefixes. The job engine's
-//! fields (branch prefix, harness, tier names, agents, auth) are not catalog data.
+//! file, billing and keys URLs, the strip list, the lane's model prefixes, the built-in model
+//! list, the check model and the model list URL. The job engine's fields (branch prefix,
+//! harness, tier names, agents, auth) are not catalog data.
 
-/// One catalog model: its id, its display label, the Claude model it behaves as and its default
-/// reasoning effort. `None` where the provider publishes no figure.
+/// One catalog model: its id, the id Claude Code uses when it differs, its display label, the
+/// Claude model it behaves as and its default reasoning effort. `None` where the provider
+/// publishes no figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRef {
     pub id: &'static str,
+    /// The id Claude Code writes when it differs from `id` (Z.ai's `glm-5.4[1m]`).
+    pub claude_id: Option<&'static str>,
     pub label: &'static str,
     pub behaves_as: Option<&'static str>,
     pub default_effort: Option<&'static str>,
@@ -34,6 +38,12 @@ pub struct Provider {
     pub strip: &'static [&'static str],
     /// The model id prefixes the provider's lane claims in huddle-router.
     pub model_prefixes: &'static [&'static str],
+    /// The models huddle knows without asking the provider, newest first; never empty.
+    pub builtin: &'static [ModelRef],
+    /// The model a key check asks for.
+    pub ping: &'static str,
+    /// The provider's model list endpoint, or `None` when it has none.
+    pub models_url: Option<&'static str>,
     /// Where the provider reports quota or balance; always on the provider's own API host.
     pub quota: Quota,
 }
@@ -62,6 +72,99 @@ impl Quota {
     }
 }
 
+// GLM 5.4's behaves-as hint and effort are carried over from GLM 5.3; neither is verified for 5.4.
+const GLM_5_4: ModelRef = ModelRef {
+    id: "glm-5.4",
+    claude_id: Some("glm-5.4[1m]"),
+    label: "GLM 5.4",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const GLM_5_3: ModelRef = ModelRef {
+    id: "glm-5.3",
+    claude_id: None,
+    label: "GLM 5.3",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const GLM_5_3_FLASH: ModelRef = ModelRef {
+    id: "glm-5.3-flash",
+    claude_id: None,
+    label: "GLM 5.3 Flash",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const KIMI_K3: ModelRef = ModelRef {
+    id: "kimi-k3",
+    claude_id: None,
+    label: "Kimi K3",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+// Moonshot publishes no effort control for kimi-k2.6, and its 262,144-token window is far below
+// the 1M a behaves-as hint would name, so those stay unset.
+const KIMI_K2_6: ModelRef = ModelRef {
+    id: "kimi-k2.6",
+    claude_id: None,
+    label: "Kimi K2.6",
+    behaves_as: None,
+    default_effort: None,
+};
+
+const DEEPSEEK_V4_PRO: ModelRef = ModelRef {
+    id: "deepseek-v4-pro",
+    claude_id: None,
+    label: "DeepSeek V4 Pro",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const DEEPSEEK_FLASH: ModelRef = ModelRef {
+    id: "deepseek-flash",
+    claude_id: None,
+    label: "DeepSeek Flash",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const MINIMAX_M3: ModelRef = ModelRef {
+    id: "MiniMax-M3",
+    claude_id: None,
+    label: "MiniMax M3",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+// MiniMax-M2.7-highspeed runs a 204,800-token window, far below the 1M a behaves-as hint would
+// name.
+const MINIMAX_M2_7_HIGHSPEED: ModelRef = ModelRef {
+    id: "MiniMax-M2.7-highspeed",
+    claude_id: None,
+    label: "MiniMax M2.7 Highspeed",
+    behaves_as: None,
+    default_effort: Some("xhigh"),
+};
+
+const QWEN_3_8_MAX: ModelRef = ModelRef {
+    id: "qwen3.8-max",
+    claude_id: None,
+    label: "Qwen 3.8 Max",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const QWEN_3_8_FLASH: ModelRef = ModelRef {
+    id: "qwen3.8-flash",
+    claude_id: None,
+    label: "Qwen 3.8 Flash",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
 /// The five providers in compiled order; lanes and lists use this order.
 static PROVIDERS: [Provider; 5] = [
     Provider {
@@ -70,24 +173,18 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:zai:",
         env_prefix: "ZAI",
         base_url: "https://api.z.ai/api/anthropic",
-        main: ModelRef {
-            id: "glm-5.3",
-            label: "GLM 5.3",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
-        flash: ModelRef {
-            id: "glm-5.3-flash",
-            label: "GLM 5.3 Flash",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
+        main: GLM_5_3,
+        flash: GLM_5_3_FLASH,
         key_env: &["ZAI_API_KEY"],
         billing_url: "https://z.ai/manage-apikey/billing",
         keys_url: "https://z.ai/manage-apikey/apikey-list",
         quota: Quota::Zai("https://api.z.ai/api/monitor/usage/quota/limit"),
         strip: &[],
         model_prefixes: &["glm-"],
+        builtin: &[GLM_5_4],
+        ping: "glm-5.4",
+        // Z.ai documents no list endpoint; unverified: not tried with a live key.
+        models_url: Some("https://api.z.ai/api/paas/v4/models"),
     },
     Provider {
         id: "kimi",
@@ -95,25 +192,18 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:kimi:",
         env_prefix: "KIMI",
         base_url: "https://api.moonshot.ai/anthropic",
-        main: ModelRef {
-            id: "kimi-k3",
-            label: "Kimi K3",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
-        // Moonshot publishes no effort control for kimi-k2.6, and its 262,144-token window is far below the 1M a behaves-as hint would name, so those stay unset.
-        flash: ModelRef {
-            id: "kimi-k2.6",
-            label: "Kimi K2.6",
-            behaves_as: None,
-            default_effort: None,
-        },
+        main: KIMI_K3,
+        flash: KIMI_K2_6,
         key_env: &["KIMI_API_KEY"],
         billing_url: "https://platform.kimi.ai/console",
         keys_url: "https://platform.kimi.ai/console/api-keys",
         quota: Quota::Balance("https://api.moonshot.ai/v1/users/me/balance"),
         strip: &[],
         model_prefixes: &["kimi-"],
+        builtin: &[KIMI_K3, KIMI_K2_6],
+        ping: "kimi-k2.6",
+        // unverified: not tried with a live key.
+        models_url: Some("https://api.moonshot.ai/v1/models"),
     },
     Provider {
         id: "deepseek",
@@ -121,24 +211,18 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:deepseek:",
         env_prefix: "DEEPSEEK",
         base_url: "https://api.deepseek.com/anthropic",
-        main: ModelRef {
-            id: "deepseek-v4-pro",
-            label: "DeepSeek V4 Pro",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
-        flash: ModelRef {
-            id: "deepseek-flash",
-            label: "DeepSeek Flash",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
+        main: DEEPSEEK_V4_PRO,
+        flash: DEEPSEEK_FLASH,
         key_env: &["DEEPSEEK_API_KEY"],
         billing_url: "https://platform.deepseek.com/top_up",
         keys_url: "https://platform.deepseek.com/api_keys",
         quota: Quota::Balance("https://api.deepseek.com/user/balance"),
         strip: &[],
         model_prefixes: &["deepseek-"],
+        builtin: &[DEEPSEEK_V4_PRO, DEEPSEEK_FLASH],
+        ping: "deepseek-flash",
+        // DeepSeek documents no list endpoint; unverified: not tried with a live key.
+        models_url: Some("https://api.deepseek.com/models"),
     },
     Provider {
         id: "minimax",
@@ -146,26 +230,18 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:minimax:",
         env_prefix: "MINIMAX",
         base_url: "https://api.minimax.io/anthropic",
-        main: ModelRef {
-            id: "MiniMax-M3",
-            label: "MiniMax M3",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
-        // MiniMax-M2.7-highspeed runs a 204,800-token window, far below the 1M a behaves-as hint
-        // would name.
-        flash: ModelRef {
-            id: "MiniMax-M2.7-highspeed",
-            label: "MiniMax M2.7 Highspeed",
-            behaves_as: None,
-            default_effort: Some("xhigh"),
-        },
+        main: MINIMAX_M3,
+        flash: MINIMAX_M2_7_HIGHSPEED,
         key_env: &["MINIMAX_API_KEY"],
         billing_url: "https://platform.minimax.io/user-center/payment/balance",
         keys_url: "https://platform.minimax.io/console/access",
         quota: Quota::MiniMax("https://api.minimax.io/v1/token_plan/remains"),
         strip: &[],
         model_prefixes: &["MiniMax-"],
+        builtin: &[MINIMAX_M3, MINIMAX_M2_7_HIGHSPEED],
+        ping: "MiniMax-M3",
+        // unverified: not tried with a live key.
+        models_url: Some("https://api.minimax.io/v1/models"),
     },
     Provider {
         id: "qwen",
@@ -173,18 +249,8 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:qwen:",
         env_prefix: "QWEN",
         base_url: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
-        main: ModelRef {
-            id: "qwen3.8-max",
-            label: "Qwen 3.8 Max",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
-        flash: ModelRef {
-            id: "qwen3.8-flash",
-            label: "Qwen 3.8 Flash",
-            behaves_as: Some("claude-opus-5-5"),
-            default_effort: Some("xhigh"),
-        },
+        main: QWEN_3_8_MAX,
+        flash: QWEN_3_8_FLASH,
         key_env: &["QWEN_API_KEY", "DASHSCOPE_API_KEY"],
         billing_url: "https://usercenter2-intl.aliyun.com/billing",
         keys_url: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
@@ -193,6 +259,10 @@ static PROVIDERS: [Provider; 5] = [
         strip: &["context_management"],
         // "qwen" without a dash: it also claims qwen3.8-max and qwen3.8-flash.
         model_prefixes: &["qwen"],
+        builtin: &[QWEN_3_8_MAX, QWEN_3_8_FLASH],
+        ping: "qwen3.8-flash",
+        // unverified: not tried with a live key.
+        models_url: Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models"),
     },
 ];
 

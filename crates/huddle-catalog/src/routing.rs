@@ -1,5 +1,6 @@
 //! Model routing: which lane serves a model id.
 
+use crate::models::base_id;
 use crate::providers::{Provider, provider_by_id};
 
 /// The lane a model routes to: Anthropic or one provider's lane.
@@ -29,9 +30,10 @@ pub fn decide(model: &str, enabled: &[&str]) -> Route {
 ///    a tie goes to the provider earlier in `enabled`.
 /// 4. Else `Route::Anthropic`.
 ///
-/// Prefixes are case-sensitive. A name in `enabled` no catalog provider owns is ignored. An entry of
+/// `model` is matched without one trailing `[1m]`. Prefixes are case-sensitive. A name in `enabled` no catalog provider owns is ignored. An entry of
 /// `resolved` replaces that provider's catalog ids in step 2; providers without an entry use the catalog ids.
 pub fn decide_resolved(model: &str, enabled: &[&str], resolved: &[ResolvedIds]) -> Route {
+    let model = base_id(model);
     if model.is_empty() || model.starts_with("claude-") {
         return Route::Anthropic;
     }

@@ -441,12 +441,12 @@ pub fn is_api_equivalent(model: &str) -> bool {
     base_model(model).starts_with("claude-") && price_of(model).is_some()
 }
 
-/// A Claude id without its context suffix and date; any other id unchanged.
+/// Any id without its context suffix, and a Claude id without its date too.
 fn base_model(model: &str) -> &str {
-    if !model.starts_with("claude-") {
-        return model;
-    }
     let id = model.strip_suffix("[1m]").unwrap_or(model);
+    if !id.starts_with("claude-") {
+        return id;
+    }
     match id.rsplit_once('-') {
         Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => id,
