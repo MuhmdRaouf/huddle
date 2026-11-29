@@ -28,7 +28,7 @@ fn a_provider_gets_its_models_and_effort_in_a_fresh_settings_file() {
     assert_eq!(
         outcome.lines,
         vec![
-            "added GLM 5.4 (glm-5.4[1m]) to /model".to_string(),
+            "added GLM 5.4 (glm-5.4) to /model".to_string(),
             "set GLM 5.4 default effort to xhigh".to_string(),
         ]
     );
@@ -37,10 +37,10 @@ fn a_provider_gets_its_models_and_effort_in_a_fresh_settings_file() {
     assert_eq!(
         options,
         &vec![
-            serde_json::json!({"model": "glm-5.4[1m]", "label": "GLM 5.4", "behavesAs": "claude-opus-5-5"})
+            serde_json::json!({"model": "glm-5.4", "label": "GLM 5.4", "behavesAs": "claude-opus-5-5"})
         ]
     );
-    assert_eq!(doc["modelSettings"]["glm-5.4[1m]"]["effortLevel"], "xhigh");
+    assert_eq!(doc["modelSettings"]["glm-5.4"]["effortLevel"], "xhigh");
     assert!(ledger_path(&paths, "zai").exists());
 }
 
@@ -81,19 +81,19 @@ fn a_second_run_changes_nothing() {
 }
 
 #[test]
-fn an_existing_option_keeps_its_row_and_gets_its_label_fixed() {
+fn an_existing_option_huddle_did_not_add_keeps_its_row_and_label() {
     let (_home, paths) = fixture();
     fs::create_dir_all(&paths.claude_dir).expect("mkdir");
     fs::write(
         settings_path(&paths),
-        r#"{"modelPicker":{"options":[{"model":"glm-5.4[1m]","label":"old","mine":true}]}}"#,
+        r#"{"modelPicker":{"options":[{"model":"glm-5.4","label":"old","mine":true}]}}"#,
     )
     .expect("write");
     let zai = provider_by_id("zai").expect("zai");
     apply(&paths, zai).expect("apply");
     let doc = doc(&paths);
     let row = &doc["modelPicker"]["options"][0];
-    assert_eq!(row["label"], "GLM 5.4");
+    assert_eq!(row["label"], "old");
     assert_eq!(row["mine"], true);
 }
 
@@ -115,11 +115,11 @@ fn available_models_is_appended_only_when_it_exists() {
         outcome
             .lines
             .iter()
-            .any(|line| line == "added glm-5.4[1m] to availableModels")
+            .any(|line| line == "added glm-5.4 to availableModels")
     );
     assert_eq!(
         doc(&paths_two)["availableModels"],
-        serde_json::json!(["sonnet", "glm-5.4[1m]"])
+        serde_json::json!(["sonnet", "glm-5.4"])
     );
 }
 
@@ -129,14 +129,14 @@ fn a_user_effort_is_never_overwritten() {
     fs::create_dir_all(&paths.claude_dir).expect("mkdir");
     fs::write(
         settings_path(&paths),
-        r#"{"modelSettings":{"glm-5.4[1m]":{"effortLevel":"low"}}}"#,
+        r#"{"modelSettings":{"glm-5.4":{"effortLevel":"low"}}}"#,
     )
     .expect("write");
     let zai = provider_by_id("zai").expect("zai");
     apply(&paths, zai).expect("apply");
     assert_eq!(
         doc(&paths)["modelSettings"],
-        serde_json::json!({"glm-5.4[1m]": {"effortLevel": "low"}})
+        serde_json::json!({"glm-5.4": {"effortLevel": "low"}})
     );
 }
 

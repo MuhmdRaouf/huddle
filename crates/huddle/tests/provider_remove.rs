@@ -50,10 +50,7 @@ fn removing_the_provider_restores_settings_byte_for_byte() {
     assert_eq!(removed.status.code(), Some(0), "{removed:?}");
     let stdout = String::from_utf8_lossy(&removed.stdout).into_owned();
     assert!(stdout.starts_with("zai removed.\n"), "{stdout}");
-    assert!(
-        stdout.contains("took glm-5.4[1m] out of /model"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("took glm-5.4 out of /model"), "{stdout}");
     assert_eq!(fs::read_to_string(settings(&home)).expect("read"), ODD);
     let providers =
         fs::read_to_string(home.root().join(".config/huddle/providers.toml")).expect("providers");

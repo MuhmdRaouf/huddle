@@ -11,7 +11,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRef {
     pub id: &'static str,
-    /// The id Claude Code writes when it differs from `id` (Z.ai's `glm-5.4[1m]`).
+    /// The id Claude Code writes when it differs from `id`.
     pub claude_id: Option<&'static str>,
     pub label: &'static str,
     pub behaves_as: Option<&'static str>,
@@ -23,6 +23,9 @@ pub struct ModelRef {
 pub struct Provider {
     pub id: &'static str,
     pub display: &'static str,
+    /// The family word that starts each model's label, cased as the provider writes it
+    /// (`GLM`, `DeepSeek`); matched against the start of a model id without regard to case.
+    pub model_family: &'static str,
     pub slash: &'static str,
     pub env_prefix: &'static str,
     pub base_url: &'static str,
@@ -71,10 +74,28 @@ impl Quota {
 }
 
 // GLM 5.4's behaves-as hint and effort are not verified.
+// GLM 5.4 is written with its plain id: Claude Code drops a `[1m]` row whose behaves-as model
+// needs a 1M entitlement the account lacks.
 const GLM_5_4: ModelRef = ModelRef {
     id: "glm-5.4",
-    claude_id: Some("glm-5.4[1m]"),
+    claude_id: None,
     label: "GLM 5.4",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const GLM_5_3: ModelRef = ModelRef {
+    id: "glm-5.3",
+    claude_id: None,
+    label: "GLM 5.3",
+    behaves_as: Some("claude-opus-5-5"),
+    default_effort: Some("xhigh"),
+};
+
+const GLM_5_3_FLASH: ModelRef = ModelRef {
+    id: "glm-5.3-flash",
+    claude_id: None,
+    label: "GLM 5.3 Flash",
     behaves_as: Some("claude-opus-5-5"),
     default_effort: Some("xhigh"),
 };
@@ -152,6 +173,7 @@ static PROVIDERS: [Provider; 5] = [
     Provider {
         id: "zai",
         display: "Z.ai GLM",
+        model_family: "GLM",
         slash: "/huddle:zai:",
         env_prefix: "ZAI",
         base_url: "https://api.z.ai/api/anthropic",
@@ -161,7 +183,7 @@ static PROVIDERS: [Provider; 5] = [
         quota: Quota::Zai("https://api.z.ai/api/monitor/usage/quota/limit"),
         strip: &[],
         model_prefixes: &["glm-"],
-        builtin: &[GLM_5_4],
+        builtin: &[GLM_5_4, GLM_5_3, GLM_5_3_FLASH],
         ping: "glm-5.4",
         // Z.ai documents no list endpoint; unverified: not tried with a live key.
         models_url: Some("https://api.z.ai/api/paas/v4/models"),
@@ -169,6 +191,7 @@ static PROVIDERS: [Provider; 5] = [
     Provider {
         id: "kimi",
         display: "Moonshot Kimi",
+        model_family: "Kimi",
         slash: "/huddle:kimi:",
         env_prefix: "KIMI",
         base_url: "https://api.moonshot.ai/anthropic",
@@ -186,6 +209,7 @@ static PROVIDERS: [Provider; 5] = [
     Provider {
         id: "deepseek",
         display: "DeepSeek",
+        model_family: "DeepSeek",
         slash: "/huddle:deepseek:",
         env_prefix: "DEEPSEEK",
         base_url: "https://api.deepseek.com/anthropic",
@@ -203,6 +227,7 @@ static PROVIDERS: [Provider; 5] = [
     Provider {
         id: "minimax",
         display: "MiniMax",
+        model_family: "MiniMax",
         slash: "/huddle:minimax:",
         env_prefix: "MINIMAX",
         base_url: "https://api.minimax.io/anthropic",
@@ -220,6 +245,7 @@ static PROVIDERS: [Provider; 5] = [
     Provider {
         id: "qwen",
         display: "Alibaba Qwen",
+        model_family: "Qwen",
         slash: "/huddle:qwen:",
         env_prefix: "QWEN",
         base_url: "https://dashscope-intl.aliyuncs.com/apps/anthropic",

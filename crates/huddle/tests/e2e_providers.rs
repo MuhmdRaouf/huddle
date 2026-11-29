@@ -98,7 +98,7 @@ fn a_set_up_provider_routes_its_model_and_anthropic_stays_untouched() {
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&rig.settings).expect("settings")).expect("json");
     let options = doc["modelPicker"]["options"].as_array().expect("options");
-    assert!(options.iter().any(|o| o["model"] == "glm-5.4[1m]"), "{doc}");
+    assert!(options.iter().any(|o| o["model"] == "glm-5.4"), "{doc}");
 
     let glm = request(
         rig.port,

@@ -480,7 +480,7 @@ mod tests {
         };
         let lines = printed(zai, &built_in, &strings(&["glm-5.4"]), None);
         assert_eq!(lines[0], "list: built-in (the live list is unknown)");
-        assert_eq!(lines[1], "[x] glm-5.4[1m]  GLM 5.4  no price");
+        assert_eq!(lines[1], "[x] glm-5.4  GLM 5.4  no price");
     }
 
     #[test]

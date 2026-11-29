@@ -96,11 +96,25 @@ fn display_slash_prefix_and_endpoint_are_the_table_values() {
 
 #[test]
 fn models_carry_the_table_labels_hints_and_efforts() {
-    let want: [ModelRow; 9] = [
+    let want: [ModelRow; 11] = [
         (
             "zai",
             "glm-5.4",
             "GLM 5.4",
+            Some("claude-opus-5-5"),
+            Some("xhigh"),
+        ),
+        (
+            "zai",
+            "glm-5.3",
+            "GLM 5.3",
+            Some("claude-opus-5-5"),
+            Some("xhigh"),
+        ),
+        (
+            "zai",
+            "glm-5.3-flash",
+            "GLM 5.3 Flash",
             Some("claude-opus-5-5"),
             Some("xhigh"),
         ),
@@ -169,7 +183,7 @@ fn models_carry_the_table_labels_hints_and_efforts() {
 
 #[test]
 fn each_provider_lists_its_built_in_models_newest_first() {
-    assert_eq!(builtin_ids("zai"), ["glm-5.4"]);
+    assert_eq!(builtin_ids("zai"), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
     assert_eq!(builtin_ids("kimi"), ["kimi-k3", "kimi-k2.6"]);
     assert_eq!(
         builtin_ids("deepseek"),
@@ -180,16 +194,6 @@ fn each_provider_lists_its_built_in_models_newest_first() {
         ["MiniMax-M3", "MiniMax-M2.7-highspeed"]
     );
     assert_eq!(builtin_ids("qwen"), ["qwen3.8-max", "qwen3.8-flash"]);
-}
-
-#[test]
-fn x235_no_provider_names_glm_5_3() {
-    for p in providers() {
-        assert!(!p.ping.starts_with("glm-5.3"), "{}", p.id);
-        for m in p.builtin {
-            assert!(!m.id.starts_with("glm-5.3"), "{} {}", p.id, m.id);
-        }
-    }
 }
 
 #[test]

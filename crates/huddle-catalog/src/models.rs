@@ -46,7 +46,7 @@ pub fn newest(provider: &Provider) -> Option<&'static ModelRef> {
     provider.builtin.first()
 }
 
-/// The built-in data for the id, or the id itself as its label with no hints.
+/// The built-in data for the id, or the id with a label `neat_label` derives and no hints.
 pub fn info_of(provider: &Provider, id: &str) -> ModelInfo {
     let base = base_id(id);
     match provider.builtin.iter().find(|m| m.id == base) {
@@ -54,11 +54,34 @@ pub fn info_of(provider: &Provider, id: &str) -> ModelInfo {
         None => ModelInfo {
             id: id.to_string(),
             claude_id: id.to_string(),
-            label: id.to_string(),
+            label: neat_label(provider, id),
             behaves_as: None,
             default_effort: None,
         },
     }
+}
+
+/// A label for an id the catalog does not name: the provider's family word, then each `-` or
+/// `_` separated part of the rest with its first letter upper-cased, joined by spaces.
+/// `glm-5.3-flashx` gives `GLM 5.3 Flashx`, `qwen3.9-plus` gives `Qwen 3.9 Plus`.
+pub fn neat_label(provider: &Provider, id: &str) -> String {
+    let base = base_id(id);
+    let family = provider.model_family;
+    let rest = match base.get(..family.len()) {
+        Some(head) if head.eq_ignore_ascii_case(family) => &base[family.len()..],
+        _ => base,
+    };
+    let mut words: Vec<String> = Vec::new();
+    if rest.len() < base.len() {
+        words.push(family.to_string());
+    }
+    for part in rest.split(['-', '_']).filter(|part| !part.is_empty()) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            words.push(first.to_uppercase().chain(chars).collect());
+        }
+    }
+    words.join(" ")
 }
 
 /// The models to offer: the newest built-in one when nothing is chosen, else each chosen id the

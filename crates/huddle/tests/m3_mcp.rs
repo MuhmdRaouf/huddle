@@ -317,7 +317,7 @@ fn m3_providers_never_carry_a_key() {
     assert_eq!(zai["lane"], true);
     assert_eq!(zai["key_present"], true);
     assert_eq!(zai["agents"], json!(["glm-5.4"]));
-    assert_eq!(zai["models"], json!(["glm-5.4[1m]"]));
+    assert_eq!(zai["models"], json!(["glm-5.4"]));
     assert_eq!(zai["next_step"], "ready");
     let kimi = providers.iter().find(|p| p["id"] == "kimi").unwrap();
     assert_eq!(kimi["lane"], false);

@@ -101,7 +101,7 @@ fn x226_no_choice_keeps_the_newest_only() {
     assert!(!dir.join("glm-5.3-flash.md").exists());
     let text = fs::read_to_string(dir.join("glm-5.4.md")).expect("glm-5.4");
     assert!(text.contains("\nname: glm-5.4\n"), "{text}");
-    assert!(text.contains("\nmodel: glm-5.4[1m]\n"), "{text}");
+    assert!(text.contains("\nmodel: glm-5.4\n"), "{text}");
     assert!(text.contains("\ncolor: green\n"), "{text}");
 }
 

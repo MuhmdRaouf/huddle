@@ -299,7 +299,7 @@ mod tests {
         let models = model_line(zai, None);
         let lines = render(zai, "the key store", &models, &models_done());
         assert!(
-            lines.contains(&"✓ /model: glm-5.4[1m]".to_string()),
+            lines.contains(&"✓ /model: glm-5.4".to_string()),
             "{lines:?}"
         );
     }

@@ -52,7 +52,8 @@ fn wanted(paths: &Paths, provider: &Provider) -> Vec<ModelInfo> {
 
 /// Makes Claude Code's settings.json hold exactly the wanted models' huddle entries: one
 /// `modelPicker.options` row per model, the ids in `availableModels` when that list already
-/// exists, and the default effort level per model that publishes one. The entries the ledger
+/// exists, and the default effort level per model that publishes one. An entry the ledger holds
+/// under a wanted model's `[1m]` id moves to its plain id in place. The entries the ledger
 /// added for a model no longer wanted go; an entry the ledger did not add is never touched.
 /// Idempotent: a run with nothing to change writes nothing. A result equal to the pristine copy
 /// gets the pristine bytes. A wrong-typed key refuses with nothing written.
@@ -69,7 +70,8 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
         ..ModelLedger::default()
     });
     let models = wanted(paths, provider);
-    let mut lines = add_entries(&settings, &mut doc, &mut ledger, &models)?;
+    let mut lines = move_1m_ids(&mut doc, &mut ledger, &models);
+    lines.extend(add_entries(&settings, &mut doc, &mut ledger, &models)?);
     lines.extend(take_unwanted(&mut doc, &mut ledger, &models));
     drop_empty_containers(&mut doc, &ledger);
 
@@ -155,8 +157,86 @@ fn check_shapes(settings: &Path, doc: &Map<String, Value>) -> Result<(), Setting
     Ok(())
 }
 
-/// Adds each wanted model's row, `availableModels` id and default effort that is missing, fixes
-/// a row's label, and records in the ledger what it added.
+/// Moves what the ledger added under a wanted model's `[1m]` id to its plain id, each in its
+/// place: the row, the `availableModels` id and the `modelSettings` entry, with the user's
+/// effort kept. An id already present under the plain id is left for `take_unwanted`.
+fn move_1m_ids(
+    doc: &mut Map<String, Value>,
+    ledger: &mut ModelLedger,
+    models: &[ModelInfo],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for model in models {
+        let new = model.claude_id.as_str();
+        if new.ends_with("[1m]") {
+            continue;
+        }
+        let old = format!("{new}[1m]");
+        let mut moved = false;
+        if ledger.options_added.contains(&old)
+            && let Some(options) = doc
+                .get_mut("modelPicker")
+                .and_then(|picker| picker.get_mut("options"))
+                .and_then(Value::as_array_mut)
+            && !options
+                .iter()
+                .any(|row| row.get("model").and_then(Value::as_str) == Some(new))
+        {
+            for row in options.iter_mut().filter_map(Value::as_object_mut) {
+                if row.get("model").and_then(Value::as_str) == Some(old.as_str()) {
+                    row.insert("model".to_string(), Value::String(new.to_string()));
+                    moved = true;
+                }
+            }
+            rename_in(&mut ledger.options_added, &old, new);
+        }
+        if ledger.available_appended.contains(&old)
+            && let Some(available) = doc.get_mut("availableModels").and_then(Value::as_array_mut)
+            && !available.iter().any(|value| value.as_str() == Some(new))
+        {
+            for value in available.iter_mut() {
+                if value.as_str() == Some(old.as_str()) {
+                    *value = Value::String(new.to_string());
+                }
+            }
+            rename_in(&mut ledger.available_appended, &old, new);
+        }
+        if let Some(level) = ledger.efforts_added.get(&old).cloned()
+            && let Some(model_settings) =
+                doc.get_mut("modelSettings").and_then(Value::as_object_mut)
+            && !model_settings.contains_key(new)
+        {
+            let entries = std::mem::take(model_settings);
+            *model_settings = entries
+                .into_iter()
+                .map(|(key, value)| {
+                    if key == old {
+                        (new.to_string(), value)
+                    } else {
+                        (key, value)
+                    }
+                })
+                .collect();
+            ledger.efforts_added.remove(&old);
+            ledger.efforts_added.insert(new.to_string(), level);
+        }
+        if moved {
+            lines.push(format!("renamed {old} to {new} in /model"));
+        }
+    }
+    lines
+}
+
+/// Replaces `old` with `new` in the list, once, keeping its place.
+fn rename_in(ids: &mut [String], old: &str, new: &str) {
+    if let Some(id) = ids.iter_mut().find(|id| id.as_str() == old) {
+        *id = new.to_string();
+    }
+}
+
+/// Adds each wanted model's row, `availableModels` id and default effort that is missing, names
+/// a row huddle added whose label is missing or is its raw id, and records in the ledger what it
+/// added. A label huddle did not write, or one that is already a name, is never replaced.
 fn add_entries(
     settings: &Path,
     doc: &mut Map<String, Value>,
@@ -211,12 +291,14 @@ fn add_entries(
                 let Some(row) = options[index].as_object_mut() else {
                     continue;
                 };
-                if row.get("label").and_then(Value::as_str) != Some(model.label.as_str()) {
+                let owned = ledger.options_added.iter().any(|added| added == id);
+                let raw = row
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .is_none_or(|label| label == id);
+                if owned && raw && model.label != id {
                     row.insert("label".to_string(), Value::String(model.label.clone()));
-                    lines.push(format!(
-                        "updated the {} ({id}) label in /model",
-                        model.label
-                    ));
+                    lines.push(format!("named {id} {} in /model", model.label));
                 }
             }
         }

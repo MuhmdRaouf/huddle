@@ -137,17 +137,17 @@ fn x225_no_choice_means_the_newest_only() {
     let after = doc(&paths);
     assert_eq!(
         after["modelPicker"]["options"],
-        json!([{"model": "glm-5.4[1m]", "label": "GLM 5.4", "behavesAs": "claude-opus-5-5"}])
+        json!([{"model": "glm-5.4", "label": "GLM 5.4", "behavesAs": "claude-opus-5-5"}])
     );
     assert_eq!(
         after["modelSettings"],
-        json!({"glm-5.4[1m]": {"effortLevel": "xhigh"}})
+        json!({"glm-5.4": {"effortLevel": "xhigh"}})
     );
     let ledger = ledger(&paths, "zai");
-    assert_eq!(ledger.options_added, vec!["glm-5.4[1m]".to_string()]);
+    assert_eq!(ledger.options_added, vec!["glm-5.4".to_string()]);
     assert_eq!(
         ledger.efforts_added,
-        BTreeMap::from([("glm-5.4[1m]".to_string(), "xhigh".to_string())])
+        BTreeMap::from([("glm-5.4".to_string(), "xhigh".to_string())])
     );
 
     assert!(matches!(

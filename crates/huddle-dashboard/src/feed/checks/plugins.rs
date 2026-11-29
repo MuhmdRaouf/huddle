@@ -246,7 +246,7 @@ mod tests {
         std::sync::LazyLock::new(HashMap::new);
 
     const SETTINGS: &str = r#"{"modelPicker":{"options":[
-        {"model":"glm-5.4[1m]","label":"GLM 5.4"},{"model":"glm-5.3","label":"GLM 5.3"},
+        {"model":"glm-5.4","label":"GLM 5.4"},{"model":"glm-5.3","label":"GLM 5.3"},
         {"model":"kimi-k3","label":"Kimi K3"}]}}"#;
 
     /// What a home with no `models.toml` wants: each provider's newest built-in model.

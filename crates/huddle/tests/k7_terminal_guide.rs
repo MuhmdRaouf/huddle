@@ -251,7 +251,7 @@ fn k7_a_new_key_is_masked_and_finishes_the_setup() {
         "✓ Stored in the key store",
         "✓ Z.ai GLM accepted the key",
         "✓ huddle-router routes zai",
-        "✓ /model: glm-5.4[1m]",
+        "✓ /model: glm-5.4",
         "zai is ready. In Claude Code, pick a GLM model with /model.",
     ] {
         assert!(seen.contains(line), "missing {line:?} in {seen}");

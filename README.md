@@ -111,7 +111,7 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 | MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage`, `/huddle:minimax:models` |
 | Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
 
-`/huddle:<p>:models` lists the provider's models and marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it; `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Restart Claude Code to see it.
+`/huddle:<p>:models` lists the provider's models and marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it; `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Each model shows under its name, such as `GLM 5.3 Flash`; a label you gave a row yourself stays. Restart Claude Code to see it.
 In a terminal, `huddle provider <p> models` is a checkbox list: up/down or j/k move, space ticks, enter saves like `set`, esc or q leaves without change.
 
 `setup` checks the key with the provider, enables the lane, starts the router and

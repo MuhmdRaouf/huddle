@@ -59,7 +59,7 @@ fn k2_setup_writes_the_providers_two_agents() {
     assert!(stdout.contains("agents: glm-5.4\n"), "{stdout}");
     let text = fs::read_to_string(agent(&home, "glm-5.4")).expect("agent file");
     assert!(text.contains("\nname: glm-5.4\n"), "{text}");
-    assert!(text.contains("\nmodel: glm-5.4[1m]\n"), "{text}");
+    assert!(text.contains("\nmodel: glm-5.4\n"), "{text}");
     assert!(text.contains("\nmanaged-by: huddle\n"), "{text}");
     assert!(!text.contains("zai:"), "{text}");
     assert!(!text.contains("/zai:setup"), "{text}");
