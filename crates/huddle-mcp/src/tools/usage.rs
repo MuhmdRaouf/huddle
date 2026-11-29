@@ -429,23 +429,6 @@ mod tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
-    /// A temp home that removes itself when the test ends, so the suite's TMPDIR stays empty.
-    struct TempHome(std::path::PathBuf);
-
-    impl std::ops::Deref for TempHome {
-        type Target = std::path::Path;
-
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-
-    impl Drop for TempHome {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// Sources over a temp state dir whose history holds `rows`.
     fn seeded_sources(
         home: &std::path::Path,
@@ -481,7 +464,7 @@ mod tests {
 
     #[test]
     fn x192_usage_counts_the_requests_it_cannot_price() {
-        let home = TempHome(std::env::temp_dir().join("huddle-mcp-x192-unpriced"));
+        let home = crate::machine::fixtures::TempHome::new("x192-unpriced");
         let sources = seeded_sources(
             &home,
             &[
@@ -505,7 +488,7 @@ mod tests {
 
     #[test]
     fn x192_usage_with_every_request_priced_reads_as_before() {
-        let home = TempHome(std::env::temp_dir().join("huddle-mcp-x192-priced"));
+        let home = crate::machine::fixtures::TempHome::new("x192-priced");
         let sources = seeded_sources(
             &home,
             &[

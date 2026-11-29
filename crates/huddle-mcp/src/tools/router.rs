@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_dead_router_gives_the_start_command() {
-        let home = std::env::temp_dir().join("huddle-mcp-router-unused");
+        let home = crate::machine::fixtures::TempHome::new("router");
         let sources = crate::sources::DiskSources {
             machine: crate::machine::fixtures::machine(&home, 1),
         };
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn a_bad_window_is_refused() {
-        let home = std::env::temp_dir().join("huddle-mcp-router-unused");
+        let home = crate::machine::fixtures::TempHome::new("router");
         let sources = crate::sources::DiskSources {
             machine: crate::machine::fixtures::machine(&home, 1),
         };

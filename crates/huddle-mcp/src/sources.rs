@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn pick_follows_the_health_answer() {
-        let home = std::env::temp_dir().join("huddle-mcp-pick-unused");
+        let home = crate::machine::fixtures::TempHome::new("pick");
         assert!(pick(true, machine(&home, 1)).router_up());
         assert!(!pick(false, machine(&home, 1)).router_up());
     }

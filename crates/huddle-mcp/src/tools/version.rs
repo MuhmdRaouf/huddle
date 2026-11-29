@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn version_reports_the_sources_state() {
-        let home = std::env::temp_dir().join("huddle-mcp-version-unused");
+        let home = crate::machine::fixtures::TempHome::new("version");
         let sources = DiskSources {
             machine: crate::machine::fixtures::machine(&home, 1),
         };

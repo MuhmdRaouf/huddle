@@ -118,6 +118,40 @@ impl Machine {
 pub(crate) mod fixtures {
     use super::*;
 
+    /// An empty temp home, unique to this process and test, removed when the test ends.
+    pub struct TempHome(PathBuf);
+
+    impl TempHome {
+        pub fn new(name: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let path = std::env::temp_dir().join(format!(
+                "huddle-mcp-{name}-{}-{n}-{nanos}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl std::ops::Deref for TempHome {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A machine whose folders all sit under `home`, with the router on `port`.
     pub fn machine(home: &std::path::Path, port: u16) -> Machine {
         let home_text = home.display().to_string();
