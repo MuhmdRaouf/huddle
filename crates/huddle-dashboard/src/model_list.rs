@@ -135,7 +135,8 @@ impl ModelLists {
         ModelLists::with_ask_timeout(client, keys_for, url_for, ASK_TIMEOUT)
     }
 
-    /// As `new`, with `ask_timeout` as each ask's ceiling in place of `ASK_TIMEOUT`.
+    /// As `new`, with `ask_timeout` as each ask's ceiling in place of `ASK_TIMEOUT`; a longer
+    /// value is held to `ASK_TIMEOUT`.
     pub fn with_ask_timeout(
         client: Arc<UpstreamClient>,
         keys_for: KeysFor,
@@ -146,7 +147,7 @@ impl ModelLists {
             client,
             keys_for,
             url_for,
-            ask_timeout,
+            ask_timeout: ask_timeout.min(ASK_TIMEOUT),
             keys: Mutex::new(HashMap::new()),
             book: Mutex::new(Book::default()),
         })
@@ -313,4 +314,38 @@ fn parse(provider: &Provider, body: &[u8]) -> Option<Vec<String>> {
         }
     }
     (!ids.is_empty()).then_some(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huddle_router::keycache::KeySources;
+    use huddle_router::upstream::UpstreamConfig;
+
+    fn lists_with(ask_timeout: Duration) -> Arc<ModelLists> {
+        let client = Arc::new(UpstreamClient::new(UpstreamConfig {
+            env: Env::with(&[]),
+            roots: rustls::RootCertStore::empty(),
+            idle: Duration::from_secs(1),
+        }));
+        ModelLists::with_ask_timeout(
+            client,
+            Arc::new(|_| KeySources {
+                env_key: None,
+                os: None,
+                file: Arc::new(|| Ok(None)),
+            }),
+            Arc::new(|_| None),
+            ask_timeout,
+        )
+    }
+
+    #[test]
+    fn x241_an_ask_timeout_never_passes_the_ceiling() {
+        assert_eq!(lists_with(Duration::from_secs(60)).ask_timeout, ASK_TIMEOUT);
+        assert_eq!(
+            lists_with(Duration::from_secs(1)).ask_timeout,
+            Duration::from_secs(1)
+        );
+    }
 }

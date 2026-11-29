@@ -95,11 +95,13 @@ fn checked_ids(provider: &Provider, ids: &[String]) -> Result<Vec<String>, Strin
     Ok(out)
 }
 
-/// Whether a typed id is safe to store and to name a file by: the id without one trailing
-/// `[1m]` is 1 to 128 bytes of `A-Z a-z 0-9 . _ -`, does not start with a dot and holds no `..`.
+/// Whether a typed id is safe to store and to name a file by: the whole id is at most 128 bytes,
+/// and the id without one trailing `[1m]` is 1 or more bytes of `A-Z a-z 0-9 . _ -`, does not
+/// start with a dot and holds no `..`.
 fn safe_id(id: &str) -> bool {
     let base = base_id(id);
-    (1..=MAX_ID_BYTES).contains(&base.len())
+    id.len() <= MAX_ID_BYTES
+        && !base.is_empty()
         && base
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -389,6 +391,18 @@ mod tests {
         assert!(next_choice(qwen, &dotted, None).is_err());
         let fine = Action::Add(strings(&["kimi-k9[1m]", "kimi-K_9.1"]));
         assert!(next_choice(kimi(), &fine, None).is_ok());
+    }
+
+    #[test]
+    fn x241_a_long_id_with_its_suffix_is_refused_without_echo() {
+        let at_cap = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 9));
+        assert_eq!(at_cap.len(), MAX_ID_BYTES);
+        assert!(safe_id(&at_cap));
+        let over = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 8));
+        assert!(!safe_id(&over));
+        let ids = strings(&["kimi-k3", &over]);
+        let refused = next_choice(kimi(), &Action::Add(ids), None).expect_err("refused");
+        assert!(!refused.contains(&over));
     }
 
     #[test]

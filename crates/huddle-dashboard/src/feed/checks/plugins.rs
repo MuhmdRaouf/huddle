@@ -190,7 +190,7 @@ fn row(provider: &Provider, facts: &Facts, picker: &[String], wanted: &[ModelInf
     let set_up = lane_on && key;
     let models = wanted
         .iter()
-        .filter(|model| picker.iter().any(|held| *held == model.claude_id))
+        .filter(|model| picker.contains(&model.claude_id))
         .count();
     PluginRow {
         name: provider.id.to_string(),
