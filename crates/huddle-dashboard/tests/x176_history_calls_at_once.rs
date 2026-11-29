@@ -93,7 +93,7 @@ fn seed(db: &Path, now: u64) {
         .expect("insert");
 }
 
-/// Holds the computations that enter it until `open` is called.
+/// Holds the computations that enter it until `release` is called, and again after `close`.
 #[derive(Default)]
 struct Gate {
     open: Mutex<bool>,
@@ -120,6 +120,10 @@ impl Gate {
     fn release(&self) {
         *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = false;
     }
 }
 
@@ -313,13 +317,20 @@ async fn x179_a_cancelled_call_frees_its_permit() {
             .expect("a held call ends")
             .expect("runs");
     }
-    // Four more fill every permit; a leaked one would leave the last of them waiting.
+    // The aborted call's closure still runs once a permit frees: let it enter and leave before
+    // the gate holds again.
+    until_entered(&rig, 5).await;
+    until_idle(&rig).await;
+    // Four more, held at the gate, need every permit at once; one leaked permit leaves three.
+    rig.gate.close();
     let more: Vec<_> = (10..14)
         .map(|n| {
             let dashboard = Arc::clone(&rig.dashboard);
             tokio::spawn(async move { ask(&dashboard, n).await })
         })
         .collect();
+    until_entered(&rig, 9).await;
+    rig.gate.release();
     for call in more {
         let (status, _) = tokio::time::timeout(WAIT, call)
             .await
@@ -327,11 +338,8 @@ async fn x179_a_cancelled_call_frees_its_permit() {
             .expect("runs");
         assert_eq!(status, StatusCode::OK);
     }
-    // The aborted call's closure still runs: count only after all nine computations have
-    // entered and left.
-    until_entered(&rig, 9).await;
     until_idle(&rig).await;
-    assert_eq!(rig.running.now.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.running.entered.load(Ordering::SeqCst), 9);
 }
 
 /// Ten heavy 90-day session-totals asks released together, no injected delay: prints how long
