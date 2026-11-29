@@ -1,5 +1,5 @@
 use huddle_catalog::providers::provider_by_id;
-use huddle_config::{env::Env, paths::Paths};
+use huddle_config::{env::Env, models_file::set_chosen, paths::Paths};
 use huddle_setup::{
     model_entries::{apply, backup_path, ledger_path},
     provider_setup::enable,
@@ -28,20 +28,19 @@ fn a_provider_gets_its_models_and_effort_in_a_fresh_settings_file() {
     assert_eq!(
         outcome.lines,
         vec![
-            "added GLM 5.3 (glm-5.3) to /model".to_string(),
-            "added GLM 5.3 Flash (glm-5.3-flash) to /model".to_string(),
-            "set GLM 5.3 default effort to xhigh".to_string(),
-            "set GLM 5.3 Flash default effort to xhigh".to_string(),
+            "added GLM 5.4 (glm-5.4[1m]) to /model".to_string(),
+            "set GLM 5.4 default effort to xhigh".to_string(),
         ]
     );
     let doc = doc(&paths);
     let options = doc["modelPicker"]["options"].as_array().expect("options");
     assert_eq!(
-        options[0],
-        serde_json::json!({"model": "glm-5.3", "label": "GLM 5.3", "behavesAs": "claude-opus-5-5"})
+        options,
+        &vec![
+            serde_json::json!({"model": "glm-5.4[1m]", "label": "GLM 5.4", "behavesAs": "claude-opus-5-5"})
+        ]
     );
-    assert_eq!(options[1]["model"], "glm-5.3-flash");
-    assert_eq!(doc["modelSettings"]["glm-5.3"]["effortLevel"], "xhigh");
+    assert_eq!(doc["modelSettings"]["glm-5.4[1m]"]["effortLevel"], "xhigh");
     assert!(ledger_path(&paths, "zai").exists());
 }
 
@@ -49,6 +48,8 @@ fn a_provider_gets_its_models_and_effort_in_a_fresh_settings_file() {
 fn a_catalog_model_with_no_behaves_as_writes_no_key() {
     let (_home, paths) = fixture();
     let kimi = provider_by_id("kimi").expect("kimi");
+    let ticked = ["kimi-k3".to_string(), "kimi-k2.6".to_string()];
+    set_chosen(&paths.config_dir, "kimi", &ticked).expect("models.toml");
     apply(&paths, kimi).expect("apply");
     let options = doc(&paths)["modelPicker"]["options"]
         .as_array()
@@ -85,14 +86,14 @@ fn an_existing_option_keeps_its_row_and_gets_its_label_fixed() {
     fs::create_dir_all(&paths.claude_dir).expect("mkdir");
     fs::write(
         settings_path(&paths),
-        r#"{"modelPicker":{"options":[{"model":"glm-5.3","label":"old","mine":true}]}}"#,
+        r#"{"modelPicker":{"options":[{"model":"glm-5.4[1m]","label":"old","mine":true}]}}"#,
     )
     .expect("write");
     let zai = provider_by_id("zai").expect("zai");
     apply(&paths, zai).expect("apply");
     let doc = doc(&paths);
     let row = &doc["modelPicker"]["options"][0];
-    assert_eq!(row["label"], "GLM 5.3");
+    assert_eq!(row["label"], "GLM 5.4");
     assert_eq!(row["mine"], true);
 }
 
@@ -114,11 +115,11 @@ fn available_models_is_appended_only_when_it_exists() {
         outcome
             .lines
             .iter()
-            .any(|line| line == "added glm-5.3 to availableModels")
+            .any(|line| line == "added glm-5.4[1m] to availableModels")
     );
     assert_eq!(
         doc(&paths_two)["availableModels"],
-        serde_json::json!(["sonnet", "glm-5.3", "glm-5.3-flash"])
+        serde_json::json!(["sonnet", "glm-5.4[1m]"])
     );
 }
 
@@ -128,18 +129,14 @@ fn a_user_effort_is_never_overwritten() {
     fs::create_dir_all(&paths.claude_dir).expect("mkdir");
     fs::write(
         settings_path(&paths),
-        r#"{"modelSettings":{"glm-5.3":{"effortLevel":"low"}}}"#,
+        r#"{"modelSettings":{"glm-5.4[1m]":{"effortLevel":"low"}}}"#,
     )
     .expect("write");
     let zai = provider_by_id("zai").expect("zai");
     apply(&paths, zai).expect("apply");
     assert_eq!(
-        doc(&paths)["modelSettings"]["glm-5.3"]["effortLevel"],
-        "low"
-    );
-    assert_eq!(
-        doc(&paths)["modelSettings"]["glm-5.3-flash"]["effortLevel"],
-        "xhigh"
+        doc(&paths)["modelSettings"],
+        serde_json::json!({"glm-5.4[1m]": {"effortLevel": "low"}})
     );
 }
 

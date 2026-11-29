@@ -7,8 +7,10 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use huddle_catalog::providers::{ModelRef, Provider};
+use huddle_catalog::models::{ModelInfo, models_for};
+use huddle_catalog::providers::Provider;
 use huddle_config::atomic::write_atomic;
+use huddle_config::models_file;
 use huddle_config::paths::Paths;
 use serde_json::{Map, Value};
 
@@ -39,92 +41,160 @@ pub struct ModelOutcome {
     pub lines: Vec<String>,
 }
 
-/// The provider's two catalog models, in picker order.
-fn models(provider: &Provider) -> [ModelRef; 2] {
-    [provider.main, provider.flash]
+/// The models the provider shows in `/model`: the user's ticks from `models.toml`, the newest
+/// built-in one when nothing is ticked or the file cannot be read.
+fn wanted(paths: &Paths, provider: &Provider) -> Vec<ModelInfo> {
+    let chosen = models_file::chosen(&paths.config_dir, provider.id)
+        .ok()
+        .flatten();
+    models_for(provider, chosen.as_deref())
 }
 
-/// Adds the provider's models to Claude Code's settings.json: one `modelPicker.options` row per
-/// catalog model, the ids into `availableModels` when that list already exists, and the default
-/// effort level per model that publishes one. Idempotent: a run with nothing to change writes
-/// nothing. A wrong-typed key refuses with nothing written.
+/// Makes Claude Code's settings.json hold exactly the wanted models' huddle entries: one
+/// `modelPicker.options` row per model, the ids in `availableModels` when that list already
+/// exists, and the default effort level per model that publishes one. The entries the ledger
+/// added for a model no longer wanted go; an entry the ledger did not add is never touched.
+/// Idempotent: a run with nothing to change writes nothing. A result equal to the pristine copy
+/// gets the pristine bytes. A wrong-typed key refuses with nothing written.
 pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome, SettingsError> {
     let settings = settings_path(paths);
-    let (original, mut doc) = load_doc(&settings)?;
+    let (original, loaded) = load_doc(&settings)?;
+    check_shapes(&settings, &loaded)?;
+    let mut doc = loaded.clone();
 
-    if let Some(picker) = doc.get("modelPicker")
-        && !picker.is_object()
-    {
-        return Err(SettingsError::Shape {
-            path: settings.clone(),
-            what: "modelPicker must be an object; nothing changed".to_string(),
-        });
+    let ledger_file = ledger_path(paths, provider.id);
+    let existing = read_ledger(&ledger_file)?;
+    let mut ledger = existing.clone().unwrap_or_else(|| ModelLedger {
+        created_file: original.is_none(),
+        ..ModelLedger::default()
+    });
+    let models = wanted(paths, provider);
+    let mut lines = add_entries(&settings, &mut doc, &mut ledger, &models)?;
+    lines.extend(take_unwanted(&mut doc, &mut ledger, &models));
+    drop_empty_containers(&mut doc, &ledger);
+
+    if doc == loaded {
+        return Ok(ModelOutcome::default());
     }
-    if let Some(options) = doc
-        .get("modelPicker")
+
+    save_pristine(paths, original.as_deref())?;
+    if existing.is_none()
+        && let Some(bytes) = original.as_deref()
+    {
+        let backup = backup_path(paths, provider.id);
+        write_atomic(&backup, bytes, 0o600).map_err(|source| SettingsError::Io {
+            path: backup,
+            source,
+        })?;
+    }
+    let bytes = match pristine_doc(paths)? {
+        Some((pristine, pristine_doc)) if pristine_doc == doc => {
+            if read_if_there(&settings)? != original {
+                return Err(SettingsError::Changed { path: settings });
+            }
+            restore_bytes(&settings, &pristine)?;
+            pristine
+        }
+        _ => write_doc(&settings, &doc, original.as_deref())?,
+    };
+    // `remove` restores the backup when the file still hashes to `after_sha256`. Once another
+    // writer changed the file since huddle's last write, the backup lacks that change: the hash
+    // stays empty from then on, so `remove` takes out only huddle's entries.
+    let others_wrote = existing.as_ref().is_some_and(|before| {
+        before.after_sha256.is_empty()
+            || original.as_deref().map(sha256_hex).as_ref() != Some(&before.after_sha256)
+    });
+    ledger.after_sha256 = if others_wrote {
+        String::new()
+    } else {
+        sha256_hex(&bytes)
+    };
+    write_ledger(&ledger_file, &ledger)?;
+    Ok(ModelOutcome {
+        changed: true,
+        lines,
+    })
+}
+
+/// Refuses a settings.json whose model keys have the wrong type, before anything changes.
+fn check_shapes(settings: &Path, doc: &Map<String, Value>) -> Result<(), SettingsError> {
+    let picker = doc.get("modelPicker");
+    if picker.is_some_and(|picker| !picker.is_object()) {
+        return Err(shape(
+            settings.to_path_buf(),
+            "modelPicker must be an object; nothing changed",
+        ));
+    }
+    if picker
         .and_then(|picker| picker.get("options"))
-        && !options.is_array()
+        .is_some_and(|options| !options.is_array())
     {
-        return Err(SettingsError::Shape {
-            path: settings.clone(),
-            what: "modelPicker.options must be an array; nothing changed".to_string(),
-        });
+        return Err(shape(
+            settings.to_path_buf(),
+            "modelPicker.options must be an array; nothing changed",
+        ));
     }
-    if let Some(available) = doc.get("availableModels")
-        && !available.is_array()
+    if doc
+        .get("availableModels")
+        .is_some_and(|available| !available.is_array())
     {
-        return Err(SettingsError::Shape {
-            path: settings.clone(),
-            what: "availableModels must be an array; nothing changed".to_string(),
-        });
+        return Err(shape(
+            settings.to_path_buf(),
+            "availableModels must be an array; nothing changed",
+        ));
     }
-    if let Some(model_settings) = doc.get("modelSettings")
-        && !model_settings.is_object()
+    if doc
+        .get("modelSettings")
+        .is_some_and(|model_settings| !model_settings.is_object())
     {
-        return Err(SettingsError::Shape {
-            path: settings.clone(),
-            what: "modelSettings must be an object; nothing changed".to_string(),
-        });
+        return Err(shape(
+            settings.to_path_buf(),
+            "modelSettings must be an object; nothing changed",
+        ));
     }
+    Ok(())
+}
 
-    let mut created_model_picker = false;
-    let mut created_options = false;
-    let mut created_model_settings = false;
-    let mut options_added = Vec::new();
-    let mut available_appended = Vec::new();
-    let mut efforts_added = BTreeMap::new();
+/// Adds each wanted model's row, `availableModels` id and default effort that is missing, fixes
+/// a row's label, and records in the ledger what it added.
+fn add_entries(
+    settings: &Path,
+    doc: &mut Map<String, Value>,
+    ledger: &mut ModelLedger,
+    models: &[ModelInfo],
+) -> Result<Vec<String>, SettingsError> {
     let mut lines = Vec::new();
-
     if doc.get("modelPicker").is_none() {
-        created_model_picker = true;
+        ledger.created_model_picker = true;
         doc.insert("modelPicker".to_string(), Value::Object(Map::new()));
     }
     let Some(picker) = doc.get_mut("modelPicker").and_then(Value::as_object_mut) else {
         return Err(shape(
-            settings,
+            settings.to_path_buf(),
             "modelPicker must be an object; nothing changed",
         ));
     };
     if picker.get("options").is_none() {
-        created_options = true;
+        ledger.created_options = true;
         picker.insert("options".to_string(), Value::Array(Vec::new()));
     }
     let Some(options) = picker.get_mut("options").and_then(Value::as_array_mut) else {
         return Err(shape(
-            settings,
+            settings.to_path_buf(),
             "modelPicker.options must be an array; nothing changed",
         ));
     };
 
-    for model in models(provider) {
+    for model in models {
+        let id = model.claude_id.as_str();
         let found = options
             .iter()
-            .position(|row| row.get("model").and_then(Value::as_str) == Some(model.id));
+            .position(|row| row.get("model").and_then(Value::as_str) == Some(id));
         match found {
             None => {
                 let mut row = Map::new();
-                row.insert("model".to_string(), Value::String(model.id.to_string()));
-                row.insert("label".to_string(), Value::String(model.label.to_string()));
+                row.insert("model".to_string(), Value::String(id.to_string()));
+                row.insert("label".to_string(), Value::String(model.label.clone()));
                 if let Some(behaves_as) = model.behaves_as {
                     row.insert(
                         "behavesAs".to_string(),
@@ -132,18 +202,20 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
                     );
                 }
                 options.push(Value::Object(row));
-                options_added.push(model.id.to_string());
-                lines.push(format!("added {} ({}) to /model", model.label, model.id));
+                if !ledger.options_added.iter().any(|added| added == id) {
+                    ledger.options_added.push(id.to_string());
+                }
+                lines.push(format!("added {} ({id}) to /model", model.label));
             }
             Some(index) => {
                 let Some(row) = options[index].as_object_mut() else {
                     continue;
                 };
-                if row.get("label").and_then(Value::as_str) != Some(model.label) {
-                    row.insert("label".to_string(), Value::String(model.label.to_string()));
+                if row.get("label").and_then(Value::as_str) != Some(model.label.as_str()) {
+                    row.insert("label".to_string(), Value::String(model.label.clone()));
                     lines.push(format!(
-                        "updated the {} ({}) label in /model",
-                        model.label, model.id
+                        "updated the {} ({id}) label in /model",
+                        model.label
                     ));
                 }
             }
@@ -151,103 +223,194 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
     }
 
     if let Some(available) = doc.get_mut("availableModels").and_then(Value::as_array_mut) {
-        for model in models(provider) {
-            let held = available
-                .iter()
-                .any(|value| value.as_str() == Some(model.id));
-            if !held {
-                available.push(Value::String(model.id.to_string()));
-                available_appended.push(model.id.to_string());
-                lines.push(format!("added {} to availableModels", model.id));
+        for model in models {
+            let id = model.claude_id.as_str();
+            if !available.iter().any(|value| value.as_str() == Some(id)) {
+                available.push(Value::String(id.to_string()));
+                if !ledger.available_appended.iter().any(|added| added == id) {
+                    ledger.available_appended.push(id.to_string());
+                }
+                lines.push(format!("added {id} to availableModels"));
             }
         }
     }
 
-    for model in models(provider) {
+    for model in models {
         let Some(level) = model.default_effort else {
             continue;
         };
+        let id = model.claude_id.as_str();
         if doc.get("modelSettings").is_none() {
-            created_model_settings = true;
+            ledger.created_model_settings = true;
             doc.insert("modelSettings".to_string(), Value::Object(Map::new()));
         }
         let Some(model_settings) = doc.get_mut("modelSettings").and_then(Value::as_object_mut)
         else {
             return Err(shape(
-                settings,
+                settings.to_path_buf(),
                 "modelSettings must be an object; nothing changed",
             ));
         };
         let has_level = model_settings
-            .get(model.id)
+            .get(id)
             .and_then(|entry| entry.get("effortLevel"))
             .is_some();
         if has_level {
             continue;
         }
         let entry = model_settings
-            .entry(model.id.to_string())
+            .entry(id.to_string())
             .or_insert_with(|| Value::Object(Map::new()));
         let Some(entry) = entry.as_object_mut() else {
             return Err(shape(
-                settings,
-                format!(
-                    "modelSettings.{} must be an object; nothing changed",
-                    model.id
-                ),
+                settings.to_path_buf(),
+                format!("modelSettings.{id} must be an object; nothing changed"),
             ));
         };
         entry.insert("effortLevel".to_string(), Value::String(level.to_string()));
-        efforts_added.insert(model.id.to_string(), level.to_string());
-        lines.push(format!("set {} default effort to {}", model.label, level));
+        ledger
+            .efforts_added
+            .entry(id.to_string())
+            .or_insert_with(|| level.to_string());
+        lines.push(format!("set {} default effort to {level}", model.label));
     }
+    Ok(lines)
+}
 
-    if lines.is_empty() {
-        return Ok(ModelOutcome::default());
-    }
+/// Takes out what the ledger added for models no longer wanted and drops those ids from it.
+fn take_unwanted(
+    doc: &mut Map<String, Value>,
+    ledger: &mut ModelLedger,
+    models: &[ModelInfo],
+) -> Vec<String> {
+    let unwanted = |id: &String| models.iter().all(|model| &model.claude_id != id);
+    let rows: Vec<String> = ledger
+        .options_added
+        .iter()
+        .filter(|id| unwanted(id))
+        .cloned()
+        .collect();
+    let available: Vec<String> = ledger
+        .available_appended
+        .iter()
+        .filter(|id| unwanted(id))
+        .cloned()
+        .collect();
+    let efforts: BTreeMap<String, String> = ledger
+        .efforts_added
+        .iter()
+        .filter(|(id, _)| unwanted(id))
+        .map(|(id, level)| (id.clone(), level.clone()))
+        .collect();
 
-    save_pristine(paths, original.as_deref())?;
-    let ledger_file = ledger_path(paths, provider.id);
-    let mut ledger = match read_ledger(&ledger_file)? {
-        Some(ledger) => ledger,
-        None => {
-            if let Some(bytes) = original.as_deref() {
-                let backup = backup_path(paths, provider.id);
-                write_atomic(&backup, bytes, 0o600).map_err(|source| SettingsError::Io {
-                    path: backup,
-                    source,
-                })?;
-            }
-            ModelLedger {
-                created_file: original.is_none(),
-                ..ModelLedger::default()
-            }
-        }
+    let mut lines: Vec<String> = take_rows(doc, &rows)
+        .into_iter()
+        .map(|(label, id)| format!("took {label} ({id}) out of /model"))
+        .collect();
+    lines.extend(
+        take_available(doc, &available)
+            .into_iter()
+            .map(|id| format!("took {id} out of availableModels")),
+    );
+    take_efforts(doc, &efforts);
+
+    ledger.options_added.retain(|id| !rows.contains(id));
+    ledger
+        .available_appended
+        .retain(|id| !available.contains(id));
+    ledger
+        .efforts_added
+        .retain(|id, _| !efforts.contains_key(id));
+    lines
+}
+
+/// Takes the `modelPicker.options` rows whose model is one of `ids` out; returns each removed
+/// row's label (its id when it has none) and id.
+fn take_rows(doc: &mut Map<String, Value>, ids: &[String]) -> Vec<(String, String)> {
+    let Some(options) = doc
+        .get_mut("modelPicker")
+        .and_then(|picker| picker.get_mut("options"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Vec::new();
     };
-    for id in options_added {
-        if !ledger.options_added.contains(&id) {
-            ledger.options_added.push(id);
+    let mut taken = Vec::new();
+    options.retain(|row| {
+        let Some(id) = row.get("model").and_then(Value::as_str) else {
+            return true;
+        };
+        if !ids.iter().any(|added| added == id) {
+            return true;
         }
-    }
-    for id in available_appended {
-        if !ledger.available_appended.contains(&id) {
-            ledger.available_appended.push(id);
-        }
-    }
-    for (id, level) in efforts_added {
-        ledger.efforts_added.entry(id).or_insert(level);
-    }
-    ledger.created_model_picker |= created_model_picker;
-    ledger.created_options |= created_options;
-    ledger.created_model_settings |= created_model_settings;
+        let label = row.get("label").and_then(Value::as_str).unwrap_or(id);
+        taken.push((label.to_string(), id.to_string()));
+        false
+    });
+    taken
+}
 
-    let bytes = write_doc(&settings, &doc, original.as_deref())?;
-    ledger.after_sha256 = sha256_hex(&bytes);
-    write_ledger(&ledger_file, &ledger)?;
-    Ok(ModelOutcome {
-        changed: true,
-        lines,
-    })
+/// Takes the `availableModels` ids that are among `ids` out; returns the ones it removed.
+fn take_available(doc: &mut Map<String, Value>, ids: &[String]) -> Vec<String> {
+    let Some(available) = doc.get_mut("availableModels").and_then(Value::as_array_mut) else {
+        return Vec::new();
+    };
+    let mut taken = Vec::new();
+    available.retain(|value| match value.as_str() {
+        Some(id) if ids.iter().any(|added| added == id) => {
+            taken.push(id.to_string());
+            false
+        }
+        _ => true,
+    });
+    taken
+}
+
+/// Takes each `modelSettings.<id>.effortLevel` out that still holds the level huddle set, and the
+/// entry when it is then empty. A level the user changed stays.
+fn take_efforts(doc: &mut Map<String, Value>, efforts: &BTreeMap<String, String>) {
+    let Some(model_settings) = doc.get_mut("modelSettings").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (id, level) in efforts {
+        let Some(entry) = model_settings
+            .get_mut(id.as_str())
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        if entry.get("effortLevel").and_then(Value::as_str) != Some(level.as_str()) {
+            continue;
+        }
+        entry.shift_remove("effortLevel");
+        if entry.is_empty() {
+            model_settings.shift_remove(id.as_str());
+        }
+    }
+}
+
+/// Drops `modelPicker.options`, `modelPicker` and `modelSettings` when huddle created them and
+/// they are empty.
+fn drop_empty_containers(doc: &mut Map<String, Value>, ledger: &ModelLedger) {
+    if ledger.created_options
+        && let Some(picker) = doc.get_mut("modelPicker").and_then(Value::as_object_mut)
+        && picker
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        picker.shift_remove("options");
+    }
+    let empty = |doc: &Map<String, Value>, key: &str| {
+        doc.get(key)
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+    };
+    if ledger.created_model_picker && empty(doc, "modelPicker") {
+        doc.shift_remove("modelPicker");
+    }
+    if ledger.created_model_settings && empty(doc, "modelSettings") {
+        doc.shift_remove("modelSettings");
+    }
 }
 
 /// What one `remove` did.
@@ -268,16 +431,7 @@ pub fn remove(paths: &Paths, provider: &'static Provider) -> Result<RemoveOutcom
     };
     let settings = settings_path(paths);
     let backup = backup_path(paths, provider.id);
-    let current = match fs::read(&settings) {
-        Ok(bytes) => Some(bytes),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => None,
-        Err(source) => {
-            return Err(SettingsError::Io {
-                path: settings.clone(),
-                source,
-            });
-        }
-    };
+    let current = read_if_there(&settings)?;
 
     // The file still holds the bytes this provider wrote: the original comes straight back.
     if let Some(bytes) = &current
@@ -313,83 +467,20 @@ pub fn remove(paths: &Paths, provider: &'static Provider) -> Result<RemoveOutcom
     // Something else changed the file: take only this provider's entries back out.
     let (_, mut doc) = load_doc(&settings)?;
     let mut lines = Vec::new();
-    if let Some(picker) = doc.get_mut("modelPicker").and_then(Value::as_object_mut) {
-        let mut options_removed = false;
-        if let Some(options) = picker.get_mut("options").and_then(Value::as_array_mut) {
-            let before = options.len();
-            options.retain(|row| {
-                let id = row.get("model").and_then(Value::as_str);
-                !id.is_some_and(|id| ledger.options_added.iter().any(|added| added == id))
-            });
-            options_removed = options.len() != before;
-        }
-        if options_removed {
-            lines.push(format!(
-                "took {} out of /model",
-                ledger.options_added.join(" and ")
-            ));
-        }
-        if ledger.created_options
-            && picker
-                .get("options")
-                .and_then(Value::as_array)
-                .is_some_and(|options| options.is_empty())
-        {
-            picker.shift_remove("options");
-        }
+    if !take_rows(&mut doc, &ledger.options_added).is_empty() {
+        lines.push(format!(
+            "took {} out of /model",
+            ledger.options_added.join(" and ")
+        ));
     }
-    if ledger.created_model_picker
-        && doc
-            .get("modelPicker")
-            .and_then(Value::as_object)
-            .is_some_and(Map::is_empty)
-    {
-        doc.shift_remove("modelPicker");
+    if !take_available(&mut doc, &ledger.available_appended).is_empty() {
+        lines.push(format!(
+            "took {} out of availableModels",
+            ledger.available_appended.join(" and ")
+        ));
     }
-
-    if let Some(available) = doc.get_mut("availableModels").and_then(Value::as_array_mut)
-        && !ledger.available_appended.is_empty()
-    {
-        let before = available.len();
-        available.retain(|value| {
-            let id = value.as_str();
-            !id.is_some_and(|id| ledger.available_appended.iter().any(|added| added == id))
-        });
-        if available.len() != before {
-            lines.push(format!(
-                "took {} out of availableModels",
-                ledger.available_appended.join(" and ")
-            ));
-        }
-    }
-
-    if let Some(model_settings) = doc.get_mut("modelSettings").and_then(Value::as_object_mut)
-        && !ledger.efforts_added.is_empty()
-    {
-        for (id, level) in &ledger.efforts_added {
-            let Some(entry) = model_settings
-                .get_mut(id.as_str())
-                .and_then(Value::as_object_mut)
-            else {
-                continue;
-            };
-            if entry.get("effortLevel").and_then(Value::as_str) != Some(level.as_str()) {
-                continue;
-            }
-            entry.shift_remove("effortLevel");
-            if entry.is_empty() {
-                model_settings.shift_remove(id.as_str());
-            }
-        }
-    }
-    if ledger.created_model_settings
-        && doc
-            .get("modelSettings")
-            .and_then(Value::as_object)
-            .is_some_and(Map::is_empty)
-    {
-        doc.shift_remove("modelSettings");
-    }
+    take_efforts(&mut doc, &ledger.efforts_added);
+    drop_empty_containers(&mut doc, &ledger);
 
     // This provider created the file and nothing of the user's is left: the file goes.
     if ledger.created_file && doc.is_empty() {
@@ -490,14 +581,28 @@ fn write_ledger(path: &Path, ledger: &ModelLedger) -> Result<(), SettingsError> 
     })
 }
 
-/// Writes `bytes` over `path` atomically, the file's current mode kept.
+/// The file's bytes, None when it is missing.
+fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(SettingsError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Writes `bytes` over `path` atomically, the file's current mode kept. A symlinked path is
+/// written through its target, so the link stays.
 fn restore_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
-    let mode = match fs::metadata(path) {
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mode = match fs::metadata(&real) {
         Ok(meta) => meta.permissions().mode() & 0o777,
         Err(_) => 0o600,
     };
-    write_atomic(path, bytes, mode).map_err(|source| SettingsError::Io {
-        path: path.to_path_buf(),
+    write_atomic(&real, bytes, mode).map_err(|source| SettingsError::Io {
+        path: real.clone(),
         source,
     })
 }
