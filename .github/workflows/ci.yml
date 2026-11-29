@@ -233,10 +233,19 @@ jobs:
           SHARD: ${{ matrix.part.shard }}
           SHARDS: ${{ matrix.part.of }}
           LIBS: ${{ matrix.part.libs }}
+          # The slowest unit target (about 5 minutes on macOS): it runs alone in the last unit shard, and every
+          # other unit target is spread over the shards before it.
+          SOLO: x7_request_budget
         run: |
+          hashed=$SHARDS
+          if [ "$HALF" = unit ]; then hashed=$((SHARDS - 1)); fi
           in_shard() {
+            if [ "$HALF" = unit ] && [ "$1" = "$SOLO" ]; then
+              [ "$SHARD" -eq "$SHARDS" ]
+              return
+            fi
             sum=$(printf '%s' "$1" | cksum | cut -d ' ' -f 1)
-            [ $((sum % SHARDS + 1)) -eq "$SHARD" ]
+            [ "$SHARD" -le "$hashed" ] && [ $((sum % hashed + 1)) -eq "$SHARD" ]
           }
           half_of() {
             if [ "$1" = huddle ] || grep -Fxq "$1 $2" release/e2e-tests; then echo e2e; else echo unit; fi
@@ -264,6 +273,10 @@ jobs:
               case $excludes in *" $pkg "*) ;; *) excludes="$excludes$pkg " ;; esac
             fi
           done
+          if [ "$HALF" = unit ] && [ "$SHARD" -eq "$SHARDS" ] && [ "$names" != " $SOLO " ]; then
+            echo "the last unit shard runs $SOLO alone, and found:$names"
+            exit 1
+          fi
           guard() {
             cargo run -q -p huddle-testkit --bin huddle-test-guard -- --workspace "$@" --locked --no-fail-fast -- --test-threads=8
           }
