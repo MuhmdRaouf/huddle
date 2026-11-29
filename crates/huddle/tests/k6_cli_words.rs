@@ -198,6 +198,7 @@ huddle provider zai: unknown action (not shown, in case it is a key).
 huddle never takes a key on the command line.
 
   huddle provider zai          set zai up; asks for the key, hidden
+  huddle provider zai models   list and pick models
   huddle provider zai usage    tokens and cost
   huddle provider zai remove   turn zai off
 
