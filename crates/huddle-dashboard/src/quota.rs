@@ -114,6 +114,15 @@ pub type KeysFor = Arc<dyn Fn(&'static Provider) -> KeySources + Send + Sync>;
 /// The catalog's quota URL for each provider. A non-empty `<P>_BASE_URL` in `env`, the knob the
 /// lane honours, moves the ask to that URL's scheme and host; the catalog's path stays.
 pub fn catalog_urls(env: &Env) -> UrlFor {
+    moved_urls(env, |provider| provider.quota.url())
+}
+
+/// The URL `catalog` names for each provider, moved to the scheme and host of a non-empty
+/// `<P>_BASE_URL` in `env`. A base that is not a URL gives no URL, so the ask fails as a value.
+pub(crate) fn moved_urls(
+    env: &Env,
+    catalog: fn(&'static Provider) -> Option<&'static str>,
+) -> UrlFor {
     let moved: HashMap<&'static str, String> = providers()
         .iter()
         .filter_map(|provider| {
@@ -123,11 +132,10 @@ pub fn catalog_urls(env: &Env) -> UrlFor {
         })
         .collect();
     Arc::new(move |provider| {
-        let catalog = provider.quota.url()?;
+        let catalog = catalog(provider)?;
         let Some(base) = moved.get(provider.id) else {
             return Some(catalog.to_owned());
         };
-        // A base that is not a URL cannot take the ask: the provider reads "quota unknown".
         let origin = Uri::try_from(base.as_str()).ok()?;
         let path = Uri::try_from(catalog).ok()?;
         Some(format!(

@@ -1,6 +1,6 @@
 //! The dashboard: the page (the files in `src/dashboard/`, joined, minified and gzipped by `build.rs`)
 //! and everything that answers it: the state snapshot, the live feed, the history views, the quota
-//! fetcher and the text endpoint.
+//! fetcher, the model-list fetcher and the text endpoint.
 
 pub mod dashboard;
 pub mod feed;
@@ -8,6 +8,7 @@ pub mod history_cache;
 pub mod history_view;
 pub mod join;
 pub mod live_view;
+pub mod model_list;
 pub mod quota;
 pub mod text_answer;
 
