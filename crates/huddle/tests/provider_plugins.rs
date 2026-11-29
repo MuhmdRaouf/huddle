@@ -43,7 +43,11 @@ fn k1_every_provider_has_setup_remove_and_usage_commands_in_the_huddle_plugin() 
             .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
             .collect();
         have.sort();
-        assert_eq!(have, ["remove.md", "setup.md", "usage.md"], "{provider}");
+        assert_eq!(
+            have,
+            ["models.md", "remove.md", "setup.md", "usage.md"],
+            "{provider}"
+        );
         for word in WORDS {
             let text = command_text(provider, word);
             let head = front_matter(&text);
@@ -61,6 +65,30 @@ fn k1_every_provider_has_setup_remove_and_usage_commands_in_the_huddle_plugin() 
             assert!(!text.contains("argument-hint"), "{provider} {word}");
             assert!(!text.contains("$ARGUMENTS"), "{provider} {word}");
         }
+    }
+}
+
+#[test]
+fn x239_every_provider_has_a_models_command() {
+    for provider in PROVIDERS {
+        let text = command_text(provider, "models");
+        let head = front_matter(&text);
+        assert!(head.contains("description:"), "{provider}");
+        assert!(head.contains("allowed-tools: Bash(sh:*)"), "{provider}");
+        assert!(
+            head.contains("argument-hint: '[add|remove|set <model id>...]'"),
+            "{provider}"
+        );
+        assert!(
+            text.contains(&format!(
+                "!`sh \"${{CLAUDE_PLUGIN_ROOT}}/dist/run\" provider {provider} models $ARGUMENTS 2>&1`"
+            )),
+            "{provider} models must call its word with the arguments"
+        );
+        assert!(
+            text.contains("Show the report above to the user as it is, without reformatting. Add nothing else."),
+            "{provider}"
+        );
     }
 }
 

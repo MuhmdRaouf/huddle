@@ -105,13 +105,13 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 
 | Provider | Models | Commands |
 |---|---|---|
-| Z.ai GLM | your choice; newest built-in `glm-5.4` | `/huddle:zai:setup`, `/huddle:zai:remove`, `/huddle:zai:usage` |
-| Moonshot Kimi | your choice; newest built-in `kimi-k3` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage` |
-| DeepSeek | your choice; newest built-in `deepseek-v4-pro` | `/huddle:deepseek:setup`, `/huddle:deepseek:remove`, `/huddle:deepseek:usage` |
-| MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage` |
-| Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage` |
+| Z.ai GLM | your choice; newest built-in `glm-5.4` | `/huddle:zai:setup`, `/huddle:zai:remove`, `/huddle:zai:usage`, `/huddle:zai:models` |
+| Moonshot Kimi | your choice; newest built-in `kimi-k3` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage`, `/huddle:kimi:models` |
+| DeepSeek | your choice; newest built-in `deepseek-v4-pro` | `/huddle:deepseek:setup`, `/huddle:deepseek:remove`, `/huddle:deepseek:usage`, `/huddle:deepseek:models` |
+| MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage`, `/huddle:minimax:models` |
+| Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
 
-Choose the models on the dashboard's Providers page.
+`/huddle:<p>:models` lists the provider's models; `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once. Restart Claude Code to see it.
 
 `setup` checks the key with the provider, enables the lane, starts the router and
 adds the models to `/model`. A provider it cannot reach reads as
