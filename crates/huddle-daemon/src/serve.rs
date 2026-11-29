@@ -573,7 +573,7 @@ async fn engine(
                 &cleaned,
                 port,
                 executable.clone(),
-                &history_limit.dashboard,
+                Arc::clone(&history_limit.mcp),
                 &log,
             )),
         },
@@ -901,9 +901,9 @@ pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
 
 /// The ends the daemon's two history readers take from one limit: the dashboard's cache
 /// shares `dashboard` and the MCP sources' history reads take their permits from `mcp`.
-/// The two ends are built here as one value, so the two sides cannot be handed different
-/// limits: `serve` calls this once and passes `dashboard` to both `admin_handler` and
-/// `mcp_mount`, and `mcp_http::service` derives the MCP's permit from the same Arc.
+/// The two ends are built here as one value over one limit: `serve` calls this once, passes
+/// `dashboard` to `admin_handler` and a clone of `mcp` to `mcp_mount`, which hands it to
+/// `mcp_http::service`.
 pub struct HistoryWiring {
     /// The limit the dashboard's history cache shares.
     pub dashboard: Arc<HistoryLimit>,
@@ -962,7 +962,7 @@ fn mcp_mount(
     env: &Env,
     port: u16,
     executable: Option<PathBuf>,
-    history_limit: &Arc<HistoryLimit>,
+    history_permit: HistoryPermit,
     log: &Logger,
 ) -> McpMount {
     let token_path = token_path(paths);
@@ -977,7 +977,7 @@ fn mcp_mount(
             env: env.clone(),
             port,
         },
-        history_limit,
+        history_permit,
     );
     Arc::new(move |forward| {
         with_mcp(

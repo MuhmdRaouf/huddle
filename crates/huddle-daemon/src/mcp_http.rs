@@ -123,11 +123,10 @@ pub fn history_permit(limit: &Arc<HistoryLimit>) -> HistoryPermit {
 }
 
 /// The MCP service for the router that runs `version` on `machine.port`: the same tools as
-/// `huddle mcp`, read through this router. Its history reads take their permits from `limit`.
-pub fn service(version: &str, machine: Machine, limit: &Arc<HistoryLimit>) -> HttpService {
+/// `huddle mcp`, read through this router. Each of its history reads takes one `permit`.
+pub fn service(version: &str, machine: Machine, permit: HistoryPermit) -> HttpService {
     let port = machine.port;
     let env = machine.env.clone();
-    let permit = history_permit(limit);
     let server = HuddleServer::new(
         version.trim().to_string(),
         Arc::new(move || {
