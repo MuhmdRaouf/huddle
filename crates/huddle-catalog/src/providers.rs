@@ -1,6 +1,6 @@
 //! The five providers' fixed data: what the router and setup read, as one static table.
 //!
-//! Covers id, display, slash command, env prefix, endpoint, the two models, key env names, key
+//! Covers id, display, slash command, env prefix, endpoint, key env names, key
 //! file, billing and keys URLs, the strip list, the lane's model prefixes, the built-in model
 //! list, the check model and the model list URL. The job engine's fields (branch prefix,
 //! harness, tier names, agents, auth) are not catalog data.
@@ -26,8 +26,6 @@ pub struct Provider {
     pub slash: &'static str,
     pub env_prefix: &'static str,
     pub base_url: &'static str,
-    pub main: ModelRef,
-    pub flash: ModelRef,
     /// API key environment variables in priority order (qwen also accepts DASHSCOPE_API_KEY).
     pub key_env: &'static [&'static str],
     /// The billing or top-up page, named when the provider refuses for lack of balance.
@@ -72,27 +70,11 @@ impl Quota {
     }
 }
 
-// GLM 5.4's behaves-as hint and effort are carried over from GLM 5.3; neither is verified for 5.4.
+// GLM 5.4's behaves-as hint and effort are not verified.
 const GLM_5_4: ModelRef = ModelRef {
     id: "glm-5.4",
     claude_id: Some("glm-5.4[1m]"),
     label: "GLM 5.4",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
-
-const GLM_5_3: ModelRef = ModelRef {
-    id: "glm-5.3",
-    claude_id: None,
-    label: "GLM 5.3",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
-
-const GLM_5_3_FLASH: ModelRef = ModelRef {
-    id: "glm-5.3-flash",
-    claude_id: None,
-    label: "GLM 5.3 Flash",
     behaves_as: Some("claude-opus-5-5"),
     default_effort: Some("xhigh"),
 };
@@ -173,8 +155,6 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:zai:",
         env_prefix: "ZAI",
         base_url: "https://api.z.ai/api/anthropic",
-        main: GLM_5_3,
-        flash: GLM_5_3_FLASH,
         key_env: &["ZAI_API_KEY"],
         billing_url: "https://z.ai/manage-apikey/billing",
         keys_url: "https://z.ai/manage-apikey/apikey-list",
@@ -192,8 +172,6 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:kimi:",
         env_prefix: "KIMI",
         base_url: "https://api.moonshot.ai/anthropic",
-        main: KIMI_K3,
-        flash: KIMI_K2_6,
         key_env: &["KIMI_API_KEY"],
         billing_url: "https://platform.kimi.ai/console",
         keys_url: "https://platform.kimi.ai/console/api-keys",
@@ -211,8 +189,6 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:deepseek:",
         env_prefix: "DEEPSEEK",
         base_url: "https://api.deepseek.com/anthropic",
-        main: DEEPSEEK_V4_PRO,
-        flash: DEEPSEEK_FLASH,
         key_env: &["DEEPSEEK_API_KEY"],
         billing_url: "https://platform.deepseek.com/top_up",
         keys_url: "https://platform.deepseek.com/api_keys",
@@ -230,8 +206,6 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:minimax:",
         env_prefix: "MINIMAX",
         base_url: "https://api.minimax.io/anthropic",
-        main: MINIMAX_M3,
-        flash: MINIMAX_M2_7_HIGHSPEED,
         key_env: &["MINIMAX_API_KEY"],
         billing_url: "https://platform.minimax.io/user-center/payment/balance",
         keys_url: "https://platform.minimax.io/console/access",
@@ -249,8 +223,6 @@ static PROVIDERS: [Provider; 5] = [
         slash: "/huddle:qwen:",
         env_prefix: "QWEN",
         base_url: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
-        main: QWEN_3_8_MAX,
-        flash: QWEN_3_8_FLASH,
         key_env: &["QWEN_API_KEY", "DASHSCOPE_API_KEY"],
         billing_url: "https://usercenter2-intl.aliyun.com/billing",
         keys_url: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",

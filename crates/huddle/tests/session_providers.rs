@@ -109,7 +109,7 @@ fn a_set_up_provider_gets_its_model_entries_back_and_a_key_is_silent() {
     wait_running(&home, port);
     let doc = settings(&home);
     let options = doc["modelPicker"]["options"].as_array().expect("options");
-    assert!(options.iter().any(|o| o["model"] == "glm-5.3"), "{doc}");
+    assert!(options.iter().any(|o| o["model"] == "glm-5.4[1m]"), "{doc}");
 }
 
 #[test]

@@ -72,7 +72,7 @@ pub enum StepName {
     RouterRoutes,
     /// The lane is recorded and the provider's models are in `/model`.
     ModelEntries,
-    /// The provider's two agents are in Claude's agents folder.
+    /// The provider's agents, one per ticked model, are in Claude's agents folder.
     Agents,
 }
 

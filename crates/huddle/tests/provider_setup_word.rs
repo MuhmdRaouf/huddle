@@ -95,7 +95,7 @@ fn setup_with_a_key_enables_the_lane_and_serves_the_provider() {
     assert_eq!(output.status.code(), Some(6), "{stdout}");
     assert!(stdout.contains("key: stored"), "{stdout}");
     assert!(
-        stdout.contains("added GLM 5.3 (glm-5.3) to /model"),
+        stdout.contains("added GLM 5.4 (glm-5.4[1m]) to /model"),
         "{stdout}"
     );
     assert!(stdout.contains("huddle-router serves Z.ai GLM"), "{stdout}");

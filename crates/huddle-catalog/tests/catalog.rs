@@ -1,9 +1,7 @@
 use huddle_catalog::providers::{ModelRef, provider_by_id, provider_ids, providers};
 
-/// One row of the models table: provider, tier, model id, label, behaves-as hint, default
-/// effort.
+/// One row of the models table: provider, model id, label, behaves-as hint, default effort.
 type ModelRow = (
-    &'static str,
     &'static str,
     &'static str,
     &'static str,
@@ -22,12 +20,18 @@ type KeyRow = (
     &'static [&'static str],
 );
 
-fn model(p: &str, tier: &str) -> &'static ModelRef {
+fn builtin_ids(p: &str) -> Vec<&'static str> {
     let provider = provider_by_id(p).expect("known provider");
-    match tier {
-        "main" => &provider.main,
-        _ => &provider.flash,
-    }
+    provider.builtin.iter().map(|m| m.id).collect()
+}
+
+fn model(p: &str, id: &str) -> &'static ModelRef {
+    let provider = provider_by_id(p).expect("known provider");
+    provider
+        .builtin
+        .iter()
+        .find(|m| m.id == id)
+        .expect("built-in model")
 }
 
 #[test]
@@ -92,35 +96,24 @@ fn display_slash_prefix_and_endpoint_are_the_table_values() {
 
 #[test]
 fn models_carry_the_table_labels_hints_and_efforts() {
-    let want: [ModelRow; 10] = [
+    let want: [ModelRow; 9] = [
         (
             "zai",
-            "main",
-            "glm-5.3",
-            "GLM 5.3",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "zai",
-            "flash",
-            "glm-5.3-flash",
-            "GLM 5.3 Flash",
+            "glm-5.4",
+            "GLM 5.4",
             Some("claude-opus-5-5"),
             Some("xhigh"),
         ),
         (
             "kimi",
-            "main",
             "kimi-k3",
             "Kimi K3",
             Some("claude-opus-5-5"),
             Some("xhigh"),
         ),
-        ("kimi", "flash", "kimi-k2.6", "Kimi K2.6", None, None),
+        ("kimi", "kimi-k2.6", "Kimi K2.6", None, None),
         (
             "deepseek",
-            "main",
             "deepseek-v4-pro",
             "DeepSeek V4 Pro",
             Some("claude-opus-5-5"),
@@ -128,7 +121,6 @@ fn models_carry_the_table_labels_hints_and_efforts() {
         ),
         (
             "deepseek",
-            "flash",
             "deepseek-flash",
             "DeepSeek Flash",
             Some("claude-opus-5-5"),
@@ -136,7 +128,6 @@ fn models_carry_the_table_labels_hints_and_efforts() {
         ),
         (
             "minimax",
-            "main",
             "MiniMax-M3",
             "MiniMax M3",
             Some("claude-opus-5-5"),
@@ -144,7 +135,6 @@ fn models_carry_the_table_labels_hints_and_efforts() {
         ),
         (
             "minimax",
-            "flash",
             "MiniMax-M2.7-highspeed",
             "MiniMax M2.7 Highspeed",
             None,
@@ -152,7 +142,6 @@ fn models_carry_the_table_labels_hints_and_efforts() {
         ),
         (
             "qwen",
-            "main",
             "qwen3.8-max",
             "Qwen 3.8 Max",
             Some("claude-opus-5-5"),
@@ -160,20 +149,46 @@ fn models_carry_the_table_labels_hints_and_efforts() {
         ),
         (
             "qwen",
-            "flash",
             "qwen3.8-flash",
             "Qwen 3.8 Flash",
             Some("claude-opus-5-5"),
             Some("xhigh"),
         ),
     ];
-    for (p, tier, id, label, behaves, effort) in want {
-        let m = model(p, tier);
+    for (p, id, label, behaves, effort) in want {
+        let m = model(p, id);
         assert_eq!(
-            (m.id, m.label, m.behaves_as, m.default_effort),
-            (id, label, behaves, effort),
-            "{p} {tier}"
+            (m.label, m.behaves_as, m.default_effort),
+            (label, behaves, effort),
+            "{p} {id}"
         );
+    }
+    let listed: usize = providers().iter().map(|p| p.builtin.len()).sum();
+    assert_eq!(listed, want.len());
+}
+
+#[test]
+fn each_provider_lists_its_built_in_models_newest_first() {
+    assert_eq!(builtin_ids("zai"), ["glm-5.4"]);
+    assert_eq!(builtin_ids("kimi"), ["kimi-k3", "kimi-k2.6"]);
+    assert_eq!(
+        builtin_ids("deepseek"),
+        ["deepseek-v4-pro", "deepseek-flash"]
+    );
+    assert_eq!(
+        builtin_ids("minimax"),
+        ["MiniMax-M3", "MiniMax-M2.7-highspeed"]
+    );
+    assert_eq!(builtin_ids("qwen"), ["qwen3.8-max", "qwen3.8-flash"]);
+}
+
+#[test]
+fn x235_no_provider_names_glm_5_3() {
+    for p in providers() {
+        assert!(!p.ping.starts_with("glm-5.3"), "{}", p.id);
+        for m in p.builtin {
+            assert!(!m.id.starts_with("glm-5.3"), "{} {}", p.id, m.id);
+        }
     }
 }
 
@@ -245,8 +260,15 @@ fn nothing_is_shared_between_providers() {
                 a.id,
                 b.id
             );
-            assert_ne!(a.main.id, b.main.id);
-            assert_ne!(a.flash.id, b.flash.id);
+            for m in a.builtin {
+                assert!(
+                    b.builtin.iter().all(|o| o.id != m.id),
+                    "{} {} {}",
+                    a.id,
+                    b.id,
+                    m.id
+                );
+            }
         }
     }
 }
@@ -261,7 +283,7 @@ fn each_model_is_claimed_by_its_own_prefixes_and_no_prefix_claims_claude() {
                 p.id
             );
         }
-        for id in [p.main.id, p.flash.id] {
+        for id in p.builtin.iter().map(|m| m.id) {
             assert!(
                 p.model_prefixes.iter().any(|x| id.starts_with(x)),
                 "{} model {id}",
@@ -282,7 +304,7 @@ fn each_model_is_claimed_by_its_own_prefixes_and_no_prefix_claims_claude() {
 fn only_the_exempt_models_have_no_window_hint() {
     let no_hint = ["kimi-k2.6", "MiniMax-M2.7-highspeed"];
     for p in providers() {
-        for m in [p.main, p.flash] {
+        for m in p.builtin {
             assert_eq!(m.behaves_as.is_none(), no_hint.contains(&m.id), "{}", m.id);
         }
     }

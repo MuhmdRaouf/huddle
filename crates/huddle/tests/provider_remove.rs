@@ -41,7 +41,7 @@ fn removing_the_provider_restores_settings_byte_for_byte() {
     // HUDDLE_NO_DAEMON keeps this test off a real daemon: setup reports not ready, but enables first.
     let setup = huddle(&home, &["provider", "zai", "setup"]);
     assert!(
-        String::from_utf8_lossy(&setup.stdout).contains("added GLM 5.3"),
+        String::from_utf8_lossy(&setup.stdout).contains("added GLM 5.4"),
         "{setup:?}"
     );
     assert_ne!(fs::read_to_string(settings(&home)).expect("read"), ODD);
@@ -51,7 +51,7 @@ fn removing_the_provider_restores_settings_byte_for_byte() {
     let stdout = String::from_utf8_lossy(&removed.stdout).into_owned();
     assert!(stdout.starts_with("zai removed.\n"), "{stdout}");
     assert!(
-        stdout.contains("took glm-5.3 and glm-5.3-flash out of /model"),
+        stdout.contains("took glm-5.4[1m] out of /model"),
         "{stdout}"
     );
     assert_eq!(fs::read_to_string(settings(&home)).expect("read"), ODD);
@@ -105,7 +105,7 @@ fn x11_remove_ends_with_the_restart_line() {
     // HUDDLE_NO_DAEMON keeps this test off a real daemon: setup reports not ready, but enables first.
     let setup = huddle(&home, &["provider", "zai", "setup"]);
     assert!(
-        String::from_utf8_lossy(&setup.stdout).contains("added GLM 5.3"),
+        String::from_utf8_lossy(&setup.stdout).contains("added GLM 5.4"),
         "{setup:?}"
     );
 

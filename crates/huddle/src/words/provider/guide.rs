@@ -264,13 +264,12 @@ fn state_of(outcome: &Outcome, name: StepName) -> Option<StepState> {
     outcome.step(name).map(|step| step.state)
 }
 
-/// The model family a user picks in `/model`: the first word of the main model's label.
+/// The model family a user picks in `/model`: the first word of the newest built-in model's label.
 fn family(provider: &Provider) -> &str {
     provider
-        .main
-        .label
-        .split_whitespace()
-        .next()
+        .builtin
+        .first()
+        .and_then(|model| model.label.split_whitespace().next())
         .unwrap_or(provider.display)
 }
 

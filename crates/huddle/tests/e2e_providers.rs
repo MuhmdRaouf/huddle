@@ -98,14 +98,14 @@ fn a_set_up_provider_routes_its_model_and_anthropic_stays_untouched() {
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&rig.settings).expect("settings")).expect("json");
     let options = doc["modelPicker"]["options"].as_array().expect("options");
-    assert!(options.iter().any(|o| o["model"] == "glm-5.3"), "{doc}");
+    assert!(options.iter().any(|o| o["model"] == "glm-5.4[1m]"), "{doc}");
 
     let glm = request(
         rig.port,
         "POST",
         "/v1/messages",
         &[("content-type", "application/json")],
-        br#"{"model":"glm-5.3","messages":[]}"#,
+        br#"{"model":"glm-5.4","messages":[]}"#,
     );
     assert_eq!(glm.status, 200, "{}", glm.body);
     let routed = rig.zai.requests();
