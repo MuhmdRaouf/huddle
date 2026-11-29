@@ -257,6 +257,11 @@ fn b5_an_old_key_file_moves_on_first_read() {
 
 #[test]
 fn b5_a_failed_move_keeps_the_old_file_and_returns_the_key() {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores directory modes, so the move cannot fail");
+        return;
+    }
     let home = TempHome::new();
     let old = write_old_env(&home, "zai", "ZAI_API_KEY=abcdefghijklmnop\n");
     // A keys folder nobody can write to makes the move fail.
