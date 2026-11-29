@@ -13,7 +13,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{
-    CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
+    ALLOW, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
@@ -42,6 +42,10 @@ pub const TEXT_PATH: &str = "/huddle-router/text";
 
 /// The path `huddle capture forget` posts to before it deletes the stored text.
 pub const FORGET_PATH: &str = "/huddle-router/forget";
+
+/// The models of a provider: a GET reads its list, a POST writes the pick. Only this machine's
+/// dashboard page may reach it; see `models_refusal`.
+pub const MODELS_PATH: &str = "/huddle-router/models";
 
 pub const ROUTER_NAME: &str = "huddle-router";
 
@@ -345,6 +349,15 @@ pub fn classify_host(host: Option<&str>, port: u16, dashboard_hosts: &[String]) 
     }
 }
 
+/// The origins of this machine's dashboard page: an http loopback authority on this port.
+fn loopback_origins(port: u16) -> [String; 3] {
+    [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+        format!("http://[::1]:{port}"),
+    ]
+}
+
 /// True when `origin` is absent (a same-origin read sends none) or names this router: an http
 /// loopback authority on this port, or a configured dashboard host over http or https.
 fn origin_allowed(origin: Option<&str>, port: u16, dashboard_hosts: &[String]) -> bool {
@@ -352,12 +365,7 @@ fn origin_allowed(origin: Option<&str>, port: u16, dashboard_hosts: &[String]) -
         return true;
     };
     let origin = origin.to_ascii_lowercase();
-    let own = [
-        format!("http://127.0.0.1:{port}"),
-        format!("http://localhost:{port}"),
-        format!("http://[::1]:{port}"),
-    ];
-    if own.contains(&origin) {
+    if loopback_origins(port).contains(&origin) {
         return true;
     }
     let Some(authority) = origin
@@ -409,6 +417,26 @@ fn cross_site_refused() -> Response<RespBody> {
     )
 }
 
+fn only_get_and_post() -> Response<RespBody> {
+    let mut response = refusal(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "invalid_request_error",
+        "huddle-router router: only GET and POST",
+    );
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("GET, POST"));
+    response
+}
+
+fn json_only() -> Response<RespBody> {
+    refusal(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "invalid_request_error",
+        "huddle-router router: JSON only",
+    )
+}
+
 fn wrong_host() -> Response<RespBody> {
     refusal(
         StatusCode::MISDIRECTED_REQUEST,
@@ -423,6 +451,75 @@ fn cross_site(req: &Request<Incoming>) -> bool {
     req.headers()
         .get(SEC_FETCH_SITE)
         .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+}
+
+/// The refusal for a request to `MODELS_PATH` that does not come from this machine's dashboard
+/// page, or `None` when it does. Both methods need a loopback Host, a `sec-fetch-site` of
+/// `same-origin` when one is sent, and an Origin, when one is sent, that is exactly one of the
+/// loopback origins. A POST changes state, so it also needs an Origin (a browser sends one with
+/// every POST, so its absence means the page did not send it) and a JSON body, which a page
+/// cannot send cross-origin without a preflight.
+fn models_refusal(
+    req: &Request<Incoming>,
+    port: u16,
+    dashboard_hosts: &[String],
+) -> Option<Response<RespBody>> {
+    let headers = req.headers();
+    let host = headers.get(HOST).and_then(|v| v.to_str().ok());
+    if !matches!(classify_host(host, port, dashboard_hosts), HostKind::Local) {
+        return Some(wrong_host());
+    }
+    let write = match *req.method() {
+        Method::GET => false,
+        Method::POST => true,
+        _ => return Some(only_get_and_post()),
+    };
+    // `to_str` takes only printable ASCII, space and tab; an Origin with any other byte is
+    // refused like a wrong one.
+    let origin = match headers.get(ORIGIN).map(HeaderValue::to_str) {
+        None => None,
+        Some(Ok(origin)) => Some(origin.to_ascii_lowercase()),
+        Some(Err(_)) => return Some(wrong_origin()),
+    };
+    let origin_ok = match origin {
+        Some(origin) => loopback_origins(port).contains(&origin),
+        None => !write,
+    };
+    if !origin_ok {
+        return Some(wrong_origin());
+    }
+    if headers
+        .get_all(SEC_FETCH_SITE)
+        .iter()
+        .any(|site| !site.as_bytes().eq_ignore_ascii_case(b"same-origin"))
+    {
+        return Some(cross_site_refused());
+    }
+    let json = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if write && !json {
+        return Some(json_only());
+    }
+    None
+}
+
+/// Serves a request to `MODELS_PATH`: the admin handler gets it only when `models_refusal`
+/// passes it, and nothing to this path is forwarded. With no port the Host and Origin cannot be
+/// checked, so the request is refused.
+async fn models_answer(req: Request<Incoming>, ctx: &EntryCtx) -> Response<RespBody> {
+    let Some(port) = ctx.port else {
+        return wrong_origin();
+    };
+    if let Some(refused) = models_refusal(&req, port, &(ctx.dashboard_hosts)()) {
+        return refused;
+    }
+    match &ctx.admin {
+        Some(admin) => admin(req).await,
+        None => not_found(),
+    }
 }
 
 /// True for the only requests a dashboard host may make: a GET of the page, the state, the live
@@ -491,8 +588,9 @@ async fn forget_answer(done: Option<oneshot::Receiver<()>>, wait: Duration) -> R
     nosniff(json_answer(StatusCode::OK, r#"{"forgotten":true}"#.into()))
 }
 
-/// The entry flow: CONNECT first, then the Host guard (a dashboard host stops here unless it
-/// asks for a dashboard read), then the health path (never forwarded), then the dashboard's
+/// The entry flow: CONNECT first, then the models path (`models_answer`, its own guard), then
+/// the Host guard (a dashboard host stops here unless it asks for a dashboard read), then the
+/// health path (never forwarded), then the dashboard's
 /// paths, then forward.
 pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
     Arc::new(move |req: Request<Incoming>| {
@@ -502,6 +600,9 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
             // apply to it; only a proxy client sends one.
             if req.method() == Method::CONNECT {
                 return (ctx.connect)(req).await;
+            }
+            if req.uri().path() == MODELS_PATH {
+                return models_answer(req, &ctx).await;
             }
             if let Some(port) = ctx.port {
                 let host = req.headers().get(HOST).and_then(|v| v.to_str().ok());
