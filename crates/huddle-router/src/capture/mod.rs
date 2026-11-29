@@ -11,6 +11,7 @@ pub mod tap;
 pub mod zip;
 
 use hyper::body::Bytes;
+use tokio::sync::oneshot;
 
 use budget::Budget;
 
@@ -55,4 +56,9 @@ pub trait CaptureSink: Send + Sync {
     /// The bytes in flight, shared by every request; the tap reserves here before it sends.
     fn budget(&self) -> &Budget;
     fn send(&self, msg: CaptureMsg);
+    /// Stores no text for a capture id below `before`, whether its bytes have arrived or not.
+    /// The receiver answers once that holds; `None` means the sink holds nothing.
+    fn forget(&self, _before: u64) -> Option<oneshot::Receiver<()>> {
+        None
+    }
 }

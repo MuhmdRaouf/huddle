@@ -17,7 +17,7 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
@@ -40,7 +40,13 @@ pub const HISTORY_PATH: &str = "/huddle-router/history";
 /// One captured request's stored text, a dashboard read.
 pub const TEXT_PATH: &str = "/huddle-router/text";
 
+/// The path `huddle capture forget` posts to before it deletes the stored text.
+pub const FORGET_PATH: &str = "/huddle-router/forget";
+
 pub const ROUTER_NAME: &str = "huddle-router";
+
+/// The longest a forget waits for the capture sink to answer.
+const FORGET_WAIT: Duration = Duration::from_secs(10);
 
 /// Sleep after a failed accept before accepting again; a transient failure must not end the server.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(20);
@@ -369,7 +375,10 @@ fn origin_allowed(origin: Option<&str>, port: u16, dashboard_hosts: &[String]) -
 /// An answer the entry sends itself: it never reaches the dashboard's wrapper, so it carries
 /// `nosniff` here.
 fn refusal(status: StatusCode, typ: &str, message: &str) -> Response<RespBody> {
-    let mut response = anthropic_error(status, typ, message);
+    nosniff(anthropic_error(status, typ, message))
+}
+
+fn nosniff(mut response: Response<RespBody>) -> Response<RespBody> {
     response
         .headers_mut()
         .insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -424,6 +433,62 @@ fn is_admin_read(req: &Request<Incoming>) -> bool {
             req.uri().path(),
             PAGE_PATH | STATE_PATH | LIVE_PATH | HISTORY_PATH | TEXT_PATH
         )
+}
+
+/// Asks for no text to be stored for the requests being served now. The receiver answers once
+/// that holds; `None` means nothing holds any text.
+pub type Forget = Arc<dyn Fn() -> Option<oneshot::Receiver<()>> + Send + Sync>;
+
+/// `inner` with `FORGET_PATH` answered here, so nothing on that path is forwarded. The entry's
+/// Host guard runs first and lets only a loopback POST through to `inner`. The path changes
+/// state, so it is stricter than the dashboard's reads: see `forget_refusal`. The body is
+/// never read.
+pub fn forget_handler(inner: Handler, forget: Forget) -> Handler {
+    Arc::new(move |req: Request<Incoming>| {
+        // Every other request gets the inner handler's own future, with nothing added.
+        if req.uri().path() != FORGET_PATH {
+            return inner(req);
+        }
+        let refused = forget_refusal(&req);
+        let forget = Arc::clone(&forget);
+        Box::pin(async move {
+            match refused {
+                Some(answer) => answer,
+                None => forget_answer(forget(), FORGET_WAIT).await,
+            }
+        })
+    })
+}
+
+/// Why a request may not forget: only a POST with no `Origin` and no fetch metadata but `none`
+/// may. A browser puts one of them on every POST a page makes, and the CLI sends neither.
+fn forget_refusal(req: &Request<Incoming>) -> Option<Response<RespBody>> {
+    if req.method() != Method::POST {
+        return Some(not_found());
+    }
+    if req.headers().contains_key(ORIGIN) {
+        return Some(wrong_origin());
+    }
+    req.headers()
+        .get_all(SEC_FETCH_SITE)
+        .iter()
+        .any(|site| !site.as_bytes().eq_ignore_ascii_case(b"none"))
+        .then(cross_site_refused)
+}
+
+/// 200 once the sink has answered, or at once when nothing holds any text; 503 when no answer
+/// came within `wait`.
+async fn forget_answer(done: Option<oneshot::Receiver<()>>, wait: Duration) -> Response<RespBody> {
+    if let Some(done) = done
+        && !matches!(tokio::time::timeout(wait, done).await, Ok(Ok(())))
+    {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "api_error",
+            "huddle-router router: the captured text was not forgotten",
+        );
+    }
+    nosniff(json_answer(StatusCode::OK, r#"{"forgotten":true}"#.into()))
 }
 
 /// The entry flow: CONNECT first, then the Host guard (a dashboard host stops here unless it
@@ -581,6 +646,25 @@ mod tests {
 
     fn hosts() -> Vec<String> {
         vec!["hub.raouf.me".to_string()]
+    }
+
+    #[tokio::test]
+    async fn x212_a_forget_answers_ok_only_once_the_recorder_has() {
+        let wait = Duration::from_millis(20);
+        let (ack, done) = oneshot::channel();
+        ack.send(()).unwrap();
+        for done in [None, Some(done)] {
+            let answer = forget_answer(done, wait).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+        }
+        let (gone, done_gone) = oneshot::channel::<()>();
+        drop(gone);
+        let (_silent, done_silent) = oneshot::channel::<()>();
+        for done in [done_gone, done_silent] {
+            let answer = forget_answer(Some(done), wait).await;
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(answer.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
     }
 
     #[test]

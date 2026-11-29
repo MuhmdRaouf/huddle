@@ -463,3 +463,102 @@ async fn x114_the_recorder_reopens_a_removed_file() {
         "the forgotten text did not come back"
     );
 }
+
+#[tokio::test]
+async fn x212_a_forget_between_start_and_finish_stores_nothing() {
+    let r = rig(true, Limits::default(), idle().await, idle().await).await;
+    tokio::time::timeout(
+        STEP,
+        r.sink.forget(1).expect("a forget starts the recorder"),
+    )
+    .await
+    .expect("answered in time")
+    .expect("answered");
+    let send_request = |capture: u64| {
+        let body = turn(vec![user("hello")]);
+        assert!(r.sink.budget().take(body.len() as u64));
+        r.sink.send(CaptureMsg::Request {
+            capture,
+            data: Bytes::from(body),
+        });
+    };
+    let finish = |capture: u64| {
+        r.sink.send(CaptureMsg::End {
+            capture,
+            bytes: 0,
+            sse: false,
+            status: 200,
+        });
+        r.sink.tee(None).finished(Row {
+            capture: Some(capture),
+            at_ms: 1,
+            ..Row::default()
+        });
+    };
+    let row_of = |capture: u64| Row {
+        capture: Some(capture),
+        at_ms: 1,
+        ..Row::default()
+    };
+    send_request(7);
+    let done = r.sink.forget(8).expect("a started recorder answers");
+    tokio::time::timeout(STEP, done)
+        .await
+        .expect("answered in time")
+        .expect("answered");
+    TextStore::forget(&r.state).expect("forget");
+    finish(7);
+    send_request(9);
+    finish(9);
+    stored(&r, &row_of(9)).await;
+    let store = TextStore::open_read(&r.text).expect("open");
+    assert!(
+        store.get(7).expect("get").is_none(),
+        "7 was in flight at the forget"
+    );
+    assert_eq!(r.sink.budget().used(), 0);
+}
+
+#[tokio::test]
+async fn x212_a_forget_before_the_recorder_starts_covers_an_older_id() {
+    let r = rig(true, Limits::default(), idle().await, idle().await).await;
+    let done = r.sink.forget(5).expect("a forget starts the recorder");
+    tokio::time::timeout(STEP, done)
+        .await
+        .expect("answered in time")
+        .expect("answered");
+    for capture in [3, 6] {
+        let body = turn(vec![user("hello")]);
+        assert!(r.sink.budget().take(body.len() as u64));
+        r.sink.send(CaptureMsg::Request {
+            capture,
+            data: Bytes::from(body),
+        });
+        r.sink.send(CaptureMsg::End {
+            capture,
+            bytes: 0,
+            sse: false,
+            status: 200,
+        });
+        r.sink.tee(None).finished(Row {
+            capture: Some(capture),
+            at_ms: 1,
+            ..Row::default()
+        });
+    }
+    stored(
+        &r,
+        &Row {
+            capture: Some(6),
+            at_ms: 1,
+            ..Row::default()
+        },
+    )
+    .await;
+    let store = TextStore::open_read(&r.text).expect("open");
+    assert!(
+        store.get(3).expect("get").is_none(),
+        "3 took its id before the forget"
+    );
+    assert_eq!(r.sink.budget().used(), 0);
+}

@@ -338,6 +338,8 @@ Stored text is compressed: parts of 256 bytes or more are kept zlib-compressed i
 answers plain text (a part that does not unpack reads `[not readable]` and sets flag 16).
 A request or answer sent with a `content-encoding` other than `identity` stores no text and its
 record shows as lost: huddle has no decoder.
+`huddle capture forget` tells the running router first, so a request still running then stores no text; its
+byte and token counts in `huddle.db` stay.
 
 Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds — a lane's key is held once
 huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that

@@ -26,7 +26,7 @@ use crate::route_table::RouteTable;
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
     BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, TEXT_PATH,
-    cut_response, entry_handler, receive_within,
+    cut_response, entry_handler, forget_handler, receive_within,
 };
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
@@ -469,6 +469,10 @@ impl Router {
             Some(mount) => mount(forward),
             None => forward,
         };
+        let forward = {
+            let router = Arc::clone(self);
+            forget_handler(forward, Arc::new(move || router.forget_captured()))
+        };
         let providers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = {
             let router = Arc::clone(self);
             Arc::new(move || router.providers())
@@ -552,6 +556,14 @@ impl Router {
             );
         }
         id
+    }
+
+    /// Stores no text for any request that has a capture id by now; see `CaptureSink::forget`.
+    fn forget_captured(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let sink = self.capture_sink.get()?;
+        // This id is the line: every request that has one holds a lower id and every later
+        // request a higher one. With no id left to hand out, every id is below the line.
+        sink.forget(self.next_capture_id().unwrap_or(u64::MAX))
     }
 
     /// The CONNECT tunnel counter, for the update drain.

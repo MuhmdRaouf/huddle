@@ -1,15 +1,21 @@
 //! The `huddle capture` word: show or switch whether the router stores request text.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
+use std::time::Duration;
 
 use huddle_config::capture::{self, CaptureError};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::paths::{Paths, PathsError, router_port};
 use huddle_history::TextStore;
+use huddle_router::server::FORGET_PATH;
 
 const USAGE: &str = "usage: huddle capture [on|off|forget]";
+
+/// The longest `forget` waits to reach the router, and then for its answer.
+const ROUTER_WAIT: Duration = Duration::from_secs(10);
 
 pub fn run(args: &[String], env: &Env) -> i32 {
     if matches!(args, [word] if word == "forget") {
@@ -51,8 +57,13 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     }
 }
 
-/// Deletes every stored text and says how much room that freed.
+/// Deletes every stored text and says how much room that freed. The running router is told
+/// first, so it stores no text for the requests it is serving.
 fn forget(env: &Env) -> i32 {
+    if let Ok(port) = router_port(env) {
+        // A router that is down, refuses or stays silent changes nothing: the store goes.
+        let _ = tell_router(port, ROUTER_WAIT);
+    }
     let result = Paths::from_env(env)
         .map_err(|error| error.to_string())
         .and_then(|paths| TextStore::forget(&paths.state_dir).map_err(|error| error.to_string()));
@@ -74,6 +85,20 @@ fn forget(env: &Env) -> i32 {
             1
         }
     }
+}
+
+/// Posts the forget to the router on `port` and waits for the first bytes of its answer; the
+/// router answers once it has dropped the text. A plain socket, so no proxy environment applies.
+fn tell_router(port: u16, wait: Duration) -> io::Result<()> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, wait)?;
+    stream.set_read_timeout(Some(wait))?;
+    stream.set_write_timeout(Some(wait))?;
+    let request = format!(
+        "POST {FORGET_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes())?;
+    stream.read(&mut [0; 64]).map(drop)
 }
 
 /// A byte count as KB below 1 MB and as MB from there, one decimal.
@@ -151,5 +176,23 @@ impl std::fmt::Display for Failure {
             Failure::Config(error) => error.fmt(f),
             Failure::Port(error) => error.fmt(f),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use huddle_testkit::ports::listen;
+    use std::time::Instant;
+
+    #[test]
+    fn x212_a_router_that_never_answers_is_given_up_on() {
+        // The connection is taken by the kernel and nothing ever reads it.
+        let silent = listen();
+        let port = silent.local_addr().expect("addr").port();
+        let started = Instant::now();
+        assert!(tell_router(port, Duration::from_millis(200)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

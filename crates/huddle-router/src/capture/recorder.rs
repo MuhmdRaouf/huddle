@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use hyper::body::Bytes;
 use ring::digest::{SHA256, digest};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::blocks::reassemble;
 use super::budget::Budget;
@@ -76,14 +77,24 @@ impl Default for Limits {
     }
 }
 
-/// What the thread receives: a capture message, or the time of the request's history row.
+/// What the thread receives: a capture message, the time of the request's history row, or a
+/// forget.
 enum Msg {
     Capture(CaptureMsg),
-    Row { capture: u64, at_ms: u64 },
+    Row {
+        capture: u64,
+        at_ms: u64,
+    },
+    /// No text is stored for a capture id below `before`; `ack` answers once that holds.
+    Forget {
+        before: u64,
+        ack: oneshot::Sender<()>,
+    },
 }
 
 impl Msg {
-    fn capture(&self) -> u64 {
+    /// The one capture the message belongs to; a forget belongs to none.
+    fn capture(&self) -> Option<u64> {
         match self {
             Msg::Capture(
                 CaptureMsg::Request { capture, .. }
@@ -91,7 +102,8 @@ impl Msg {
                 | CaptureMsg::End { capture, .. }
                 | CaptureMsg::Dropped { capture },
             )
-            | Msg::Row { capture, .. } => *capture,
+            | Msg::Row { capture, .. } => Some(*capture),
+            Msg::Forget { .. } => None,
         }
     }
 
@@ -171,7 +183,9 @@ fn offer(shared: &Shared, tx: Option<&SyncSender<Msg>>, msg: Msg) {
     let (capture, bytes) = (msg.capture(), msg.bytes());
     if !tx.is_some_and(|tx| tx.try_send(msg).is_ok()) {
         shared.budget.release(bytes);
-        shared.mark_lost(capture);
+        if let Some(capture) = capture {
+            shared.mark_lost(capture);
+        }
     }
 }
 
@@ -257,6 +271,19 @@ impl CaptureSink for RecorderSink {
 
     fn send(&self, msg: CaptureMsg) {
         offer(&self.shared, self.queue(), Msg::Capture(msg));
+    }
+
+    fn forget(&self, before: u64) -> Option<oneshot::Receiver<()>> {
+        // The line is set before any later message, so a request that took its id before the
+        // forget and has not sent yet stores no text either.
+        let tx = self.queue()?.clone();
+        let (ack, done) = oneshot::channel();
+        // A full queue makes `send` wait, so it waits on a thread of its own, never on the
+        // caller's. A thread that cannot start drops `ack`, and the receiver says so.
+        let _ = thread::Builder::new()
+            .name("huddle-capture-forget".into())
+            .spawn(move || tx.send(Msg::Forget { before, ack }));
+        Some(done)
     }
 }
 
@@ -358,6 +385,8 @@ struct Recorder {
     limits: Limits,
     store: Option<TextStore>,
     pending: HashMap<u64, Record>,
+    /// A capture id below this was handed out before the last forget: its text is not stored.
+    forgotten_before: u64,
     closed: Closed,
     warned: Warned,
 }
@@ -382,6 +411,7 @@ impl Recorder {
             limits,
             store: None,
             pending: HashMap::new(),
+            forgotten_before: 0,
             closed: Closed::default(),
             warned: Warned::default(),
         }
@@ -422,7 +452,18 @@ impl Recorder {
     }
 
     fn handle(&mut self, msg: Msg) {
-        let capture = msg.capture();
+        let msg = match msg {
+            Msg::Forget { before, ack } => {
+                self.forgotten_before = self.forgotten_before.max(before);
+                // A caller that stopped waiting needs no answer.
+                let _ = ack.send(());
+                return;
+            }
+            msg => msg,
+        };
+        let Some(capture) = msg.capture() else {
+            return;
+        };
         if self.closed.contains(capture) {
             self.shared.budget.release(msg.bytes());
             if !self.warned.reused {
@@ -453,6 +494,7 @@ impl Recorder {
                 record.ended_at = Some(Instant::now());
             }
             Msg::Row { at_ms, .. } => record.at_ms = Some(at_ms),
+            Msg::Forget { .. } => {}
         }
         if record.ended_at.is_some() && record.at_ms.is_some() {
             self.close(capture, false);
@@ -483,7 +525,8 @@ impl Recorder {
     }
 
     /// Ends one record: stores it when `store` is set, or when it has both its end and its row,
-    /// and always gives its bytes back.
+    /// and always gives its bytes back. A record from before a forget keeps its shape numbers
+    /// and stores no text.
     fn close(&mut self, capture: u64, store: bool) {
         let Some(record) = self.pending.remove(&capture) else {
             return;
@@ -502,14 +545,15 @@ impl Recorder {
             let shape = parsed
                 .as_ref()
                 .map(|value| shape_of(value, if incomplete { &[] } else { &answer }));
-            let keys = (self.shared.keys)();
-            let body = Body {
-                request,
-                answer,
-                parsed,
-            };
-            let text = build(capture, at_ms, &record, incomplete, body, &keys);
-            self.put(&text);
+            if capture >= self.forgotten_before {
+                let keys = (self.shared.keys)();
+                let body = Body {
+                    request,
+                    answer,
+                    parsed,
+                };
+                self.put(&build(capture, at_ms, &record, incomplete, body, &keys));
+            }
             if let Some(shape) = shape {
                 self.keep_shape(capture, shape);
             }
@@ -716,6 +760,7 @@ mod tests {
     use super::*;
 
     use huddle_testkit::temp_home::TempHome;
+    use std::path::Path;
 
     fn shared(limit: u64) -> (Arc<Shared>, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
@@ -999,6 +1044,131 @@ mod tests {
             .unwrap();
         assert_eq!(text.answer.len(), 1);
         assert_eq!(text.flags & (FLAG_DROPPED | FLAG_ENCODED), 0);
+    }
+
+    /// Hands the recorder a forget of every capture below `before`; true once it has answered.
+    fn forget(recorder: &mut Recorder, before: u64) -> bool {
+        let (ack, mut done) = oneshot::channel();
+        recorder.handle(Msg::Forget { before, ack });
+        done.try_recv().is_ok()
+    }
+
+    fn is_stored(path: &Path, capture: u64) -> bool {
+        TextStore::open_read(path)
+            .ok()
+            .and_then(|store| store.get(capture).unwrap())
+            .is_some()
+    }
+
+    #[test]
+    fn x212_a_forget_drops_the_text_of_a_pending_record_and_keeps_its_shape() {
+        let home = TempHome::new();
+        let (shared, lines) = shared(1000);
+        let (recorder, path) = recorder(&home, &shared);
+        let db = home.root().join("history/huddle.db");
+        let mut history = History::open(&db).expect("history");
+        history
+            .insert(&[Row {
+                capture: Some(2),
+                model: "claude-opus-5-5".into(),
+                lane: "anthropic".into(),
+                status: 200,
+                ..Row::default()
+            }])
+            .expect("insert");
+        let mut recorder = recorder.with_history(Some(db));
+        recorder.handle(request(
+            &shared,
+            2,
+            br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        ));
+        assert!(forget(&mut recorder, 3), "the forget is answered");
+        recorder.handle(end(2));
+        recorder.handle(Msg::Row {
+            capture: 2,
+            at_ms: 7,
+        });
+        assert!(!path.exists(), "no text is written, so no store is made");
+        assert_eq!(history.shape(2).unwrap().unwrap().msgs, Some(1));
+        assert_eq!(shared.budget.used(), 0, "a dropped text returns its bytes");
+        assert!(lines.lock().unwrap().is_empty(), "the drop is not logged");
+    }
+
+    #[test]
+    fn x212_a_forget_covers_a_request_whose_first_bytes_arrive_after_it() {
+        let home = TempHome::new();
+        let (shared, _) = shared(1000);
+        let (mut recorder, path) = recorder(&home, &shared);
+        assert!(forget(&mut recorder, 3));
+        answered(&mut recorder, &shared, 2, b"late answer", false);
+        assert!(!is_stored(&path, 2));
+        assert_eq!(shared.budget.used(), 0);
+    }
+
+    #[test]
+    fn x212_a_request_that_starts_after_a_forget_is_stored() {
+        let home = TempHome::new();
+        let (shared, _) = shared(1000);
+        let (mut recorder, path) = recorder(&home, &shared);
+        assert!(forget(&mut recorder, 3));
+        assert!(forget(&mut recorder, 2), "an older line moves nothing back");
+        answered(&mut recorder, &shared, 2, b"from before", false);
+        answered(&mut recorder, &shared, 4, b"from after", false);
+        assert!(!is_stored(&path, 2));
+        assert!(is_stored(&path, 4));
+    }
+
+    #[test]
+    fn x212_a_forget_reaches_the_recorder_through_a_full_queue() {
+        let home = TempHome::new();
+        let (entered_tx, entered) = sync_channel(1);
+        let (release, held) = sync_channel::<()>(1);
+        let held = Mutex::new(held);
+        // The thread stops inside its first store until the test lets it go.
+        let keys: HeldKeys = Arc::new(move || {
+            let _ = entered_tx.try_send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            Vec::new()
+        });
+        let limits = Limits {
+            queue: 3,
+            ..Limits::default()
+        };
+        let sink = Arc::new(RecorderSink::with_keys(
+            home.root().join("text/text.db"),
+            Arc::new(|_| {}),
+            limits,
+            keys,
+        ));
+        assert!(sink.shared.budget.take(2));
+        sink.send(CaptureMsg::Request {
+            capture: 1,
+            data: Bytes::from_static(b"{}"),
+        });
+        sink.send(CaptureMsg::End {
+            capture: 1,
+            bytes: 0,
+            sse: false,
+            status: 200,
+        });
+        sink.tee(None).finished(Row {
+            capture: Some(1),
+            ..Row::default()
+        });
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the thread is busy");
+        for _ in 0..limits.queue {
+            sink.send(CaptureMsg::Dropped { capture: 9 });
+        }
+        let mut done = sink.forget(2).expect("a started recorder answers");
+        assert!(done.try_recv().is_err(), "the queue is full");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while done.try_recv().is_err() {
+            assert!(Instant::now() < deadline, "the forget never arrived");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
