@@ -107,12 +107,14 @@ folder (mode 0600, in its own 0700 folder) holds each captured request's system 
 answer. Each distinct message is stored once, keyed by a SHA-256 hash with `cache_control` marks left out, and
 linked to the row by its capture id. Header values never reach `text.db`. Before a text is stored, each key the
 router holds and every run that starts with one of the blanked prefixes (`sk-ant-`, `sk-`, `sk_live_`, `ghp_`,
-`gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xapp-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxe-`,
-`AKIA`, `ASIA`, `AIza`, `rk_live_`, `npm_`; a run of at least 8 letters, digits, dots, underscores or dashes follows
-each prefix, `npm_` asks 30 letters or digits), a `Bearer <token>` run, a JWT or a private key block is replaced by
-`[redacted]`; a key in a shape not on the list is stored as written. The blanking is a seatbelt, not a wall, which
-cannot catch a password with no prefix, personal data, a secret split by JSON escapes, or a secret split across two
-content blocks. A streamed answer is stored as readable text, not as raw frames: its deltas are joined per content block
+`gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `glrt-`, `xapp-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`,
+`xoxe-`, `xoxs-`, `AKIA`, `ASIA`, `AIza`, `rk_live_`, `npm_`; a run of at least 8 letters, digits, dots, underscores or
+dashes follows each prefix, `npm_` asks 30 letters or digits), a `Bearer <token>` or `bearer <token>` run, a JWT or a
+private key block is replaced by `[redacted]`; a key in a shape not on the list is stored as written. In a URL, the
+password of `scheme://user:password@host` and the whole user of `scheme://token@host` are replaced too. The blanking is
+a seatbelt, not a wall, which cannot catch a password outside a URL with no prefix, personal data, a secret split by
+JSON escapes, or a secret split across two content blocks. A streamed answer is stored as readable text, not as raw
+frames: its deltas are joined per content block
 (`text`, `thinking`, `tool_use <tool name>`, then `stop: <reason>`) before it is blanked, so a secret the model
 sends in pieces is blanked whole; a frame that does not parse is left out and the text is marked incomplete. It is
 kept `[capture] keep_days` (7) or `[capture] max_mb` (2048), whichever bites first.

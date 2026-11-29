@@ -341,14 +341,15 @@ Before a text is stored, huddle replaces with `[redacted]` the provider keys it 
 huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that
 starts like a known secret. A key shape is a prefix followed by a run of at least 8 letters, digits, dots,
 underscores or dashes, and the prefixes are `sk-ant-`, `sk-`, `sk_live_`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-`github_pat_`, `glpat-`, `xapp-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxe-`, `AKIA`, `ASIA`, `AIza`, `rk_live_`
-and `npm_`; `npm_` asks for at least 30 letters or digits, so `npm_config_cache` and its kin stay readable.
-`Bearer <token>` (a token of at least 8 characters), a JWT (three base64 parts joined by dots, starting `eyJ`) and
-a private key block (`-----BEGIN ... PRIVATE KEY-----` through its `-----END` line) are replaced too. A key in a
-shape not on this list is stored as written. A streamed answer is stored as readable text, not as raw frames: its
-pieces are joined per block first, so a secret the model streams back in pieces is replaced too. This is a seatbelt,
-not a wall: a password with no telltale prefix, personal data, a secret split by JSON escapes and a secret split
-across two blocks of an answer are stored as written.
+`github_pat_`, `glpat-`, `glrt-`, `xapp-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxe-`, `xoxs-`, `AKIA`, `ASIA`,
+`AIza`, `rk_live_` and `npm_`; `npm_` asks for at least 30 letters or digits, so `npm_config_cache` and its kin stay
+readable. `Bearer <token>` and `bearer <token>` (a token of at least 8 characters), a JWT (three base64 parts joined
+by dots, starting `eyJ`) and a private key block (`-----BEGIN ... PRIVATE KEY-----` through its `-----END` line) are
+replaced too. In a URL, the password of `scheme://user:password@host` and the whole user of `scheme://token@host`
+are replaced, and the rest of the URL stays. A key in a shape not on this list is stored as written. A streamed answer
+is stored as readable text, not as raw frames: its pieces are joined per block first, so a secret the model streams
+back in pieces is replaced too. This is a seatbelt, not a wall: a password outside a URL with no telltale prefix,
+personal data, a secret split by JSON escapes and a secret split across two blocks of an answer are stored as written.
 
 ### Open it at your own domain
 

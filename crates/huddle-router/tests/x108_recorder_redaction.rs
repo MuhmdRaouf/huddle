@@ -301,3 +301,27 @@ fn x208_the_unpacked_scan_finds_a_key_the_packed_bytes_hide() {
         "the unpacked scan finds the key"
     );
 }
+
+#[tokio::test]
+async fn x211_a_url_password_is_blanked_in_stored_text() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, r#"{"type":"message"}"#)).await;
+    let r = rig(true, idle().await, zai).await;
+    post(
+        &r,
+        &turn(vec![user(
+            "clone https://bob:hunter2pw@example.test/repo now",
+        )]),
+    )
+    .await;
+    let row = row(&r, 0).await;
+    let text = stored(&r, &row).await;
+    assert!(
+        every_part(&text)
+            .iter()
+            .all(|part| !contains(part, "hunter2pw"))
+    );
+    assert!(contains(
+        &text.messages[0],
+        "https://bob:[redacted]@example.test/repo"
+    ));
+}

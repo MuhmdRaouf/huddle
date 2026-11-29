@@ -1,6 +1,6 @@
 //! The seatbelt on stored text: known secret shapes and the router's own keys become
-//! `[redacted]` before a part is hashed and kept. It cannot catch a password with no prefix,
-//! personal data, or a secret split by JSON escapes.
+//! `[redacted]` before a part is hashed and kept. It cannot catch a password with no prefix
+//! outside a URL, personal data, or a secret split by JSON escapes.
 
 const MASK: &[u8] = b"[redacted]";
 
@@ -35,7 +35,7 @@ const fn token(text: &'static [u8]) -> Prefix {
 }
 
 const SK: [Prefix; 3] = [token(b"sk-ant-"), token(b"sk-"), token(b"sk_live_")];
-const G: [Prefix; 7] = [
+const G: [Prefix; 8] = [
     token(b"ghp_"),
     token(b"gho_"),
     token(b"ghu_"),
@@ -43,12 +43,14 @@ const G: [Prefix; 7] = [
     token(b"ghr_"),
     token(b"github_pat_"),
     token(b"glpat-"),
+    token(b"glrt-"),
 ];
-const X: [Prefix; 6] = [
+const X: [Prefix; 7] = [
     token(b"xoxa-"),
     token(b"xoxb-"),
     token(b"xoxp-"),
     token(b"xoxr-"),
+    token(b"xoxs-"),
     token(b"xoxe-"),
     token(b"xapp-"),
 ];
@@ -75,7 +77,12 @@ fn prefixes_from(first: u8) -> &'static [Prefix] {
 }
 
 const BEARER: &[u8] = b"Bearer ";
+const BEARER_LOWER: &[u8] = b"bearer ";
 const JWT: &[u8] = b"eyJ";
+const URL_SEPARATOR: &[u8] = b"://";
+
+/// The longest URL authority (`user:password@host:port`) that is searched for a secret.
+const AUTHORITY_WINDOW: usize = 512;
 
 /// `part` with every occurrence of a key in `keys` and every known secret shape replaced.
 pub fn redact(part: &[u8], keys: &[String]) -> Vec<u8> {
@@ -104,15 +111,18 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     (0..=last_start).find(|&at| haystack[at] == first && haystack[at..].starts_with(needle))
 }
 
-/// One pass: at each position the first shape that matches ends at `end`, and the whole span
-/// becomes the mask.
+/// One pass: at each position the first shape that matches masks `mask_from..end`, and the bytes
+/// from the position to `mask_from` are kept.
 fn shapes(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut at = 0;
     let mut scan = EndScan::default();
     while at < body.len() {
         match shape_end(body, at, &mut scan) {
-            Some(end) => {
+            Some((mask_from, end)) => {
+                // The bytes kept before a URL password are scanned too, so a key used as the
+                // user name is blanked. They end at a `:`, so this call finds no URL of its own.
+                out.extend_from_slice(&shapes(&body[at..mask_from]));
                 out.extend_from_slice(MASK);
                 at = end;
             }
@@ -125,11 +135,21 @@ fn shapes(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
+/// The span a shape at `at` masks, as `(mask_from, end)`: `mask_from` is `at` except for a URL,
+/// whose secret starts after its `://` and its user name.
+fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<(usize, usize)> {
     let rest = &body[at..];
     if rest.starts_with(BEGIN) {
-        return key_block_end(body, at, scan);
+        return key_block_end(body, at, scan).map(|end| (at, end));
     }
+    // Before the word-edge check: the byte before `://` is the last letter of the scheme.
+    if rest[0] == b':' && rest.starts_with(URL_SEPARATOR) {
+        return url_secret(body, at);
+    }
+    prefix_end(body, at, rest).map(|end| (at, end))
+}
+
+fn prefix_end(body: &[u8], at: usize, rest: &[u8]) -> Option<usize> {
     // A shape starts at a word edge: `task-runner-config` holds `sk-` and is not a key.
     let before = at.checked_sub(1).map(|prev| body[prev]);
     if before.is_some_and(|byte| byte.is_ascii_alphanumeric()) {
@@ -142,7 +162,9 @@ fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
         }
         return jwt_end(rest).map(|len| at + len);
     }
-    if rest.starts_with(BEARER) {
+    if matches!(rest[0], b'B' | b'b')
+        && (rest.starts_with(BEARER) || rest.starts_with(BEARER_LOWER))
+    {
         return run_end(rest, BEARER.len(), is_base64ish, MIN_RUN).map(|len| at + len);
     }
     prefixes_from(rest[0])
@@ -150,6 +172,44 @@ fn shape_end(body: &[u8], at: usize, scan: &mut EndScan) -> Option<usize> {
         .find(|prefix| rest.starts_with(prefix.text))
         .and_then(|prefix| run_end(rest, prefix.text.len(), prefix.member, prefix.min_run))
         .map(|len| at + len)
+}
+
+/// The secret of the URL whose `://` starts at `at`, as `(mask_from, end)`: the password after the
+/// first `:` of the userinfo, or the whole userinfo when it has no `:` (a token used as the user),
+/// up to the last `@` of the authority. None without a scheme before `://`, without an `@`, or when
+/// the userinfo or the password is empty.
+fn url_secret(body: &[u8], at: usize) -> Option<(usize, usize)> {
+    if !body[..at].last().is_some_and(|&byte| is_scheme(byte)) {
+        return None;
+    }
+    let start = at + URL_SEPARATOR.len();
+    let authority = authority(&body[start..])?;
+    let at_sign = authority.iter().rposition(|&byte| byte == b'@')?;
+    let from = authority[..at_sign]
+        .iter()
+        .position(|&byte| byte == b':')
+        .map_or(0, |colon| colon + 1);
+    (from < at_sign).then_some((start + from, start + at_sign))
+}
+
+/// The bytes of `rest` before the first one that ends a URL's authority; None when there are more
+/// than `AUTHORITY_WINDOW` of them.
+fn authority(rest: &[u8]) -> Option<&[u8]> {
+    let window = &rest[..rest.len().min(AUTHORITY_WINDOW + 1)];
+    let len = window
+        .iter()
+        .position(|&byte| ends_authority(byte))
+        .unwrap_or(window.len());
+    (len <= AUTHORITY_WINDOW).then(|| &window[..len])
+}
+
+fn is_scheme(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
+}
+
+fn ends_authority(byte: u8) -> bool {
+    matches!(byte, b'/' | b'?' | b'#' | b'\\' | b'<' | b'>' | b'`')
+        || matches!(byte, b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n')
 }
 
 fn is_token(byte: u8) -> bool {
@@ -435,5 +495,110 @@ mod tests {
         ] {
             assert_eq!(run(text, &[]), text);
         }
+    }
+
+    #[test]
+    fn x211_each_new_key_shape_is_blanked() {
+        for prefix in ["glrt-", "xoxs-", "bearer "] {
+            let text = format!("before {prefix}{TAIL} after");
+            assert_eq!(run(&text, &[]), "before [redacted] after", "{prefix}");
+            let eight = format!("before {prefix}12345678 after");
+            assert_eq!(
+                run(&eight, &[]),
+                "before [redacted] after",
+                "{prefix} with 8"
+            );
+            let short = format!("before {prefix}1234567 after");
+            assert_eq!(run(&short, &[]), short, "{prefix} with a 7-character run");
+        }
+    }
+
+    #[test]
+    fn x211_a_url_password_is_blanked_alone() {
+        for (text, want) in [
+            (
+                "https://bob:hunter2@example.test/a",
+                "https://bob:[redacted]@example.test/a",
+            ),
+            (
+                "redis://:s3cret@cache.test:6379",
+                "redis://:[redacted]@cache.test:6379",
+            ),
+            ("https://bob:p@ss@h.test", "https://bob:[redacted]@h.test"),
+            (
+                "https://abcdefgh12345678@host/x",
+                "https://[redacted]@host/x",
+            ),
+            (
+                "https://bob@example.test",
+                "https://[redacted]@example.test",
+            ),
+            (
+                "ssh://git@github.com/org/repo",
+                "ssh://[redacted]@github.com/org/repo",
+            ),
+            (
+                "https://bob:pw@[::1]:8080/",
+                "https://bob:[redacted]@[::1]:8080/",
+            ),
+            (
+                "see \"https://bob:hunter2@example.test\" now",
+                "see \"https://bob:[redacted]@example.test\" now",
+            ),
+        ] {
+            assert_eq!(run(text, &[]), want, "{text}");
+        }
+        for text in [
+            "https://example.test/path@x",
+            "https://example.test/p?mail=a:b@c",
+            "https://example.test#a:b@c",
+            "https://[::1]:8080/",
+            "https://bob:@example.test",
+            "https://@example.test",
+            "mailto:a@b",
+            "git@github.com:org/repo",
+            "a://b",
+            "://",
+            "x ://u:p@h",
+        ] {
+            assert_eq!(run(text, &[]), text, "{text}");
+        }
+        for end in [
+            '/', '?', '#', '\\', '"', '\'', '<', '>', '`', ' ', '\t', '\r', '\n',
+        ] {
+            let text = format!("https://bob:pw{end}x@h.test");
+            assert_eq!(run(&text, &[]), text, "{end:?} ends the authority");
+        }
+        // `bob:`, the password and `@h.test` make the authority.
+        let at_most = "p".repeat(AUTHORITY_WINDOW - "bob:@h.test".len());
+        assert_eq!(
+            run(&format!("https://bob:{at_most}@h.test/"), &[]),
+            "https://bob:[redacted]@h.test/"
+        );
+        let past = format!("https://bob:{at_most}p@h.test/");
+        assert_eq!(run(&past, &[]), past);
+    }
+
+    #[test]
+    fn x211_a_key_in_the_url_user_stays_blanked() {
+        for (user, rest) in [
+            (format!("ghp_{TAIL}"), ""),
+            (format!("sk-{TAIL}"), ""),
+            (format!("eyJ{TAIL}.{TAIL}.{TAIL}"), ""),
+            (format!("who+glpat-{TAIL}"), "who+"),
+        ] {
+            let text = format!("https://{user}:x-oauth-basic@h.test/r");
+            let want = format!("https://{rest}[redacted]:[redacted]@h.test/r");
+            assert_eq!(run(&text, &[]), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn x211_a_url_scan_stays_linear() {
+        within_ten_seconds("a://".repeat(512 * 1024).as_bytes());
+        within_ten_seconds("a://u:".repeat(350 * 1024).as_bytes());
+        let mut long = b"a://".to_vec();
+        long.extend(std::iter::repeat_n(b'u', 1024 * 1024));
+        within_ten_seconds(&long);
     }
 }
