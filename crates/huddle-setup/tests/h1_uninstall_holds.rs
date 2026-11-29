@@ -2,9 +2,9 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::set_enabled;
 use huddle_setup::uninstall::run;
+use huddle_testkit::script::write_executable;
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 fn paths_with(home: &TempHome, extra: &[(&str, &str)]) -> Paths {
@@ -15,7 +15,9 @@ fn paths_with(home: &TempHome, extra: &[(&str, &str)]) -> Paths {
 }
 
 /// A stand-in for the huddle binary: exits 1 with a message on the commands in `failing`
-/// (matched against the first two arguments), 0 on every other one.
+/// (matched against the first two arguments), 0 on every other one. It is written from a child
+/// process, so no fork in a sibling test thread inherits a write handle that makes its exec fail
+/// with ETXTBSY on Linux.
 fn fake_exe(home: &TempHome, failing: &[&str]) -> PathBuf {
     let path = home.root().join("fake-huddle.sh");
     let mut script = String::from("#!/bin/sh\ncase \"$1 $2\" in\n");
@@ -23,8 +25,7 @@ fn fake_exe(home: &TempHome, failing: &[&str]) -> PathBuf {
         script.push_str(&format!("\"{command}\") echo refused >&2; exit 1;;\n"));
     }
     script.push_str("esac\nexit 0\n");
-    fs::write(&path, script).expect("write");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&path, &script).expect("write");
     path
 }
 
