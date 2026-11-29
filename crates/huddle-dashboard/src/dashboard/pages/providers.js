@@ -63,3 +63,26 @@ PAGES.providers={title:'Providers',after:loadProviders,body:()=>head('Providers'
   {k:'cost',label:'API price',num:1,h:priceCell}
  ],provRows(),{stack:1,row:x=>'provider:'+x.id,cls:x=>x.rest?x.first?'dim sep':'dim':'',empty:PL.state==='checking'?checking():'No providers found'}))}<div class="legendrow"><span><b>Working</b> its lane answers</span><span><b>Out of quota</b> the plan or balance is used up</span><span><b>Failing</b> over 20% of requests in range failed</span><span><b>Needs a fix</b> traffic or a lane without a key, or a key without a lane</span><span><b>Not set up</b> optional; run the command to add it</span></div><div class="legendrow"><span>Time to first token reads p50 / p95. Tokens read in / out. API price is the list price, not what a plan charges.</span></div></div>`+
  `<div class="notebox">${ic('info')}<span>Keys stay in the operating system's key store. This page only learns whether a key exists, never its value.</span></div>`};
+/* models:start */
+/* A provider's model list, read when its drawer opens. TEXT_GEN moves on every drawer open and close,
+   so an answer that lands after either is dropped. Ids, labels and errors reach the page through esc(). */
+let MP=null;
+function loadPick(id){const g=TEXT_GEN,m={id,g,st:'loading'};MP=m;
+ fetch('/huddle-router/models?provider='+encodeURIComponent(id),{credentials:'same-origin',cache:'no-store'})
+  .then(x=>x.json().then(d=>x.ok?{st:'ok',d}:{st:'error',err:d&&d.error}),()=>({st:'error'}))
+  .then(v=>{if(MP!==m||g!==TEXT_GEN)return;Object.assign(m,v);renderDrawer(true)})}
+function modelsBlock(id){if(!MP||MP.id!==id||MP.g!==TEXT_GEN)loadPick(id);const m=MP,d=m.d;
+ const body=m.st==='loading'?'<div class="allclear">loading…</div>':m.st==='error'?`<div class="mpm badc">${esc(m.err||'The list could not be loaded.')}</div>`:
+  (d.source==='built-in'?'<div class="mpm">List unknown: showing the built-in list.</div>':'')+
+  `<div class="card list">${arr(d.models).map((x,i)=>`<label class="li mpk"><input type="checkbox" data-mpick="${i}"${x.picked?' checked':''}${m.busy?' disabled':''}><span class="grow"><span class="mono">${esc(x.id)}</span>${x.label?` <span class="muted">${esc(x.label)}</span>`:''}</span>${x.priced===false?noPrice:''}</label>`).join('')||`<div class="allclear">${ic('info')} No models listed</div>`}</div>`;
+ return `<div><h4>Models</h4>${body}${m.msg?`<div class="mpm${m.bad?' badc':''}">${esc(m.msg)}</div>`:''}</div>`}
+/* a tick posts every ticked id in list order; any answer but 200 puts the boxes back */
+document.addEventListener('change',e=>{const c=e.target.closest&&e.target.closest('[data-mpick]'),m=MP;if(!c||!m||m.st!=='ok'||m.busy)return;
+ const ms=arr(m.d.models),was=ms.map(x=>x.picked),g=m.g;ms[+c.dataset.mpick].picked=c.checked;m.busy=1;m.msg='';renderDrawer(true);
+ fetch('/huddle-router/models',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({provider:m.id,ids:ms.filter(x=>x.picked).map(x=>x.id)})})
+  .then(x=>x.json().catch(()=>({})).then(d=>[x.status===200,d]),()=>[false,{}])
+  .then(([ok,d])=>{if(MP!==m||g!==TEXT_GEN)return;m.busy=0;m.bad=!ok;
+   if(ok)m.msg=d.restart?'Saved. Restart Claude Code to see the change in /model.':'';
+   else{ms.forEach((x,i)=>{x.picked=was[i]});m.msg=d.error||arr(d.lines).join(' ')||'Not saved.'}
+   renderDrawer(true)})});
+/* models:end */

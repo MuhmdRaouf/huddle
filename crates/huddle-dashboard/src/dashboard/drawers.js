@@ -95,7 +95,7 @@ const DRAWERS={
    <div class="notebox">${ic('info')}<span>The router keeps the model, timings, token counts and status. Prompt and answer text is kept only while capture is on, in a private file on this machine.</span></div>
   </div>`},
  provider(id){const x=provRows().find(p=>p.id===id);if(!x)return '';
-  const chips=x.built?'':`<div><h4>Commands</h4><div class="chips">${cmd(`/huddle:${x.id}:setup`)}${cmd(`/huddle:${x.id}:remove`)}</div></div>`;
+  const chips=x.built?'':`<div><h4>Commands</h4><div class="chips">${cmd(`/huddle:${x.id}:setup`)}${cmd(`/huddle:${x.id}:remove`)}${cmd(`/huddle:${x.id}:models`)}</div></div>`;
   return `<div class="dh"><div class="grow">${pill(x.status[0],x.status[1])}<h3>${esc(x.name)}</h3><div class="s">${x.built?'built in':esc(x.id)}</div></div>${closeBtn()}</div>
   <div class="db">
    <div class="facts">
@@ -107,6 +107,7 @@ const DRAWERS={
     ${x.built?'':`<div class="fact"><div class="k">Agents</div><div class="v">${x.nAgents?x.nAgents+' agent'+(x.nAgents===1?'':'s'):'None'}</div></div>`}
    </div>
    ${x.built?`<div class="notebox">${ic('info')}<span>Requests for claude-* models go straight to Anthropic.</span></div>`:`<div><h4>/model entries <span class="faint">${x.models.length||x.nModels}</span></h4><div class="card list">${x.models.map(m=>`<div class="li"><div class="grow mono">${esc(m)}</div></div>`).join('')||`<div class="allclear">${ic('info')} ${x.nModels?x.nModels+' in the picker':'None in the picker'}</div>`}</div></div>`}
+   ${!x.built&&x.laneOn?modelsBlock(x.id):''}
    ${chips}
   </div>`},
  project(name){const p=projects().find(x=>x.name===name);if(!p)return '';

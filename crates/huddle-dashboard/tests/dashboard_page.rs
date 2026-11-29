@@ -7433,3 +7433,47 @@ fn x112_an_in_flight_live_row_says_when_its_text_comes() {
             .contains("Text is readable once the request finishes.")
     );
 }
+
+/// The text of the page that follows the first `needle`, up to `len` bytes, for checks that a call
+/// carries its options.
+fn x247_after(needle: &str, len: usize) -> &'static str {
+    let at = PAGE
+        .find(needle)
+        .unwrap_or_else(|| panic!("the page has no {needle}"));
+    let end = (at + len).min(PAGE.len());
+    &PAGE[at..end]
+}
+
+#[test]
+fn x247_the_drawer_reads_the_models_path_when_it_opens() {
+    let call = x247_after("fetch('/huddle-router/models?provider='", 160);
+    assert!(
+        call.contains("credentials:'same-origin'"),
+        "the list read sends same-origin credentials: {call}"
+    );
+}
+
+#[test]
+fn x247_a_tick_posts_json_to_the_models_path() {
+    let call = x247_after("fetch('/huddle-router/models',", 200);
+    assert!(call.contains("method:'POST'"), "the pick is a POST: {call}");
+    assert!(
+        call.contains("'content-type':'application/json'"),
+        "the pick sends JSON: {call}"
+    );
+    assert!(
+        call.contains("JSON.stringify({provider:"),
+        "the body names the provider and the ids: {call}"
+    );
+}
+
+#[test]
+fn x247_the_picker_says_list_unknown() {
+    assert!(PAGE.contains("List unknown: showing the built-in list."));
+    assert!(PAGE.contains("Saved. Restart Claude Code to see the change in /model."));
+}
+
+#[test]
+fn x247_the_commands_name_the_models_command() {
+    assert!(PAGE.contains("cmd(`/huddle:${x.id}:models`)"));
+}
