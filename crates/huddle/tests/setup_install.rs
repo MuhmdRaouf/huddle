@@ -392,6 +392,11 @@ fn k4_setup_says_when_the_user_bin_folder_is_not_on_path() {
 #[test]
 fn setup_goes_on_when_the_user_bin_folder_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores directory modes, so the folder cannot be unwritable");
+        return;
+    }
     let home = TempHome::new();
     let port = free_port();
     let _stop = StopOnDrop(&home, port);
