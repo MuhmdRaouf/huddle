@@ -32,7 +32,7 @@ use std::{
     io::{self, Read, Write},
     net::TcpStream,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
@@ -410,17 +410,16 @@ fn settle() {
 
 // An answer cut short reads fewer bytes and so fewer allocations, and the lowest phase
 // would keep it: every answer of a phase must hold all `frames` frames, the last one
-// whole.
+// whole. The search runs on `str`, whose substring search is several times faster than a
+// byte-window scan in a debug build; `data: ` cannot overlap itself, so the count is the
+// same, and the answer is ASCII, so the lossy decode changes no byte.
 fn post_whole(port: u16, body: &str, connection: ConnectionLine, frames: usize) {
     let out = post(port, body, connection);
-    let found = out.windows(6).filter(|window| window == b"data: ").count();
+    let text = String::from_utf8_lossy(&out);
+    let found = text.matches("data: ").count();
     let last = format!("x{}\"", frames - 1);
     assert!(
-        out.starts_with(b"HTTP/1.1 200")
-            && found == frames
-            && out
-                .windows(last.len())
-                .any(|window| window == last.as_bytes()),
+        out.starts_with(b"HTTP/1.1 200") && found == frames && text.contains(last.as_str()),
         "answer holds {found} of {frames} frames, last marker {last}: {}",
         String::from_utf8_lossy(&out[..out.len().min(120)])
     );
@@ -615,11 +614,24 @@ fn run_arms(
     counts
 }
 
+// The x7 request and frame tests assert on the same rig, so one reading serves both: the
+// first of them to run measures it, under the serial lock, and the other reads it.
+static PLAIN: OnceLock<Reading> = OnceLock::new();
+static LANE: OnceLock<Reading> = OnceLock::new();
+
+fn plain_reading() -> &'static Reading {
+    PLAIN.get_or_init(|| run_allocation_rig(CLOSE, "claude-opus-5-5", false))
+}
+
+fn lane_reading() -> &'static Reading {
+    LANE.get_or_init(|| run_allocation_rig(CLOSE, "glm-5.3", true))
+}
+
 #[test]
 fn x7_allocations_per_request_stay_in_budget() {
     let _serial = serial();
-    let reading = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
-    let line = reading_line("request", &reading, BUDGET_ALLOCATIONS_PER_REQUEST);
+    let reading = plain_reading();
+    let line = reading_line("request", reading, BUDGET_ALLOCATIONS_PER_REQUEST);
     println!("{line}");
     println!(
         "allocations per answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
@@ -634,12 +646,8 @@ fn x7_allocations_per_request_stay_in_budget() {
 #[test]
 fn x7_allocations_per_lane_request_stay_in_budget() {
     let _serial = serial();
-    let reading = run_allocation_rig(CLOSE, "glm-5.3", true);
-    let line = reading_line(
-        "lane request",
-        &reading,
-        BUDGET_ALLOCATIONS_PER_LANE_REQUEST,
-    );
+    let reading = lane_reading();
+    let line = reading_line("lane request", reading, BUDGET_ALLOCATIONS_PER_LANE_REQUEST);
     println!("{line}");
     println!(
         "allocations per lane answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
@@ -656,14 +664,10 @@ fn x7_allocations_per_lane_request_stay_in_budget() {
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_lane_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let reading = run_allocation_rig(CLOSE, "glm-5.3", true);
+    let reading = lane_reading();
     println!(
         "{}",
-        reading_line(
-            "lane request",
-            &reading,
-            BUDGET_ALLOCATIONS_PER_LANE_REQUEST
-        )
+        reading_line("lane request", reading, BUDGET_ALLOCATIONS_PER_LANE_REQUEST)
     );
     println!(
         "allocations per lane answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
@@ -818,10 +822,10 @@ fn x137_the_guard_still_catches_two_added_allocations() {
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x7_allocations_per_answer_frame_stay_in_budget() {
     let _serial = serial();
-    let reading = run_allocation_rig(CLOSE, "claude-opus-5-5", false);
+    let reading = plain_reading();
     println!(
         "{}",
-        reading_line("request", &reading, BUDGET_ALLOCATIONS_PER_REQUEST)
+        reading_line("request", reading, BUDGET_ALLOCATIONS_PER_REQUEST)
     );
     println!(
         "allocations per answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
@@ -931,30 +935,59 @@ fn held_tasks_per_request(sink: Option<Arc<CountSink>>) -> usize {
 // run and the capture-off budget above.
 const BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST: usize = 0;
 
+// What the capture-on rigs read: the held run's long-lived tasks per request and its
+// request sends, then the allocation rig's reading and its request and answer sends.
+struct CapturedReading {
+    held_tasks: usize,
+    held_request_sends: usize,
+    reading: Reading,
+    request_sends: usize,
+    answer_sends: usize,
+}
+
+// The x103 and x104 tests assert on the same two capture-on rigs, so one reading serves
+// both: the first of them to run measures it, under the serial lock.
+static CAPTURED: OnceLock<CapturedReading> = OnceLock::new();
+
+fn captured_reading() -> &'static CapturedReading {
+    CAPTURED.get_or_init(|| {
+        let sink = CountSink::new();
+        let held_tasks = held_tasks_per_request(Some(sink.clone()));
+        let counting = CountSink::new();
+        let reading =
+            run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+        CapturedReading {
+            held_tasks,
+            held_request_sends: sink.requests.load(Relaxed),
+            reading,
+            request_sends: counting.requests.load(Relaxed),
+            answer_sends: counting.answers.load(Relaxed),
+        }
+    })
+}
+
 #[test]
 fn x103_capture_on_adds_no_task_and_one_send_per_frame() {
     let _serial = serial();
-    let sink = CountSink::new();
-    let per_request = held_tasks_per_request(Some(sink.clone()));
+    let captured = captured_reading();
+    let per_request = captured.held_tasks;
     println!("alive tasks per captured request: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
     assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
     assert_eq!(
-        sink.requests.load(Relaxed),
-        HELD,
+        captured.held_request_sends, HELD,
         "a one-frame body is one send"
     );
 
-    let counting = CountSink::new();
-    let reading = run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    let reading = &captured.reading;
     // The answer tap's box is part of a captured request too, so its budget counts here.
     let budget = BUDGET_ALLOCATIONS_PER_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
-    let line = reading_line("captured request", &reading, budget);
+    let line = reading_line("captured request", reading, budget);
     println!("{line}");
     assert!(reading.per_request <= budget, "{line}: over budget");
     assert_eq!(
-        counting.requests.load(Relaxed),
+        captured.request_sends,
         1 + 2 * PHASES * REQUESTS,
         "one request send per request"
     );
@@ -971,17 +1004,16 @@ const BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER: usize = 2;
 #[allow(clippy::absurd_extreme_comparisons)]
 fn x104_capture_on_adds_no_task_per_answer() {
     let _serial = serial();
-    let sink = CountSink::new();
-    let per_request = held_tasks_per_request(Some(sink.clone()));
+    let captured = captured_reading();
+    let per_request = captured.held_tasks;
     println!("alive tasks per captured answer: {per_request} (budget {BUDGET_TASKS_PER_REQUEST})");
     assert!(per_request <= BUDGET_TASKS_PER_REQUEST);
 
-    let counting = CountSink::new();
-    let reading = run_allocation_rig_with(CLOSE, "claude-opus-5-5", false, Some(counting.clone()));
+    let reading = &captured.reading;
     let budget = BUDGET_ALLOCATIONS_PER_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_REQUEST
         + BUDGET_ALLOCATIONS_PER_CAPTURED_ANSWER;
-    let line = reading_line("captured answer", &reading, budget);
+    let line = reading_line("captured answer", reading, budget);
     println!("{line}");
     println!(
         "allocations per captured answer frame: {} (budget {BUDGET_ALLOCATIONS_PER_FRAME})",
@@ -990,7 +1022,7 @@ fn x104_capture_on_adds_no_task_per_answer() {
     assert!(reading.per_request <= budget, "{line}: over budget");
     assert!(reading.per_frame <= BUDGET_ALLOCATIONS_PER_FRAME);
     assert!(
-        counting.answers.load(Relaxed) >= 2 * REQUESTS,
+        captured.answer_sends >= 2 * REQUESTS,
         "every answer sends frames and one End"
     );
 }
@@ -1183,11 +1215,17 @@ fn read_counts(plan: AnswerPlan) -> ReadCounts {
     counts
 }
 
-fn all_read_counts() -> Vec<(AnswerPlan, ReadCounts)> {
-    ANSWER_PLANS
-        .iter()
-        .map(|plan| (*plan, read_counts(*plan)))
-        .collect()
+// Both x148 tests assert on the same six rigs, so one set of counts serves both: the first
+// of them to run measures it, under the serial lock.
+static READ_COUNTS: OnceLock<Vec<(AnswerPlan, ReadCounts)>> = OnceLock::new();
+
+fn all_read_counts() -> &'static [(AnswerPlan, ReadCounts)] {
+    READ_COUNTS.get_or_init(|| {
+        ANSWER_PLANS
+            .iter()
+            .map(|plan| (*plan, read_counts(*plan)))
+            .collect()
+    })
 }
 
 fn big_of(counts: &[(AnswerPlan, ReadCounts)], name: &str) -> f64 {
@@ -1205,8 +1243,8 @@ fn big_of(counts: &[(AnswerPlan, ReadCounts)], name: &str) -> f64 {
 fn x148_spaced_reads_cost_more_big_buffers_than_burst_reads() {
     let _serial = serial();
     let counts = all_read_counts();
-    let burst = big_of(&counts, "burst");
-    let spaced = big_of(&counts, "spaced");
+    let burst = big_of(counts, "burst");
+    let spaced = big_of(counts, "spaced");
     assert!(
         spaced > burst,
         "big allocations per request: burst {burst:.1}, spaced {spaced:.1}"
@@ -1216,7 +1254,7 @@ fn x148_spaced_reads_cost_more_big_buffers_than_burst_reads() {
 #[test]
 fn x148_the_big_bucket_counts_the_server_buffers() {
     let _serial = serial();
-    for (plan, counts) in all_read_counts() {
+    for (plan, counts) in all_read_counts().iter() {
         assert!(
             counts.big >= 2.0,
             "big allocations per request of {}: {:.1}",
