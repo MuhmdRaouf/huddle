@@ -479,7 +479,18 @@ fn x107_a_canary_reaches_only_text_db_when_capture_is_on() {
     let (run, rows) = run(true);
     let c = &run.canaries;
 
-    let store = TextStore::open_read(&text_path(&run.state())).expect("open text.db");
+    // The recorder stores a text on its own thread once it has both the answer's end and the
+    // row, so a row can be in the history before its text is in text.db.
+    let path = text_path(&run.state());
+    let store = wait_for("every row's text in text.db", || {
+        let store = TextStore::open_read(&path).ok()?;
+        let stored = rows.iter().all(|row| {
+            row["capture"]
+                .as_u64()
+                .is_some_and(|id| matches!(store.get(id), Ok(Some(_))))
+        });
+        stored.then_some(store)
+    });
     let mut answers_read = 0;
     for row in &rows {
         let id = row["capture"].as_u64().expect("a capture id");
