@@ -51,13 +51,9 @@ pub async fn check_key(base_url: &str, key: &str, model: &str, client: &Upstream
     verdict
 }
 
-/// The model the check asks for: the provider's flash model, except minimax which uses main.
+/// The model the check asks for: the provider's `ping` model.
 pub fn ping_model(provider: &Provider) -> &'static str {
-    if provider.id == "minimax" {
-        provider.main.id
-    } else {
-        provider.flash.id
-    }
+    provider.ping
 }
 
 /// The one request: trailing `/` collapsed off the base, `/v1/messages`, the key in

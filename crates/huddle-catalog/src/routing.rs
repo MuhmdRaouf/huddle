@@ -10,12 +10,12 @@ pub enum Route {
     Lane(&'static Provider),
 }
 
-/// The ids a lane answers to once `<P>_MODEL_MAIN` and `<P>_MODEL_FLASH` are applied.
+/// The ids a lane answers to exactly: its built-in ids, then the `<P>_MODEL_MAIN` and
+/// `<P>_MODEL_FLASH` values when set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedIds {
     pub provider: &'static str,
-    pub main: String,
-    pub flash: String,
+    pub ids: Vec<String>,
 }
 
 /// `decide_resolved(model, enabled, &[])`.
@@ -25,13 +25,13 @@ pub fn decide(model: &str, enabled: &[&str]) -> Route {
 
 /// Rule, in this order:
 /// 1. `model` empty, or starting `claude-`: `Route::Anthropic`.
-/// 2. For each id in `enabled` (in the given order), its resolved main or flash id equal to `model` wins.
+/// 2. For each id in `enabled` (in the given order), any of its resolved ids equal to `model` wins.
 /// 3. Else, over every `enabled` provider's `model_prefixes`, the longest prefix `model` starts with wins;
 ///    a tie goes to the provider earlier in `enabled`.
 /// 4. Else `Route::Anthropic`.
 ///
 /// `model` is matched without one trailing `[1m]`. Prefixes are case-sensitive. A name in `enabled` no catalog provider owns is ignored. An entry of
-/// `resolved` replaces that provider's catalog ids in step 2; providers without an entry use the catalog ids.
+/// `resolved` replaces that provider's built-in ids in step 2; providers without an entry use the built-in ids.
 pub fn decide_resolved(model: &str, enabled: &[&str], resolved: &[ResolvedIds]) -> Route {
     let model = base_id(model);
     if model.is_empty() || model.starts_with("claude-") {
@@ -42,12 +42,12 @@ pub fn decide_resolved(model: &str, enabled: &[&str], resolved: &[ResolvedIds]) 
             continue;
         };
         let Some(entry) = resolved.iter().find(|r| r.provider == provider.id) else {
-            if model == provider.main.id || model == provider.flash.id {
+            if provider.builtin.iter().any(|m| m.id == model) {
                 return Route::Lane(provider);
             }
             continue;
         };
-        if model == entry.main || model == entry.flash {
+        if entry.ids.iter().any(|id| id == model) {
             return Route::Lane(provider);
         }
     }

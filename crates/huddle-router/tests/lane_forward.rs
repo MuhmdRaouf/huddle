@@ -354,6 +354,7 @@ async fn model_env_overrides_change_the_ids_the_lane_answers_to() {
         Arc::new(|_| {}),
     )
     .expect("lane");
-    assert_eq!(lane.resolved_ids().main, "my-glm");
-    assert_eq!(lane.resolved_ids().flash, "glm-5.3-flash");
+    let ids = lane.resolved_ids().ids;
+    assert!(ids.iter().any(|id| id == "my-glm"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "glm-5.4"), "{ids:?}");
 }

@@ -54,8 +54,7 @@ fn table() -> RouteTable {
         .iter()
         .map(|id| ResolvedIds {
             provider: id,
-            main: format!("{id}-main"),
-            flash: format!("{id}-flash"),
+            ids: vec![format!("{id}-main"), format!("{id}-flash")],
         })
         .collect();
     RouteTable::new(PROVIDERS.to_vec(), resolved)
@@ -92,8 +91,7 @@ fn x51_decisions_match_decide_resolved() {
         .iter()
         .map(|id| ResolvedIds {
             provider: id,
-            main: format!("{id}-main"),
-            flash: format!("{id}-flash"),
+            ids: vec![format!("{id}-main"), format!("{id}-flash")],
         })
         .collect();
     let models = [

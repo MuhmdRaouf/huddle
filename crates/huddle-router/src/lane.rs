@@ -68,10 +68,15 @@ impl Lane {
         log: Logger,
     ) -> Result<Arc<Lane>, LaneError> {
         let prefix = provider.env_prefix;
+        let mut ids: Vec<String> = provider.builtin.iter().map(|m| m.id.to_owned()).collect();
+        for knob in ["MODEL_MAIN", "MODEL_FLASH"] {
+            if let Some(value) = env_value(env, &format!("{prefix}_{knob}")) {
+                ids.push(value.to_owned());
+            }
+        }
         let resolved = ResolvedIds {
             provider: provider.id,
-            main: env_override(env, &format!("{prefix}_MODEL_MAIN"), provider.main.id),
-            flash: env_override(env, &format!("{prefix}_MODEL_FLASH"), provider.flash.id),
+            ids,
         };
         let target = target_url(provider, env)?;
         let keys = KeyCache::new(sources, STORE_SHARE);
@@ -95,7 +100,7 @@ impl Lane {
         self.provider
     }
 
-    /// The model ids this lane answers to, env overrides applied.
+    /// The model ids this lane answers to exactly: built-in ids, then the env knob values.
     pub fn resolved_ids(&self) -> ResolvedIds {
         self.resolved.clone()
     }
@@ -777,11 +782,6 @@ fn refusal_word(refusal: Refusal) -> &'static str {
         Refusal::Balance => "out of balance",
         Refusal::Forbidden => "forbidden",
     }
-}
-
-/// The env value set and not empty (after trimming), else the fallback.
-fn env_override(env: &Env, name: &str, fallback: &'static str) -> String {
-    env_value(env, name).map_or_else(|| fallback.to_owned(), str::to_owned)
 }
 
 /// The env value set and not empty (after trimming), or none.

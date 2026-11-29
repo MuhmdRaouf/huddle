@@ -1,4 +1,5 @@
-use huddle_router::keycheck::{Verdict, check_key};
+use huddle_catalog::providers::provider_by_id;
+use huddle_router::keycheck::{Verdict, check_key, ping_model};
 use huddle_router::upstream::{UpstreamClient, UpstreamConfig};
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use std::time::Duration;
@@ -71,4 +72,13 @@ async fn the_check_sends_the_host_it_asks() {
     let requests = fake.requests();
     let expected = format!("127.0.0.1:{}", fake.port());
     assert_eq!(requests[0].header("host"), Some(expected.as_str()));
+}
+
+#[test]
+fn x231_zai_pings_glm_5_4() {
+    assert_eq!(ping_model(provider_by_id("zai").expect("zai")), "glm-5.4");
+    for id in ["zai", "kimi", "deepseek", "minimax", "qwen"] {
+        let provider = provider_by_id(id).expect("provider");
+        assert_eq!(ping_model(provider), provider.ping, "{id}");
+    }
 }
