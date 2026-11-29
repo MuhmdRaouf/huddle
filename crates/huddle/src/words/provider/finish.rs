@@ -314,7 +314,8 @@ fn verdict_line(verdict: KeyVerdict, provider: &Provider) -> String {
     }
 }
 
-/// One small request to the provider with the key: the answer's status alone decides the verdict.
+/// One small request to the provider with the key: 401 is always refused, and a model the
+/// account lacks still means the provider took the key.
 fn check_provider_key(provider: &'static Provider, env: &Env, key: &SecretString) -> KeyVerdict {
     let client = UpstreamClient::new(UpstreamConfig {
         env: env.clone(),
@@ -329,7 +330,7 @@ fn check_provider_key(provider: &'static Provider, env: &Env, key: &SecretString
         .map(|runtime| runtime.block_on(check_key(&base, key.expose(), model, &client)))
         .unwrap_or(Verdict::Unknown);
     match verdict {
-        Verdict::Accepted => KeyVerdict::Accepted,
+        Verdict::Accepted | Verdict::ModelUnavailable => KeyVerdict::Accepted,
         Verdict::Limited => KeyVerdict::Limited,
         Verdict::Refused => KeyVerdict::Refused,
         Verdict::Unexpected(code) => KeyVerdict::Unexpected(code),
@@ -546,6 +547,33 @@ mod tests {
         assert_eq!(
             lines[2],
             "Run /huddle:zai:setup again when you are online to check the key."
+        );
+    }
+
+    #[test]
+    fn x240_setup_stores_a_key_the_model_check_could_not_use() {
+        let home = TempHome::new();
+        let body =
+            r#"{"type":"error","error":{"type":"not_found_error","message":"model: glm-5.4"}}"#;
+        let upstream = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(FakeUpstream::start(move |_, _| Plan::answer(404, body)));
+        let (env, paths) = world(&home, &upstream);
+        let outcome =
+            store_and_finish(zai(), &env, &paths, Path::new(NO_BINARY), secret()).expect("finish");
+        assert_eq!(outcome.verdict, KeyVerdict::Accepted);
+        assert_eq!(
+            outcome.step(StepName::KeyStored).map(|s| s.state),
+            Some(StepState::Done)
+        );
+        let stored = platform_default(&paths).get("zai").expect("get");
+        assert_eq!(stored.map(|s| s.expose().to_owned()).as_deref(), Some(KEY));
+        let lines = render_lines(&outcome, zai());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "key: Z.ai GLM accepted the key."),
+            "{lines:?}"
         );
     }
 
