@@ -105,11 +105,13 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 
 | Provider | Models | Commands |
 |---|---|---|
-| Z.ai GLM | `glm-5.3`, `glm-5.3-flash` | `/huddle:zai:setup`, `/huddle:zai:remove`, `/huddle:zai:usage` |
-| Moonshot Kimi | `kimi-k3`, `kimi-k2.6` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage` |
-| DeepSeek | `deepseek-v4-pro`, `deepseek-flash` | `/huddle:deepseek:setup`, `/huddle:deepseek:remove`, `/huddle:deepseek:usage` |
-| MiniMax | `MiniMax-M3`, `MiniMax-M2.7-highspeed` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage` |
-| Alibaba Qwen | `qwen3.8-max`, `qwen3.8-flash` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage` |
+| Z.ai GLM | your choice; newest built-in `glm-5.4` | `/huddle:zai:setup`, `/huddle:zai:remove`, `/huddle:zai:usage` |
+| Moonshot Kimi | your choice; newest built-in `kimi-k3` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage` |
+| DeepSeek | your choice; newest built-in `deepseek-v4-pro` | `/huddle:deepseek:setup`, `/huddle:deepseek:remove`, `/huddle:deepseek:usage` |
+| MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage` |
+| Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage` |
+
+Choose the models on the dashboard's Providers page.
 
 `setup` checks the key with the provider, enables the lane, starts the router and
 adds the models to `/model`. A provider it cannot reach reads as
@@ -141,8 +143,8 @@ In the OS keystore: the macOS Keychain, or the Secret Service on Linux.
 
 ### Agents
 
-Setting a provider up writes its two agents into `~/.claude/agents/`, named by
-the bare model, for example `glm-5.3`. Claude can hand work to that model by
+Setting a provider up writes its agents into `~/.claude/agents/`: one agent per
+ticked model, named by the bare model, for example `glm-5.4`. Claude can hand work to that model by
 name. A provider you never set up shows no agents, and `remove` deletes them.
 
 ## Delegation

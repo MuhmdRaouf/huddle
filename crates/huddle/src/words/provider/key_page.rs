@@ -36,6 +36,7 @@ use huddle_config::paths::Paths;
 use huddle_keystore::port::{SecretString, is_valid_key};
 
 use super::finish::{KeyVerdict, Outcome, StepName, StepState, store_and_finish};
+use super::guide::{chosen_models, model_line};
 use super::ready_note;
 
 /// How long a key page link lives.
@@ -270,19 +271,21 @@ async fn submit(request: Request<Incoming>, state: &Arc<State>) -> Response<Full
     }
     let worker = state.clone();
     let finished = tokio::task::spawn_blocking(move || {
-        store_and_finish(
+        let outcome = store_and_finish(
             worker.provider,
             &worker.env,
             &worker.paths,
             &worker.executable,
             SecretString::new(key),
-        )
+        );
+        let chosen = chosen_models(&worker.paths, worker.provider);
+        (outcome, model_line(worker.provider, chosen.as_deref()))
     })
     .await;
     state.busy.store(false, Ordering::SeqCst);
     match finished {
-        Ok(Ok(outcome)) => {
-            let answer = answer(state.provider, &outcome);
+        Ok((Ok(outcome), models)) => {
+            let answer = answer(state.provider, &outcome, &models);
             if answer.state != "refused" {
                 let note = ready_note::Note {
                     report: ready_note::report(state.provider, &outcome, &state.executable, None),
@@ -294,7 +297,7 @@ async fn submit(request: Request<Incoming>, state: &Arc<State>) -> Response<Full
             }
             json(&answer)
         }
-        Ok(Err(_)) | Err(_) => json(&Answer::bare("error")),
+        Ok((Err(_), _)) | Err(_) => json(&Answer::bare("error")),
     }
 }
 
@@ -331,7 +334,7 @@ impl Answer {
 
 /// The page's view of an outcome: `ready` when the provider takes the key, `unchecked` when it
 /// could not be asked, `refused` when it said no. The rows follow the mockup.
-fn answer(provider: &Provider, outcome: &Outcome) -> Answer {
+fn answer(provider: &Provider, outcome: &Outcome, models: &str) -> Answer {
     let ok = "ok";
     let warn = "warn";
     let step = |name: &str, detail: &str, state: &'static str| StepView {
@@ -378,17 +381,16 @@ fn answer(provider: &Provider, outcome: &Outcome) -> Answer {
     } else {
         step("huddle-router", "not serving yet", warn)
     };
-    let models = format!("{}, {}", provider.main.id, provider.flash.id);
     let mut steps = vec![
         step("Key", &format!("in the {}", store_name()), ok),
         check,
         router,
     ];
     if state == "ready" {
-        steps.push(step("/model", &models, ok));
-        steps.push(step("Agents", &models, ok));
+        steps.push(step("/model", models, ok));
+        steps.push(step("Agents", models, ok));
     } else {
-        steps.push(step("/model and agents", &models, ok));
+        steps.push(step("/model and agents", models, ok));
     }
     Answer { state, why, steps }
 }
@@ -522,11 +524,11 @@ mod tests {
             changed: true,
         };
         assert_eq!(
-            answer(zai, &outcome(KeyVerdict::Unexpected(400))).why,
+            answer(zai, &outcome(KeyVerdict::Unexpected(400)), "glm-5.4[1m]").why,
             "Z.ai GLM answered HTTP 400 to the key check,"
         );
         assert_eq!(
-            answer(zai, &outcome(KeyVerdict::Unknown)).why,
+            answer(zai, &outcome(KeyVerdict::Unknown), "glm-5.4[1m]").why,
             "Z.ai GLM didn't answer in 20 seconds,"
         );
         assert!(!PAGE.contains("didn't answer in 20 seconds"));
@@ -541,7 +543,7 @@ mod tests {
             ready: true,
             changed: true,
         };
-        let view = answer(zai, &outcome);
+        let view = answer(zai, &outcome, "glm-5.4[1m]");
         assert_eq!(view.state, "unchecked");
         assert!(
             view.steps

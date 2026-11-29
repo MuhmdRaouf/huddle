@@ -4,8 +4,9 @@
 
 use std::io::Write;
 
+use huddle_catalog::models::models_for;
 use huddle_catalog::providers::{Provider, providers};
-use huddle_config::{env::Env, paths::Paths, providers_file::read_enabled};
+use huddle_config::{env::Env, models_file, paths::Paths, providers_file::read_enabled};
 use huddle_keystore::port::{SecretString, is_valid_key, platform_default, platform_parts};
 
 use super::finish::{KeyVerdict, Outcome, StepName, StepState, store_and_finish};
@@ -180,8 +181,27 @@ fn ask_and_finish(provider: &'static Provider, env: &Env, paths: &Paths) -> i32 
 
 /// Prints the steps of a finished setup. Exit 0 when ready, 6 when not.
 fn report(provider: &Provider, paths: &Paths, outcome: &Outcome) -> i32 {
-    out(&render(provider, store_name(paths), outcome).join("\n"));
+    let chosen = chosen_models(paths, provider);
+    let models = model_line(provider, chosen.as_deref());
+    out(&render(provider, store_name(paths), &models, outcome).join("\n"));
     if outcome.ready { 0 } else { 6 }
+}
+
+/// The provider's chosen models from `models.toml`; a file that cannot be read is no choice.
+pub(super) fn chosen_models(paths: &Paths, provider: &Provider) -> Option<Vec<String>> {
+    models_file::chosen(&paths.config_dir, provider.id)
+        .ok()
+        .flatten()
+}
+
+/// The `claude_id`s of the models setup offers, comma separated: the chosen ones, else the
+/// newest built-in one.
+pub(super) fn model_line(provider: &Provider, chosen: Option<&[String]>) -> String {
+    models_for(provider, chosen)
+        .into_iter()
+        .map(|model| model.claude_id)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Where a stored key lands: the OS store when one answers, else the key store file.
@@ -194,7 +214,7 @@ fn store_name(paths: &Paths) -> &'static str {
 }
 
 /// The lines of a finished setup, from the outcome's steps.
-fn render(provider: &Provider, store: &str, outcome: &Outcome) -> Vec<String> {
+fn render(provider: &Provider, store: &str, models: &str, outcome: &Outcome) -> Vec<String> {
     let mut lines = Vec::new();
     let id = provider.id;
     if state_of(outcome, StepName::KeyStored) == Some(StepState::Done) {
@@ -226,10 +246,7 @@ fn render(provider: &Provider, store: &str, outcome: &Outcome) -> Vec<String> {
         None => {}
     }
     if state_of(outcome, StepName::ModelEntries) == Some(StepState::Done) {
-        lines.push(format!(
-            "✓ /model: {}, {}",
-            provider.main.id, provider.flash.id
-        ));
+        lines.push(format!("✓ /model: {models}"));
     }
     lines.push(String::new());
     lines.push(if outcome.ready {
@@ -255,4 +272,48 @@ fn family(provider: &Provider) -> &str {
         .split_whitespace()
         .next()
         .unwrap_or(provider.display)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huddle_catalog::providers::provider_by_id;
+
+    use super::super::finish::Step;
+
+    fn models_done() -> Outcome {
+        Outcome {
+            verdict: KeyVerdict::Accepted,
+            steps: vec![Step {
+                name: StepName::ModelEntries,
+                state: StepState::Done,
+                lines: Vec::new(),
+            }],
+            ready: true,
+            changed: true,
+        }
+    }
+
+    #[test]
+    fn x234_the_model_line_names_the_newest_without_a_choice() {
+        let zai = provider_by_id("zai").expect("zai");
+        let models = model_line(zai, None);
+        let lines = render(zai, "the key store", &models, &models_done());
+        assert!(
+            lines.contains(&"✓ /model: glm-5.4[1m]".to_string()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn x234_the_model_line_names_the_chosen() {
+        let kimi = provider_by_id("kimi").expect("kimi");
+        let chosen = vec!["kimi-k2.6".to_string(), "kimi-k3".to_string()];
+        let models = model_line(kimi, Some(&chosen));
+        let lines = render(kimi, "the key store", &models, &models_done());
+        assert!(
+            lines.contains(&"✓ /model: kimi-k2.6, kimi-k3".to_string()),
+            "{lines:?}"
+        );
+    }
 }
