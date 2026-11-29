@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use huddle_config::paths::Paths;
 
 use crate::ledger_file;
+use crate::model_entries::equals_pristine;
 use crate::settings::{
     Ledger, SettingsError, backup_path, drop_pristine, ledger_path, load_doc, pristine_doc,
     settings_path, sha256_hex, write_doc,
@@ -113,9 +114,10 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     }
 
     // What is left equals the pristine copy: its own bytes come back, formatting included,
-    // however many other writers touched the file in between.
+    // however many other writers touched the file in between. Rows an earlier huddle wrote into
+    // the pristine copy, which a provider's remove took out, come back with it.
     if let Some((bytes, pristine)) = pristine_doc(paths)?
-        && doc == pristine
+        && equals_pristine(&doc, &pristine)
     {
         restore_bytes(&settings, &bytes)?;
         drop_files(paths)?;

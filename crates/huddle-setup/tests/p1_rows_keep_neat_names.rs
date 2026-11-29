@@ -76,8 +76,9 @@ fn read_ledger(paths: &Paths, provider: &str) -> ModelLedger {
     ledger_file::parse(&path, &fs::read(&path).expect("ledger")).expect("parse")
 }
 
-/// The owner's settings after 0.0.10: GLM 5.3 from an earlier huddle, the flash row whose label
-/// 0.0.10 replaced with its id, and GLM 5.4 under its `[1m]` id.
+/// The owner's settings after 0.0.10: GLM 5.3 from an earlier huddle, which `set` takes out
+/// when it is not chosen, the flash row whose label 0.0.10 replaced with its id, and GLM 5.4
+/// under its `[1m]` id.
 const OWNER: &str = r#"{
   "theme": "dark",
   "modelPicker": {
@@ -112,11 +113,7 @@ fn p1_the_owners_rows_end_with_neat_names_and_a_plain_glm_5_4() {
     assert!(outcome.changed);
     assert_eq!(
         rows(&paths),
-        pairs(&[
-            ("glm-5.3", "GLM 5.3"),
-            ("glm-5.3-flash", "GLM 5.3 Flash"),
-            ("glm-5.4", "GLM 5.4"),
-        ])
+        pairs(&[("glm-5.3-flash", "GLM 5.3 Flash"), ("glm-5.4", "GLM 5.4")])
     );
     let settings = doc(&paths);
     assert_eq!(

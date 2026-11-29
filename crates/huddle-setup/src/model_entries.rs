@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use huddle_catalog::models::{ModelInfo, models_for};
+use huddle_catalog::models::{ModelInfo, claimed_by, info_of, models_for, neat_label};
 use huddle_catalog::providers::Provider;
 use huddle_config::atomic::write_atomic;
 use huddle_config::models_file;
@@ -53,8 +53,10 @@ fn wanted(paths: &Paths, provider: &Provider) -> Vec<ModelInfo> {
 /// Makes Claude Code's settings.json hold exactly the wanted models' huddle entries: one
 /// `modelPicker.options` row per model, the ids in `availableModels` when that list already
 /// exists, and the default effort level per model that publishes one. An entry the ledger holds
-/// under a wanted model's `[1m]` id moves to its plain id in place. The entries the ledger
-/// added for a model no longer wanted go; an entry the ledger did not add is never touched.
+/// under a wanted model's `[1m]` id moves to its plain id in place. A row an earlier huddle
+/// wrote before it kept a ledger ([`earlier_huddle_row`]) is adopted into the ledger first. The
+/// entries the ledger holds for a model no longer wanted go; an entry it does not hold is never
+/// touched.
 /// Idempotent: a run with nothing to change writes nothing. A result equal to the pristine copy
 /// gets the pristine bytes. A wrong-typed key refuses with nothing written.
 pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome, SettingsError> {
@@ -70,12 +72,14 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
         ..ModelLedger::default()
     });
     let models = wanted(paths, provider);
+    let adopted = adopt_rows(&doc, &mut ledger, provider);
     let mut lines = move_1m_ids(&mut doc, &mut ledger, &models);
     lines.extend(add_entries(&settings, &mut doc, &mut ledger, &models)?);
     lines.extend(take_unwanted(&mut doc, &mut ledger, &models));
     drop_empty_containers(&mut doc, &ledger);
 
-    if doc == loaded {
+    let changed = doc != loaded;
+    if !changed && adopted.is_empty() {
         return Ok(ModelOutcome::default());
     }
 
@@ -89,33 +93,123 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
             source,
         })?;
     }
-    let bytes = match pristine_doc(paths)? {
-        Some((pristine, pristine_doc)) if pristine_doc == doc => {
-            if read_if_there(&settings)? != original {
-                return Err(SettingsError::Changed { path: settings });
+    // Only adopting rows changes the ledger and leaves settings.json as it is.
+    let bytes = if !changed {
+        Vec::new()
+    } else {
+        match pristine_doc(paths)? {
+            Some((pristine, pristine_doc)) if pristine_doc == doc => {
+                if read_if_there(&settings)? != original {
+                    return Err(SettingsError::Changed { path: settings });
+                }
+                restore_bytes(&settings, &pristine)?;
+                pristine
             }
-            restore_bytes(&settings, &pristine)?;
-            pristine
+            _ => write_doc(&settings, &doc, original.as_deref())?,
         }
-        _ => write_doc(&settings, &doc, original.as_deref())?,
     };
     // `remove` restores the backup when the file still hashes to `after_sha256`. Once another
-    // writer changed the file since huddle's last write, the backup lacks that change: the hash
-    // stays empty from then on, so `remove` takes out only huddle's entries.
-    let others_wrote = existing.as_ref().is_some_and(|before| {
-        before.after_sha256.is_empty()
-            || original.as_deref().map(sha256_hex).as_ref() != Some(&before.after_sha256)
-    });
+    // writer changed the file since huddle's last write, the backup lacks that change; once a row
+    // an earlier huddle wrote is adopted, the backup holds that row. Either way the hash stays
+    // empty from then on, so `remove` takes out only huddle's entries.
+    let others_wrote = !adopted.is_empty()
+        || existing.as_ref().is_some_and(|before| {
+            before.after_sha256.is_empty()
+                || original.as_deref().map(sha256_hex).as_ref() != Some(&before.after_sha256)
+        });
     ledger.after_sha256 = if others_wrote {
         String::new()
     } else {
         sha256_hex(&bytes)
     };
     write_ledger(&ledger_file, &ledger)?;
-    Ok(ModelOutcome {
-        changed: true,
-        lines,
-    })
+    Ok(ModelOutcome { changed, lines })
+}
+
+/// Whether a `modelPicker.options` row is exactly what a huddle version wrote for this provider:
+/// the provider's lane claims the id, the row holds only `model`, `label` and `behavesAs`,
+/// `behavesAs` is the value huddle writes for the id (absent when huddle writes none), and the
+/// label is the catalog name, the derived neat label or the raw id. Any other row is the user's.
+pub fn earlier_huddle_row(provider: &Provider, row: &Value) -> bool {
+    let Some(row) = row.as_object() else {
+        return false;
+    };
+    let (Some(id), Some(label)) = (
+        row.get("model").and_then(Value::as_str),
+        row.get("label").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let known_keys = row
+        .keys()
+        .all(|key| matches!(key.as_str(), "model" | "label" | "behavesAs"));
+    let behaves_as = match row.get("behavesAs") {
+        None => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => return false,
+    };
+    let info = info_of(provider, id);
+    known_keys
+        && claimed_by(id).is_some_and(|lane| lane.id == provider.id)
+        && behaves_as == info.behaves_as
+        && (label == info.label || label == neat_label(provider, id) || label == id)
+}
+
+/// Records in the ledger, as huddle's own, each row an earlier huddle wrote for this provider
+/// that no ledger names yet, so `take_unwanted` and `remove` can take it out. Returns the ids.
+fn adopt_rows(
+    doc: &Map<String, Value>,
+    ledger: &mut ModelLedger,
+    provider: &Provider,
+) -> Vec<String> {
+    let Some(options) = doc
+        .get("modelPicker")
+        .and_then(|picker| picker.get("options"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut adopted = Vec::new();
+    for row in options {
+        let Some(id) = row.get("model").and_then(Value::as_str) else {
+            continue;
+        };
+        if earlier_huddle_row(provider, row)
+            && !ledger.options_added.iter().any(|added| added == id)
+        {
+            ledger.options_added.push(id.to_string());
+            adopted.push(id.to_string());
+        }
+    }
+    adopted
+}
+
+/// Whether the document equals the pristine copy once the pristine rows an earlier huddle wrote,
+/// and that a provider's remove has since taken out, are left aside: the pristine copy holds them
+/// when they predate every ledger, so the undo puts them back with its bytes.
+pub fn equals_pristine(doc: &Map<String, Value>, pristine: &Map<String, Value>) -> bool {
+    let mut kept = pristine.clone();
+    let present: Vec<Value> = doc
+        .get("modelPicker")
+        .and_then(|picker| picker.get("options"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(options) = kept
+        .get_mut("modelPicker")
+        .and_then(|picker| picker.get_mut("options"))
+        .and_then(Value::as_array_mut)
+    {
+        options.retain(|row| {
+            present.contains(row)
+                || !row
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .and_then(claimed_by)
+                    .is_some_and(|lane| earlier_huddle_row(lane, row))
+        });
+    }
+    &kept == doc
 }
 
 /// Refuses a settings.json whose model keys have the wrong type, before anything changes.
