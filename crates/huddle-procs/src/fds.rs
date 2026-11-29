@@ -68,18 +68,25 @@ pub fn raise_soft_limit(target: u64) -> io::Result<Limit> {
         return Ok(now);
     }
     if let Err(error) = set_soft(wanted, now.hard) {
-        // macOS caps the soft limit at OPEN_MAX; one retry at that ceiling.
-        #[cfg(target_os = "macos")]
-        {
-            let retry = MACOS_OPEN_MAX.min(wanted);
-            if retry > now.soft && retry < wanted {
-                set_soft(retry, now.hard)?;
-                return limit();
-            }
-        }
-        return Err(error);
+        retry_after_refusal(error, wanted, now)?;
     }
     limit()
+}
+
+/// macOS caps the soft limit at OPEN_MAX: one retry at that ceiling when it still raises the limit.
+#[cfg(target_os = "macos")]
+fn retry_after_refusal(error: io::Error, wanted: u64, now: Limit) -> io::Result<()> {
+    let retry = MACOS_OPEN_MAX.min(wanted);
+    if retry > now.soft && retry < wanted {
+        return set_soft(retry, now.hard);
+    }
+    Err(error)
+}
+
+/// Other platforms have no ceiling below the hard limit: the refusal stands.
+#[cfg(not(target_os = "macos"))]
+fn retry_after_refusal(error: io::Error, _wanted: u64, _now: Limit) -> io::Result<()> {
+    Err(error)
 }
 
 /// How many files this process holds open, counted from the kernel's list of its descriptors.
