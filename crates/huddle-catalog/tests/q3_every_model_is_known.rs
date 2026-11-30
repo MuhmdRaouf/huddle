@@ -250,3 +250,29 @@ fn q3_a_past_requests_cost_is_unchanged() {
         }
     }
 }
+
+#[test]
+fn c01_a_past_requests_cost_from_a_stored_row_is_unchanged() {
+    // A stored row's `tok_in` counts the cache tokens; `cache_write` counts the 1 hour writes.
+    let (tok_in, tok_out, cache_read, cache_write, cache_write_1h) = (
+        1_060_000_u64,
+        8_000_u64,
+        900_000_u64,
+        40_000_u64,
+        10_000_u64,
+    );
+    let tokens = TokenCounts::from_stored(tok_in, tok_out, cache_read, cache_write, cache_write_1h);
+    let input = (tok_in - cache_read - cache_write) as f64 / 1e6;
+    let (output, read, write, write_1h) = (
+        tok_out as f64 / 1e6,
+        cache_read as f64 / 1e6,
+        (cache_write - cache_write_1h) as f64 / 1e6,
+        cache_write_1h as f64 / 1e6,
+    );
+    for (id, [p_in, p_out, p_read, p_write, p_write_1h], _) in PRICED {
+        let before =
+            p_in * input + p_out * output + p_read * read + p_write * write + p_write_1h * write_1h;
+        let cost = cost_usd(id, &tokens);
+        assert!((cost - before).abs() < 1e-9, "{id}: {cost} != {before}");
+    }
+}

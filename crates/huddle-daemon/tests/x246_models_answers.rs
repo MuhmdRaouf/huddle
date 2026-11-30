@@ -394,3 +394,31 @@ async fn x246_picks_at_once_leave_settings_whole() {
     }
     daemon.stop().await;
 }
+
+#[tokio::test]
+async fn c01_the_kimi_list_ticks_setups_pick() {
+    let upstream = listing(
+        200,
+        r#"{"object":"list","data":[{"id":"kimi-k9"},{"id":"kimi-k3"},{"id":"moonshot-v1-8k"},{"id":"claude-sonnet-4"}]}"#,
+    )
+    .await;
+    let daemon = Daemon::start(&upstream).await;
+
+    let (status, list) = daemon
+        .json("GET", "/huddle-router/models?provider=kimi", None)
+        .await;
+    assert_eq!(status, 200, "{list}");
+    let kimi = huddle_catalog::providers::provider_by_id("kimi").expect("kimi");
+    let pick = huddle_catalog::models::newest(kimi).expect("kimi has a built-in model");
+    let ticked: Vec<String> = ids_of(&list)
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        ticked,
+        [pick.id],
+        "nothing picked yet: setup's pick is ticked: {list}"
+    );
+    daemon.stop().await;
+}

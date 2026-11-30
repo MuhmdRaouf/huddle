@@ -3,7 +3,7 @@
 //! its neat name.
 
 use huddle_catalog::models::{MAX_PLAIN_ID_BYTES, models_for, plain_id};
-use huddle_catalog::providers::{Provider, provider_by_id};
+use huddle_catalog::providers::{Provider, provider_by_id, providers};
 use huddle_catalog::shown::{MAX_NEW_SHOWN, RowKind, ShownList, Unresolved, resolve, shown_list};
 
 fn provider(id: &str) -> &'static Provider {
@@ -205,4 +205,27 @@ fn q4_models_for_drops_an_id_that_is_not_plain() {
         .map(|m| m.id)
         .collect();
     assert_eq!(ids, ["kimi-k3", "kimi-k9"]);
+}
+
+#[test]
+fn c01_every_builtin_id_and_claude_id_is_plain() {
+    for p in providers() {
+        for m in p.builtin {
+            assert!(
+                plain_id(m.id),
+                "{}: built-in id {:?} is not plain",
+                p.id,
+                m.id
+            );
+            if let Some(claude_id) = m.claude_id {
+                assert!(
+                    plain_id(claude_id),
+                    "{}: claude_id {:?} of {:?} is not plain",
+                    p.id,
+                    claude_id,
+                    m.id
+                );
+            }
+        }
+    }
 }

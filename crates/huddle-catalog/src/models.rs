@@ -59,7 +59,7 @@ pub fn claimed_by(id: &str) -> Option<&'static Provider> {
     best.map(|(provider, _)| provider)
 }
 
-/// The provider's newest built-in model.
+/// The provider's first built-in entry: the model setup picks.
 pub fn newest(provider: &Provider) -> Option<&'static ModelRef> {
     provider.builtin.first()
 }

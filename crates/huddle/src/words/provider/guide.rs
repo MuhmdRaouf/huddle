@@ -264,7 +264,8 @@ fn state_of(outcome: &Outcome, name: StepName) -> Option<StepState> {
     outcome.step(name).map(|step| step.state)
 }
 
-/// The model family a user picks in `/model`: the first word of the newest built-in model's label.
+/// The model family a user picks in `/model`: the first word of the first built-in model's label
+/// (the one setup picks).
 fn family(provider: &Provider) -> &str {
     provider
         .builtin

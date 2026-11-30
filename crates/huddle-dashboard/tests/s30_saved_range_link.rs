@@ -12,9 +12,20 @@ const DAY: u64 = 86_400_000;
 /// `#rerr`) and 15 min picked. Answers whether it threw, the range it left, the ranges it applied
 /// and the list states it wrote back to the hash.
 fn open_link(from: u64, to: u64) -> Value {
+    open_link_on("{range:'15m',from:0,to:0,keep:90,picking:false}", from, to)
+}
+
+/// `open_link` with the page already showing the custom range `shown_from` to `shown_to`.
+fn open_link_on_custom(shown_from: u64, shown_to: u64, from: u64, to: u64) -> Value {
+    let hist = format!("{{range:'custom',from:{shown_from},to:{shown_to},keep:90,picking:false}}");
+    open_link_on(&hist, from, to)
+}
+
+/// `open_link` with the page's `HIST` set to the object literal `hist`.
+fn open_link_on(hist: &str, from: u64, to: u64) -> Value {
     let script = format!(
         "const RANGES=[['15m'],['1h'],['24h'],['7d'],['30d'],['90d']];\n\
-         const HIST={{range:'15m',from:0,to:0,keep:90,picking:false}};\n\
+         const HIST={hist};\n\
          const DT={{from:0,to:0}};\n\
          const applied=[],written=[];\n\
          const $=()=>null;\n\
@@ -86,5 +97,20 @@ fn s30_a_good_saved_range_still_applies() {
         ran["applied"],
         json!([{"range": "custom", "from": from, "to": to}]),
         "{ran}"
+    );
+}
+
+#[test]
+fn c01_a_bad_custom_link_keeps_its_from_and_to() {
+    let now = now_ms();
+    let (shown_from, shown_to) = (now - 3 * DAY, now - 2 * DAY);
+    let ran = open_link_on_custom(shown_from, shown_to, now - 120 * DAY, now - 119 * DAY);
+    assert_eq!(ran["threw"], Value::Null, "{ran}");
+    assert_eq!(ran["range"], "custom", "{ran}");
+    assert_eq!(ran["applied"], json!([]), "{ran}");
+    assert_eq!(
+        ran["written"],
+        json!([{"range": "", "from": shown_from, "to": shown_to}]),
+        "the link keeps the custom range the page shows: {ran}"
     );
 }
