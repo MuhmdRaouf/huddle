@@ -2,7 +2,7 @@
 //! or return at once. `--drive` is the driver's own entry.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -149,7 +149,8 @@ pub fn run(args: &[String], env: &Env) -> i32 {
 }
 
 /// Drives one job whose directory the caller names: the detached driver's own path. A missing
-/// job directory or a job in another state is a usage exit; the driver prints nothing here.
+/// job directory, one that is not `jobs/<repo>/<id>` under this home's jobs folder, or a job in
+/// another state is a usage exit; the driver prints nothing here.
 fn drive_job(args: &[String], env: &Env) -> i32 {
     let Some(dir) = args.get(1) else {
         return 2;
@@ -158,7 +159,7 @@ fn drive_job(args: &[String], env: &Env) -> i32 {
     let Some((store, job_id)) = JobStore::for_job_dir(&path) else {
         return 2;
     };
-    if !path.is_dir() {
+    if !path.is_dir() || !under_jobs_root(&path, env) {
         return 2;
     }
     match driver::drive(&store, &job_id, env) {
@@ -169,6 +170,17 @@ fn drive_job(args: &[String], env: &Env) -> i32 {
             1
         }
     }
+}
+
+/// True when `job_dir` is `<jobs root>/<repo>/<id>` for this home's jobs root, both resolved.
+fn under_jobs_root(job_dir: &Path, env: &Env) -> bool {
+    let Ok(paths) = Paths::from_env(env) else {
+        return false;
+    };
+    let (Ok(dir), Ok(root)) = (job_dir.canonicalize(), paths.jobs_root.canonicalize()) else {
+        return false;
+    };
+    dir.parent().and_then(Path::parent) == Some(root.as_path())
 }
 
 /// Sleeps and polls until the job settles, sweeping each round so a dead driver fails its

@@ -108,9 +108,7 @@ impl JobStore {
                 message: format!("job {} is not new: version {}", job.id, job.version),
             });
         }
-        create_dir(&self.root, DIR_MODE).map_err(|err| StoreError::Io {
-            message: format!("{}: {}", self.root.display(), err),
-        })?;
+        self.private_parents()?;
         let dir = self.job_dir(&job.id);
         mkdir_private(&dir)?;
         if dir.join(RECORD).exists() {
@@ -236,14 +234,35 @@ impl JobStore {
         }
     }
 
-    /// job.toml: 0600, atomic. The job's folder is made 0700 first, so a folder an older
-    /// version left open is tightened on its next write.
+    /// job.toml: 0600, atomic. `jobs/`, `jobs/<repo>/` and the job's folder are made 0700
+    /// first, so folders an older version left open are tightened on the next write.
     fn write_record(&self, job: &Job) -> Result<(), StoreError> {
+        self.private_parents()?;
         let dir = self.job_dir(&job.id);
         mkdir_private(&dir)?;
         files::write(&dir.join(RECORD), job).map_err(|err| StoreError::Io {
             message: err.to_string(),
         })
+    }
+
+    /// `jobs/` and `jobs/<repo>/` at 0700, so another local user cannot list repo names or job
+    /// ids (an existing one is tightened as best effort). The folder that holds `jobs/` (the
+    /// state folder) is created 0755 when missing and otherwise left as it is.
+    fn private_parents(&self) -> Result<(), StoreError> {
+        self.private_parents_with(&set_mode)
+    }
+
+    /// `private_parents` with the permission setter given, so a test can refuse it.
+    fn private_parents_with(&self, set_mode: &SetMode) -> Result<(), StoreError> {
+        if let Some(jobs) = self.root.parent() {
+            if let Some(state) = jobs.parent() {
+                create_dir(state, DIR_MODE).map_err(|err| StoreError::Io {
+                    message: format!("{}: {}", state.display(), err),
+                })?;
+            }
+            private_parent(jobs, set_mode)?;
+        }
+        private_parent(&self.root, set_mode)
     }
 
     /// Every directory name under the root fit to be a job id, sorted. A missing root has no
@@ -293,6 +312,26 @@ fn mkdir_private(path: &Path) -> Result<(), StoreError> {
     fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_DIR_MODE)).map_err(io)
 }
 
+/// Sets a path's permission bits.
+type SetMode = dyn Fn(&Path, u32) -> std::io::Result<()>;
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+/// Creates a missing parent of the job folders with mode 0700; a folder that cannot be created
+/// fails. An existing one is set to 0700 as best effort: a folder this user may write in but
+/// does not own keeps its mode, and the job goes on.
+fn private_parent(path: &Path, set_mode: &SetMode) -> Result<(), StoreError> {
+    if path.is_dir() {
+        let _ = set_mode(path, PRIVATE_DIR_MODE);
+        return Ok(());
+    }
+    create_dir(path, PRIVATE_DIR_MODE).map_err(|err| StoreError::Io {
+        message: format!("{}: {}", path.display(), err),
+    })
+}
+
 /// A lock held past the deadline is Io, like any other filesystem failure.
 fn lock_error(err: LockError) -> StoreError {
     let message = match err {
@@ -300,4 +339,46 @@ fn lock_error(err: LockError) -> StoreError {
         LockError::Io { path, source } => format!("{}: {}", path.display(), source),
     };
     StoreError::Io { message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huddle_testkit::temp_home::TempHome;
+
+    fn refused(_: &Path, _: u32) -> std::io::Result<()> {
+        Err(std::io::Error::from(ErrorKind::PermissionDenied))
+    }
+
+    #[test]
+    fn s87_a_parent_that_cannot_be_tightened_does_not_fail_the_job() {
+        let home = TempHome::new();
+        let root = home.root().join("state/jobs/repo-x");
+        fs::create_dir_all(&root).unwrap();
+        let store = JobStore::at_root(root.clone());
+        assert_eq!(store.private_parents_with(&refused), Ok(()));
+    }
+
+    #[test]
+    fn s87_a_missing_parent_is_still_created_private() {
+        let home = TempHome::new();
+        let root = home.root().join("state/jobs/repo-x");
+        let store = JobStore::at_root(root.clone());
+        assert_eq!(store.private_parents_with(&refused), Ok(()));
+        let mode = fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn s87_a_missing_parent_that_cannot_be_created_fails() {
+        let home = TempHome::new();
+        let state = home.root().join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(state.join("jobs"), "a file, not a folder").unwrap();
+        let store = JobStore::at_root(state.join("jobs/repo-x"));
+        assert!(matches!(
+            store.private_parents_with(&set_mode),
+            Err(StoreError::Io { .. })
+        ));
+    }
 }

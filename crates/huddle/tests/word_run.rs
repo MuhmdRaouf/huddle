@@ -420,3 +420,32 @@ fn s12_a_jobs_folder_is_private() {
         .collect();
     assert!(open.is_empty(), "{open:#?}");
 }
+
+#[test]
+fn s87_drive_refuses_a_job_folder_outside_the_jobs_folder() {
+    let r = rig();
+    let elsewhere = JobStore::at_root(r.home.root().join("elsewhere/jobs/repo-x"));
+    elsewhere
+        .create(&support::sample_job(
+            &r,
+            "s87d",
+            Access::Write,
+            JobState::Queued,
+        ))
+        .unwrap();
+    let bin = fake(&r, REPORT, 0);
+    let dir = elsewhere.job_dir("s87d");
+    let out = huddle(&r, &bin, &["run", "--drive", dir.to_str().unwrap()]);
+    wait_drivers_done(r.home.root());
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        elsewhere.get("s87d").unwrap().state,
+        JobState::Queued,
+        "nothing ran"
+    );
+}

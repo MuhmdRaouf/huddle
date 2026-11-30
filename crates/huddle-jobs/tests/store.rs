@@ -261,3 +261,37 @@ fn s12_an_older_open_job_folder_is_tightened_when_it_is_next_written() {
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join("job.toml")), 0o600);
 }
+
+#[test]
+fn s87_the_jobs_folder_and_the_repo_folder_are_private() {
+    let r = rig();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    store
+        .create(&sample_job(&r, "s87a", Access::Write, JobState::Queued))
+        .unwrap();
+    let repo_dir = store.job_dir("s87a").parent().unwrap().to_path_buf();
+    assert_eq!(mode(&repo_dir), 0o700, "jobs/<repo>/");
+    assert_eq!(mode(repo_dir.parent().unwrap()), 0o700, "jobs/");
+}
+
+#[test]
+fn s87_open_jobs_and_repo_folders_are_tightened_when_a_job_is_next_written() {
+    let r = rig();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    let saved = store
+        .create(&sample_job(&r, "s87b", Access::Write, JobState::Queued))
+        .unwrap();
+    let repo_dir = store.job_dir("s87b").parent().unwrap().to_path_buf();
+    let jobs = repo_dir.parent().unwrap().to_path_buf();
+    for dir in [&repo_dir, &jobs] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    store.update(&saved).unwrap();
+    assert_eq!(mode(&repo_dir), 0o700, "jobs/<repo>/");
+    assert_eq!(mode(&jobs), 0o700, "jobs/");
+    assert_eq!(
+        mode(jobs.parent().unwrap()),
+        0o755,
+        "the state folder is not huddle's to tighten"
+    );
+}
