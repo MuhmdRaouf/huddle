@@ -396,6 +396,17 @@ fn a_test_home_points_every_provider_at_a_closed_local_port() {
     }
 }
 
+/// A router a test starts sends every `claude-*` and unclaimed model to its Anthropic upstream: a
+/// test that forgets its fake Anthropic fails at a closed local port, never at api.anthropic.com.
+#[test]
+fn s50_a_test_home_points_anthropic_at_a_closed_local_port() {
+    let home = TempHome::new();
+    assert_eq!(
+        value(&home.env(), "HUDDLE_ROUTER_ANTHROPIC_URL"),
+        Some("http://127.0.0.1:9")
+    );
+}
+
 #[test]
 fn t1_a_late_writer_cannot_recreate_a_dropped_home() {
     let home = TempHome::new();

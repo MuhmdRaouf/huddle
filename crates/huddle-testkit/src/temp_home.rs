@@ -276,6 +276,8 @@ pub fn child_env(
         ("DEEPSEEK_BASE_URL", CLOSED_PORT_URL.to_string()),
         ("MINIMAX_BASE_URL", CLOSED_PORT_URL.to_string()),
         ("QWEN_BASE_URL", CLOSED_PORT_URL.to_string()),
+        // The same for Anthropic, where every `claude-*` and unclaimed model goes.
+        ("HUDDLE_ROUTER_ANTHROPIC_URL", CLOSED_PORT_URL.to_string()),
     ] {
         vars.push((name.to_string(), value));
     }
