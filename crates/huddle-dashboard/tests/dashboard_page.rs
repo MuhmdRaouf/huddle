@@ -4792,9 +4792,13 @@ fn x213_every_url_the_page_sends_to_history_parses() {
         .iter()
         .filter_map(|url| {
             let query = url.split_once('?').expect("a query").1;
-            huddle_dashboard::history_view::parse(query, now, 90)
-                .err()
-                .map(|refusal| format!("{url}: {refusal:?}"))
+            huddle_dashboard::history_view::parse(
+                query,
+                now,
+                huddle_dashboard::history_view::Retention::Days(90),
+            )
+            .err()
+            .map(|refusal| format!("{url}: {refusal:?}"))
         })
         .collect();
     assert!(refused.is_empty(), "the history path refuses: {refused:#?}");
@@ -7498,4 +7502,16 @@ fn p6_the_drawer_counts_models_in_model_out_of_the_list() {
     assert!(PAGE.contains("`${x.nModels} of ${m} in /model`"));
     assert!(PAGE.contains("`${x.nModels} in /model`"));
     assert!(PAGE.contains("${inModel(x)}"));
+}
+
+#[test]
+fn s86_the_page_says_when_history_is_not_pruned() {
+    assert!(
+        PAGE.contains("not_pruning"),
+        "the page never reads not_pruning"
+    );
+    assert!(
+        PAGE.contains("History is not being pruned"),
+        "the page has no line saying history is not being pruned"
+    );
 }

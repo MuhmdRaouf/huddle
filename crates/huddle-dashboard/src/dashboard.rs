@@ -22,7 +22,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::PAGE_GZIP;
 use crate::history_cache::{CacheKey, HistoryCache, HistoryLimit, newest_signature};
-use crate::history_view::{self, Query, Refusal};
+use crate::history_view::{self, Query, Refusal, Retention};
 use crate::join;
 use crate::live_view::{
     self, JobRow, ProcessUsage, SessionsReading, Snapshot, SnapshotInputs, Supervision, Wiring,
@@ -138,8 +138,8 @@ pub struct DashboardInputs {
     /// The captured text's database file. Read only when `/huddle-router/text` is asked for; a
     /// missing file answers 404 and is never created.
     pub text_db: PathBuf,
-    /// How many days of history the router keeps (`[history] keep_days`).
-    pub keep_days: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// How much history the router keeps (`[history] keep_days`), or why it prunes none.
+    pub retention: Arc<dyn Fn() -> Retention + Send + Sync>,
     /// How often an idle feed sends its keep-alive comment: `PING_EVERY` unless a test sets it.
     pub ping_every: Duration,
 }
@@ -233,7 +233,7 @@ impl Default for DashboardInputs {
             harnesses: Arc::new(|_| checking()),
             history: Arc::new(|| None),
             text_db: PathBuf::new(),
-            keep_days: Arc::new(|| DEFAULT_KEEP_DAYS),
+            retention: Arc::new(|| Retention::Days(DEFAULT_KEEP_DAYS)),
             ping_every: PING_EVERY,
         }
     }
@@ -666,7 +666,7 @@ impl Dashboard {
     /// The history answer for a query string. The database work runs on a blocking thread.
     pub async fn history_answer(&self, query: &str) -> Response<RespBody> {
         let now = now_ms();
-        let parsed = match history_view::parse(query, now, (self.inputs.keep_days)()) {
+        let parsed = match history_view::parse(query, now, (self.inputs.retention)()) {
             Ok(parsed) => parsed,
             Err(Refusal::Bad(reason)) => return plain(StatusCode::BAD_REQUEST, &reason),
             Err(Refusal::UnknownView) => return plain(StatusCode::NOT_FOUND, "no such view"),

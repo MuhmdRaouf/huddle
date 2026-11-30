@@ -1,6 +1,6 @@
 // X130: a cost sums the one-hour cache writes at the one-hour rate, and says so when the split
 // of a group's cache writes is not all known.
-use huddle_dashboard::history_view::{answer, parse};
+use huddle_dashboard::history_view::{Retention, answer, parse};
 use huddle_history::{History, Row};
 use huddle_testkit::temp_home::TempHome;
 use serde_json::Value;
@@ -28,7 +28,7 @@ fn ask(rows: &[Row], query: &str) -> Value {
     let home = TempHome::new();
     let mut history = History::open(&home.root().join("huddle.db")).expect("open");
     history.insert(rows).expect("insert");
-    let query = parse(query, NOW, 90).expect("parse");
+    let query = parse(query, NOW, Retention::Days(90)).expect("parse");
     answer(&history, &query, &BTreeMap::new()).expect("answer")
 }
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dashboard::DashboardInputs;
+use crate::history_view::Retention;
 use crate::live_view::{JobRow, ProcessUsage, SessionsReading, Supervision, Wiring, WiringState};
 use huddle_catalog::providers::providers;
 use huddle_config::clock::now_ms;
@@ -184,7 +185,7 @@ pub fn start(
         // The daemon points this at the text database once it knows the state folder.
         text_db: std::path::PathBuf::new(),
         // The daemon points this at the config file once it knows the config folder.
-        keep_days: Arc::new(move || keep_days),
+        retention: Arc::new(move || Retention::Days(keep_days)),
         ping_every: crate::dashboard::PING_EVERY,
     }
 }

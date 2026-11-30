@@ -129,8 +129,17 @@ pub enum Query {
     },
     /// How much history the router keeps.
     Meta {
-        keep_days: u64,
+        retention: Retention,
     },
+}
+
+/// How much history the router keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retention {
+    /// Rows older than this many days are pruned.
+    Days(u64),
+    /// Pruning is skipped; the cause names the file or the key, never their text.
+    NotPruning(&'static str),
 }
 
 /// Why a request did not parse.
@@ -181,15 +190,20 @@ fn bad(reason: impl Into<String>) -> Refusal {
 }
 
 /// The window a query names: `from` and `to` together (custom), or a preset `range`
-/// (24 h when neither is given). A start before the kept history is cut to it.
+/// (24 h when neither is given). A start before the kept history is cut to it; while pruning is
+/// skipped every row is kept, so nothing is cut.
 fn window_of(
     range: Option<&str>,
     from: Option<&str>,
     to: Option<&str>,
     now_ms: u64,
-    keep_days: u64,
+    retention: Retention,
 ) -> Result<Window, Refusal> {
-    let earliest = now_ms.saturating_sub(keep_days.saturating_mul(DAY));
+    // While pruning is skipped every row is still on disk, so no window is cut.
+    let earliest = match retention {
+        Retention::Days(days) => now_ms.saturating_sub(days.saturating_mul(DAY)),
+        Retention::NotPruning(_) => 0,
+    };
     let end = now_ms + 1;
     let window = match (from, to) {
         (None, None) => {
@@ -456,7 +470,7 @@ fn bounds_of(pairs: &[(String, String)], key: &str) -> Result<Bounds, Refusal> {
 }
 
 /// Parses `query` (the part after `?`) at time `now_ms`.
-pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal> {
+pub fn parse(query: &str, now_ms: u64, retention: Retention) -> Result<Query, Refusal> {
     let pairs = pairs(query);
     let get = |name: &str| {
         pairs
@@ -468,11 +482,11 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
     if let Some(view) = get("view") {
         check_keys(view, &pairs)?;
     }
-    let window = window_of(get("range"), get("from"), get("to"), now_ms, keep_days)?;
+    let window = window_of(get("range"), get("from"), get("to"), now_ms, retention)?;
     let zone = zone_of(get("tz"), get("tz_offset_min"))?;
     match get("view") {
         None => Err(bad("view is required: buckets, totals, search or meta")),
-        Some("meta") => Ok(Query::Meta { keep_days }),
+        Some("meta") => Ok(Query::Meta { retention }),
         Some("buckets") => Ok(Query::Buckets {
             window,
             session: get("session").map(str::to_owned),
@@ -785,7 +799,7 @@ pub fn answer(
             }
             Ok(Value::Object(out))
         }
-        Query::Meta { keep_days } => Ok(meta_answer(*keep_days)),
+        Query::Meta { retention } => Ok(meta_answer(*retention)),
     }
 }
 
@@ -829,8 +843,13 @@ fn facets_json(counts: Vec<FacetCounts>) -> Value {
     Value::Object(named.collect())
 }
 
-fn meta_answer(keep_days: u64) -> Value {
-    json!({ "view": "meta", "keep_days": keep_days })
+fn meta_answer(retention: Retention) -> Value {
+    match retention {
+        Retention::Days(days) => json!({ "view": "meta", "keep_days": days }),
+        Retention::NotPruning(cause) => {
+            json!({ "view": "meta", "keep_days": null, "not_pruning": cause })
+        }
+    }
 }
 
 fn group_name(by: GroupBy) -> &'static str {
@@ -872,7 +891,7 @@ pub fn empty_answer(query: &Query) -> Value {
         Query::Buckets { window, .. } => ("buckets", *window),
         Query::Totals(window, ..) => ("totals", *window),
         Query::Search { window, .. } => ("search", *window),
-        Query::Meta { keep_days } => return meta_answer(*keep_days),
+        Query::Meta { retention } => return meta_answer(*retention),
     };
     let mut out = envelope(view, window);
     match query {
@@ -953,13 +972,13 @@ mod tests {
             "view=totals&by=session&range=24h&sessions={}",
             ids(MAX_VALUES)
         );
-        assert!(parse(&at_cap, now, 90).is_ok());
+        assert!(parse(&at_cap, now, Retention::Days(90)).is_ok());
         let past = format!(
             "view=totals&by=session&range=24h&sessions={}",
             ids(MAX_VALUES + 1)
         );
         assert_eq!(
-            parse(&past, now, 90).err(),
+            parse(&past, now, Retention::Days(90)).err(),
             Some(Refusal::Bad(format!(
                 "sessions takes at most {MAX_VALUES} values"
             ))),
@@ -969,7 +988,7 @@ mod tests {
             ids(MAX_VALUES)
         );
         assert!(
-            parse(&with_one, now, 90).is_err(),
+            parse(&with_one, now, Retention::Days(90)).is_err(),
             "session and sessions count together"
         );
     }

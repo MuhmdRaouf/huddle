@@ -355,7 +355,7 @@ const RANGES=[['15m','15 min','last 15 minutes'],['1h','1 hour','last hour'],['2
 /* pages that never read HIST.range: renderRangeBar hides the picker there */
 const RANGELESS=['router','harnesses','worktrees','needs-you'];
 const FLAT='Claude plan usage is flat-rate; this is what the same tokens cost on the API';
-const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:null,err:false},HCOLOR=Object.create(null);
+const HIST={range:'15m',from:0,to:0,keep:90,skip:'',picking:false,bk:null,tot:null,ser:null,err:false},HCOLOR=Object.create(null);
 try{const r=localStorage.getItem('huddle-range');if(r==='custom'){const c=JSON.parse(localStorage.getItem('huddle-range-custom')||'null');if(c&&c.from<c.to){HIST.range='custom';HIST.from=c.from;HIST.to=c.to}}else if(RANGES.some(x=>x[0]===r))HIST.range=r}catch(e){}
 const liveRange=()=>HIST.range==='15m';
 /* only pages reading live memory say a restart clears them */
@@ -389,7 +389,8 @@ const RM=()=>liveRange()?MODELS:histRows();
 const rangeRows=()=>liveRange()?modelRows():histRows();
 const rangeEmpty=()=>HIST.bk||HIST.err||liveRange()?`No requests in ${rangeText()}`:'Checking…';
 const clampNote=d=>d&&d.clamped_from_ms?`<div class="legendrow">Showing from ${when(d.clamped_from_ms)}: huddle keeps ${HIST.keep} days of history.</div>`:'';
-const rangeStatus=()=>liveRange()?'':HIST.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:HIST.bk?clampNote(HIST.bk):`<div class="legendrow">${checking()}</div>`;
+const skipNote=()=>HIST.skip?`<div class="legendrow badc">History is not being pruned: ${esc(HIST.skip)}. Every row is kept until config.toml is fixed.</div>`:'';
+const rangeStatus=()=>liveRange()?'':skipNote()+(HIST.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:HIST.bk?clampNote(HIST.bk):`<div class="legendrow">${checking()}</div>`);
 /* one request per endpoint in flight: a second ask for the same URL shares the first answer */
 const HFLY=new Map();
 /* a request that gets no answer gives up: the state after 10 s, a history view after 30 s */
@@ -446,7 +447,7 @@ document.addEventListener('keydown',menuKeys,true);
 document.addEventListener('mousemove',e=>{const o=MENU&&e.target.closest&&e.target.closest('[data-mk]');if(o&&MENU.list.contains(o)){const i=MENU.rows.indexOf(o);if(i!==MENU.i&&!o.dataset.off)menuActive(i)}});
 /* the one time picker: the top-bar button opens the range panel */
 /* rp:start */
-const earliest=()=>Date.now()-HIST.keep*864e5;
+const earliest=()=>HIST.skip?0:Date.now()-HIST.keep*864e5;
 /* « » shift the range by its length, zoom-out doubles it; clamped to kept history and now */
 const curRange=n=>HIST.range==='custom'?HIST:{from:(n||Date.now())-RANGE_MIN[HIST.range]*6e4,to:n||Date.now()};
 const shiftedRange=(dir,z)=>{const c=curRange(),l=c.to-c.from,m=z?Math.round((c.from+c.to)/2):dir<0?c.from-l:c.to,f=Math.max(z?m-l:m,earliest()),t=Math.min(z?m+l:f+l,Date.now());return f<t?{from:f,to:t}:null};
@@ -536,7 +537,7 @@ function applyCustom(){const f=DT.from,t=Math.min(DT.to,Date.now()),m=customErr(
  if(m){const n=$('#rerr');if(n)setHtml(n,esc(m));return}
  HIST.range='custom';HIST.from=f;HIST.to=t;rememberRange(f,t);applyRange()}
 /* rp:end */
-function loadMeta(){hget('/huddle-router/history?view=meta').then(d=>{const k=num(d.keep_days);if(k>0){HIST.keep=k;if(!HIST.picking)renderRangeBar()}},()=>{})}
+function loadMeta(){hget('/huddle-router/history?view=meta').then(d=>{const k=num(d.keep_days);if(d.not_pruning){HIST.skip=String(d.not_pruning);HIST.keep=Infinity}else if(k>0){HIST.skip='';HIST.keep=k}else return;if(!HIST.picking)renderRangeBar()},()=>{})}
 const pricesLine=d=>d?`<div class="legendrow">Estimated from list prices. Prices retrieved ${esc(d.prices_retrieved)}; Claude prices retrieved ${esc(d.claude_prices_retrieved)}.</div>`:'';
 const priceNote=()=>liveRange()?'':pricesLine(HIST.bk);
 

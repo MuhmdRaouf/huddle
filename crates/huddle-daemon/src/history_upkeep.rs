@@ -93,17 +93,6 @@ impl FillState {
     }
 }
 
-/// `[history] keep_days` of the config file, for the dashboard; the default when the file, the
-/// table or the key is missing, the key is not a positive whole number, or the file does not
-/// parse. A prune reads it through [`prune`], which skips on the last two.
-pub fn keep_days(config_path: &Path) -> u64 {
-    std::fs::read_to_string(config_path)
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| keep_days_in(&table).ok())
-        .unwrap_or(DEFAULT_KEEP_DAYS)
-}
-
 /// Why a prune deleted nothing: the config cannot say how long rows are kept, and guessing the
 /// default would delete rows the user meant to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,19 +106,20 @@ pub enum PruneSkip {
 }
 
 impl PruneSkip {
-    /// The one log line a skipped prune writes. It names the file or the key, never their text.
-    pub fn log_line(self) -> &'static str {
+    /// The cause in plain words. It names the file, the table or the key, never their text.
+    pub fn cause(self) -> &'static str {
         match self {
-            PruneSkip::ConfigUnreadable => {
-                "huddle-router: history prune skipped: config.toml cannot be read or does not parse"
-            }
-            PruneSkip::HistoryInvalid => {
-                "huddle-router: history prune skipped: [history] in config.toml is not a table"
-            }
+            PruneSkip::ConfigUnreadable => "config.toml cannot be read or does not parse",
+            PruneSkip::HistoryInvalid => "[history] in config.toml is not a table",
             PruneSkip::KeepDaysInvalid => {
-                "huddle-router: history prune skipped: [history] keep_days in config.toml is not a positive whole number"
+                "[history] keep_days in config.toml is not a positive whole number"
             }
         }
+    }
+
+    /// The one log line a skipped prune writes.
+    pub fn log_line(self) -> String {
+        format!("huddle-router: history prune skipped: {}", self.cause())
     }
 }
 
@@ -141,10 +131,10 @@ pub enum PruneOutcome {
     Skipped(PruneSkip),
 }
 
-/// The keep time a prune may use: the default when the file, `[history]` or the key is missing;
-/// a skip when the file cannot be read or does not parse, `history` is not a table, or the key
-/// is not a positive whole number.
-fn prune_keep_days(config_path: &Path) -> Result<u64, PruneSkip> {
+/// The keep time a prune uses, which the dashboard also shows: the default when the file,
+/// `[history]` or the key is missing; a skip when the file cannot be read or does not parse,
+/// `history` is not a table, or the key is not a positive whole number.
+pub fn retention_days(config_path: &Path) -> Result<u64, PruneSkip> {
     let text = match std::fs::read_to_string(config_path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -184,7 +174,7 @@ pub fn prune(
     now_ms: u64,
     stopping: impl Fn() -> bool,
 ) -> Result<PruneOutcome, HistoryError> {
-    match prune_keep_days(config_path) {
+    match retention_days(config_path) {
         Ok(days) => History::open(db_path)?
             .prune(days, now_ms, &mut || !stopping())
             .map(PruneOutcome::Pruned),
@@ -400,16 +390,16 @@ mod tests {
     }
 
     #[test]
-    fn t5_keep_days_reads_config_toml_and_falls_back_to_90() {
+    fn t5_keep_days_reads_config_toml_and_defaults_to_90() {
         let home = TempHome::new();
         let path = home.root().join("config.toml");
-        assert_eq!(keep_days(&path), 90);
+        assert_eq!(retention_days(&path), Ok(90));
         std::fs::write(&path, "[history]\nkeep_days = 7\n").expect("write");
-        assert_eq!(keep_days(&path), 7);
+        assert_eq!(retention_days(&path), Ok(7));
         std::fs::write(&path, "[history]\nkeep_days = \"x\"\n").expect("write");
-        assert_eq!(keep_days(&path), 90);
+        assert_eq!(retention_days(&path), Err(PruneSkip::KeepDaysInvalid));
         std::fs::write(&path, "not toml [").expect("write");
-        assert_eq!(keep_days(&path), 90);
+        assert_eq!(retention_days(&path), Err(PruneSkip::ConfigUnreadable));
     }
 
     #[test]

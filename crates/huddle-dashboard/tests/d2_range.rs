@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use huddle_dashboard::history_view::{Query, Refusal, answer, empty_answer, parse};
+use huddle_dashboard::history_view::{Query, Refusal, Retention, answer, empty_answer, parse};
 use huddle_history::{History, Row};
 use huddle_testkit::temp_home::TempHome;
 use serde_json::Value;
@@ -30,7 +30,7 @@ fn history(rows: &[Row]) -> (TempHome, History) {
 }
 
 fn ask(history: &History, query: &str, keep_days: u64) -> Value {
-    let parsed = parse(query, NOW, keep_days).expect("parses");
+    let parsed = parse(query, NOW, Retention::Days(keep_days)).expect("parses");
     answer(history, &parsed, &BTreeMap::new()).expect("answers")
 }
 
@@ -103,7 +103,7 @@ fn d2_custom_range_buckets_and_clamps() {
         ),
     ] {
         assert!(
-            matches!(parse(&bad, NOW, 90), Err(Refusal::Bad(_))),
+            matches!(parse(&bad, NOW, Retention::Days(90)), Err(Refusal::Bad(_))),
             "{bad}"
         );
     }
@@ -131,15 +131,20 @@ fn d2_one_and_ninety_day_presets_parse() {
         assert_eq!(got["range"], range);
     }
     assert!(matches!(
-        parse("view=buckets&range=2d", NOW, 90),
+        parse("view=buckets&range=2d", NOW, Retention::Days(90)),
         Err(Refusal::Bad(_))
     ));
 }
 
 #[test]
 fn d2_meta_view_tells_the_page_how_much_history_is_kept() {
-    let parsed = parse("view=meta", NOW, 45).expect("parses");
-    assert!(matches!(parsed, Query::Meta { keep_days: 45 }));
+    let parsed = parse("view=meta", NOW, Retention::Days(45)).expect("parses");
+    assert!(matches!(
+        parsed,
+        Query::Meta {
+            retention: Retention::Days(45)
+        }
+    ));
     let (_home, history) = history(&[]);
     for got in [
         answer(&history, &parsed, &BTreeMap::new()).expect("answers"),
@@ -148,4 +153,32 @@ fn d2_meta_view_tells_the_page_how_much_history_is_kept() {
         assert_eq!(got["view"], "meta");
         assert_eq!(got["keep_days"], 45);
     }
+}
+
+#[test]
+fn s86_while_pruning_is_skipped_the_meta_says_why_and_no_window_is_cut() {
+    let cause = "config.toml cannot be read or does not parse";
+    let not_pruning = Retention::NotPruning(cause);
+    let (_home, history) = history(&[row(NOW - 150 * DAY), row(NOW - HOUR)]);
+
+    let meta = parse("view=meta", NOW, not_pruning).expect("parses");
+    for got in [
+        answer(&history, &meta, &BTreeMap::new()).expect("answers"),
+        empty_answer(&meta),
+    ] {
+        assert_eq!(got["not_pruning"], cause, "{got}");
+        assert!(got["keep_days"].is_null(), "{got}");
+    }
+
+    let query = format!("view=buckets&from={}&to={}", NOW - 160 * DAY, NOW);
+    let parsed = parse(&query, NOW, not_pruning).expect("parses");
+    let long = answer(&history, &parsed, &BTreeMap::new()).expect("answers");
+    assert!(long.get("clamped_from_ms").is_none(), "{long}");
+    assert_eq!(ms(&long, "from_ms"), NOW - 160 * DAY);
+    let buckets = long["buckets"].as_array().expect("buckets");
+    assert_eq!(
+        buckets.len(),
+        2,
+        "the 150-day-old row kept on disk is shown: {long}"
+    );
 }

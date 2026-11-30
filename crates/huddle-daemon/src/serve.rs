@@ -24,6 +24,7 @@ use huddle_config::providers_file::read_enabled;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::history_cache::HistoryLimit;
+use huddle_dashboard::history_view::Retention;
 use huddle_dashboard::model_list::{ModelLists, catalog_list_urls};
 use huddle_dashboard::model_pick_answer::{
     ModelPicker, PickDone, PickPath, PickResult, PickState as AnswerState,
@@ -517,9 +518,9 @@ async fn engine(
         Arc::new(move || history_upkeep::open_for_read(&db, &scan))
     };
     dashboard.text_db = huddle_history::text_path(&paths.state_dir);
-    dashboard.keep_days = {
+    dashboard.retention = {
         let config = dashboard_hosts::config_path(&paths);
-        Arc::new(move || history_upkeep::keep_days(&config))
+        Arc::new(move || dashboard_retention(&config))
     };
     // The database is created and migrated once, here, so the writer threads that open it next
     // never race to create it.
@@ -1320,6 +1321,15 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
     }
 }
 
+/// How much history the dashboard says is kept: what the next prune will use, or why it prunes
+/// none.
+fn dashboard_retention(config: &Path) -> Retention {
+    match history_upkeep::retention_days(config) {
+        Ok(days) => Retention::Days(days),
+        Err(skip) => Retention::NotPruning(skip.cause()),
+    }
+}
+
 /// One prune of the history database, off the async runtime. It ends between two steps once
 /// `stop` or `leaving` is set, so a stop or a handover never waits for a long prune; the next
 /// prune carries on. A failure, or a prune skipped over a config that cannot say the keep time,
@@ -1339,7 +1349,7 @@ async fn prune_history(
     .await;
     match pruned {
         Ok(Ok(history_upkeep::PruneOutcome::Pruned(_))) => {}
-        Ok(Ok(history_upkeep::PruneOutcome::Skipped(skip))) => log(skip.log_line().to_string()),
+        Ok(Ok(history_upkeep::PruneOutcome::Skipped(skip))) => log(skip.log_line()),
         Ok(Err(error)) => log(format!("huddle-router: history prune: {error}")),
         Err(error) => log(format!("huddle-router: history prune: {error}")),
     }
@@ -1490,6 +1500,33 @@ mod tests {
         let (_leaving, leaving) = watch::channel(false);
         prune_history(&paths, &log, stop, leaving).await;
         lines.lock().map(|lines| lines.clone()).expect("lines")
+    }
+
+    #[test]
+    fn s86_the_dashboard_says_what_the_next_prune_will_do() {
+        let home = TempHome::new();
+        let config = home.root().join("config.toml");
+        assert_eq!(dashboard_retention(&config), Retention::Days(90));
+        std::fs::write(&config, "[history]\nkeep_days = 7\n").expect("write");
+        assert_eq!(dashboard_retention(&config), Retention::Days(7));
+        std::fs::write(&config, "[history]\nkeep_days = 365\nsecret-marker = = 1\n")
+            .expect("write");
+        assert_eq!(
+            dashboard_retention(&config),
+            Retention::NotPruning("config.toml cannot be read or does not parse")
+        );
+        std::fs::write(&config, "[history]\nkeep_days = \"secret-marker\"\n").expect("write");
+        assert_eq!(
+            dashboard_retention(&config),
+            Retention::NotPruning(
+                "[history] keep_days in config.toml is not a positive whole number"
+            )
+        );
+        std::fs::write(&config, "history = 5\n").expect("write");
+        assert_eq!(
+            dashboard_retention(&config),
+            Retention::NotPruning("[history] in config.toml is not a table")
+        );
     }
 
     #[tokio::test]
