@@ -1173,11 +1173,10 @@ fn pool_key(url: &Uri, proxy: Option<&ProxyTarget>) -> Option<String> {
         return None;
     }
     let authority = url.authority()?;
-    let route = match proxy {
-        Some(proxy) => format!("{}:{}", proxy.host, proxy.port),
-        None => "direct".to_owned(),
-    };
-    Some(format!("{scheme}|{authority}|{route}"))
+    Some(match proxy {
+        Some(proxy) => format!("{scheme}|{authority}|{}:{}", proxy.host, proxy.port),
+        None => format!("{scheme}|{authority}|direct"),
+    })
 }
 
 /// The `<scheme>|<authority>|` prefix every pool key of the target's host starts with.
@@ -1212,16 +1211,14 @@ pub struct ProxyTarget {
     pub user: Option<(String, String)>,
 }
 
-/// Reads one variable: the lowercase key first, then the uppercase one; the value is trimmed and
-/// an empty one counts as unset.
-fn env_value<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
-    [name.to_ascii_lowercase(), name.to_ascii_uppercase()]
-        .into_iter()
-        .find_map(|key| {
-            env.get(&key)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
+/// Reads one variable by its two spellings, the lowercase one first; the value is trimmed and an
+/// empty one counts as unset.
+fn env_value<'a>(env: &'a Env, [lower, upper]: [&str; 2]) -> Option<&'a str> {
+    [lower, upper].into_iter().find_map(|key| {
+        env.get(key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })
 }
 
 /// True when the host is this machine: `localhost`, `::1`, or a literal address inside
@@ -1239,10 +1236,9 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// domain suffix (`corp`, `.corp`, `*.corp`); an IPv6 literal entry matches that literal and a
 /// CIDR entry matches a literal IP target inside it.
 pub fn no_proxy(host: &str, port: u16, env: &Env) -> bool {
-    let Some(list) = env_value(env, "NO_PROXY") else {
+    let Some(list) = env_value(env, ["no_proxy", "NO_PROXY"]) else {
         return false;
     };
-    let lower = host.to_ascii_lowercase();
     for entry in list
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|entry| !entry.is_empty())
@@ -1266,19 +1262,24 @@ pub fn no_proxy(host: &str, port: u16, env: &Env) -> bool {
             continue;
         }
         let starless = name.strip_prefix("*.").unwrap_or(name);
-        let exempt = starless
-            .strip_prefix('.')
-            .unwrap_or(starless)
-            .to_ascii_lowercase();
-        if lower == exempt
-            || lower
-                .strip_suffix(&exempt)
-                .is_some_and(|rest| !rest.is_empty() && rest.ends_with('.'))
-        {
+        let exempt = starless.strip_prefix('.').unwrap_or(starless);
+        if host.eq_ignore_ascii_case(exempt) || is_subdomain_of(host, exempt) {
             return true;
         }
     }
     false
+}
+
+/// True when `host` ends in `.` followed by `domain`, ignoring ASCII case.
+fn is_subdomain_of(host: &str, domain: &str) -> bool {
+    let Some(cut) = host.len().checked_sub(domain.len()) else {
+        return false;
+    };
+    cut > 0
+        && host.as_bytes()[cut - 1] == b'.'
+        && host
+            .get(cut..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(domain))
 }
 
 /// The host text and port scope of an entry that is an IPv6 literal: bare (`::1`) or bracketed
@@ -1354,23 +1355,17 @@ pub fn proxy_for(target: &Uri, env: &Env) -> Option<ProxyTarget> {
         return None;
     }
     let specific = if scheme == "https" {
-        "HTTPS_PROXY"
+        ["https_proxy", "HTTPS_PROXY"]
     } else {
-        "HTTP_PROXY"
+        ["http_proxy", "HTTP_PROXY"]
     };
-    let raw = env_value(env, specific).or_else(|| env_value(env, "ALL_PROXY"))?;
-    if names_huddle_router(raw) {
-        return None;
-    }
-    parse_proxy(raw)
+    let raw = env_value(env, specific).or_else(|| env_value(env, ["all_proxy", "ALL_PROXY"]))?;
+    parse_proxy(raw).filter(|proxy| !names_huddle_router(proxy))
 }
 
-/// True when the value names huddle-router's canonical address.
-fn names_huddle_router(raw: &str) -> bool {
-    let Some(target) = parse_proxy(raw) else {
-        return false;
-    };
-    is_loopback_host(&target.host) && target.port == DEFAULT_ROUTER_PORT
+/// True when the proxy is huddle-router's canonical address.
+fn names_huddle_router(proxy: &ProxyTarget) -> bool {
+    is_loopback_host(&proxy.host) && proxy.port == DEFAULT_ROUTER_PORT
 }
 
 /// Parses one proxy value: `http://` added when it has no scheme, port 80 when the authority has
