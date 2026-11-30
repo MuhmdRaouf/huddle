@@ -140,8 +140,9 @@ pub struct Job {
     pub base_branch: Option<String>,
     /// The folder the harness works in.
     pub dir: String,
-    /// The tree of the folder's working state when the job started; readonly jobs compare it
-    /// after the run.
+    /// The tree of the folder's working state when the job started: readonly jobs compare it
+    /// after the run, and a write job that started on uncommitted changes commits only what
+    /// differs from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_tree: Option<String>,
     /// The folder had uncommitted changes when the job started, so its diff includes them.

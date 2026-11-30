@@ -401,6 +401,114 @@ pub fn commit_all(dir: &Path, message: &str) -> Result<String, GitError> {
     head_sha(dir)
 }
 
+/// The paths whose content differs between two trees or commits, relative to the repository's
+/// top whatever the cwd or `diff.relative` say, sorted:
+/// `diff --name-only -z --no-renames --no-relative --end-of-options <from> <to> --`.
+pub fn changed_between(dir: &Path, from: &str, to: &str) -> Result<Vec<String>, GitError> {
+    let names = run(
+        dir,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-relative",
+            "--end-of-options",
+            from,
+            to,
+            "--",
+        ],
+    )?;
+    let mut paths = split_nul(&names);
+    paths.sort();
+    Ok(paths)
+}
+
+/// Stages exactly `paths` (new, changed or deleted; relative to the repository's top) and
+/// commits only them with `commit --only`, the message on stdin; every other path, staged or not,
+/// stays as it is. Each path is a `:(top,literal)` pathspec, so neither the cwd nor a glob
+/// character changes what it names, and the user's hooks see no pathspec setting. `add` gets only
+/// the paths git can still match (in the folder or the index): a path the job removed with
+/// `git rm` or `git mv` is gone from both, and `commit --only` takes its staged removal from
+/// HEAD. A failure names the step and the number of paths, never each path. Hooks run. Returns
+/// HEAD sha.
+pub fn commit_paths(dir: &Path, paths: &[String], message: &str) -> Result<String, GitError> {
+    let specs: Vec<String> = paths
+        .iter()
+        .map(|path| format!(":(top,literal){path}"))
+        .collect();
+    let top = root(dir)?;
+    let mut listed = vec!["ls-files", "-z", "--cached", "--full-name", "--"];
+    listed.extend(specs.iter().map(String::as_str));
+    let out = run_counted(dir, &listed, None, "ls-files --cached", specs.len())?;
+    let indexed = split_nul(&out.stdout);
+    let matchable: Vec<&str> = paths
+        .iter()
+        .zip(&specs)
+        .filter(|(path, _)| {
+            top.join(path.as_str()).symlink_metadata().is_ok() || indexed.contains(path)
+        })
+        .map(|(_, spec)| spec.as_str())
+        .collect();
+    if !matchable.is_empty() {
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(matchable.iter().copied());
+        run_counted(dir, &add, None, "add -A", matchable.len())?;
+    }
+    let mut commit = vec![
+        "commit",
+        "--quiet",
+        "--cleanup=whitespace",
+        "--only",
+        "--file=-",
+        "--",
+    ];
+    commit.extend(specs.iter().map(String::as_str));
+    run_counted(dir, &commit, Some(message), "commit --only", specs.len())?;
+    head_sha(dir)
+}
+
+/// What an error shows for a git step over many paths: the step, then "-- (N paths)".
+fn counted(step: &str, paths: usize) -> String {
+    format!("{step} -- ({paths} paths)")
+}
+
+/// run_raw for a step over many paths. A git that cannot start (an argument list past the
+/// system limit) or exits non-zero names the step and the count, never each path.
+fn run_counted(
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&str>,
+    step: &str,
+    paths: usize,
+) -> Result<GitOutput, GitError> {
+    let named = counted(step, paths);
+    let out = run_raw(dir, args, stdin, &[]).map_err(|error| match error {
+        GitError::Failed { stderr, .. } => GitError::Failed {
+            command: format!("git {named}"),
+            stderr,
+        },
+        other => other,
+    })?;
+    if out.ok {
+        Ok(out)
+    } else {
+        Err(failure(&out, dir, &[named.as_str()]))
+    }
+}
+
+/// True when the repository still holds `sha` as a tree (a commit names its tree too).
+pub fn has_tree(dir: &Path, sha: &str) -> bool {
+    let spec = format!("{sha}^{{tree}}");
+    run_raw(
+        dir,
+        &["cat-file", "-e", "--end-of-options", &spec],
+        None,
+        &[],
+    )
+    .is_ok_and(|out| out.ok)
+}
+
 /// NUL-split text, dropping one trailing terminator; empty text is an empty list.
 pub fn split_nul(text: &str) -> Vec<String> {
     let mut records: Vec<String> = text.split('\0').map(str::to_string).collect();

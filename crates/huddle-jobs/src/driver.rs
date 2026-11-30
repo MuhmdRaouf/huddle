@@ -120,8 +120,11 @@ pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), Dri
     })?;
     let base_branch = git::current_branch(&dir).map_err(DriveError::Git)?;
     let dirty_at_start = !git::dirty_paths(&dir).map_err(DriveError::Git)?.is_empty();
+    // A readonly job compares its folder after the run; a write job that starts on uncommitted
+    // work keeps the start so accept can tell the user's changes from the job's.
     let start_tree = match input.access {
         Access::Readonly => Some(git::snapshot_tree(&dir).map_err(DriveError::Git)?),
+        Access::Write if dirty_at_start => Some(git::snapshot_tree(&dir).map_err(DriveError::Git)?),
         Access::Exec | Access::Write => None,
     };
     let store = JobStore::for_repo(paths, &root);

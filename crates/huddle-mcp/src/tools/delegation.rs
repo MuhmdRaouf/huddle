@@ -408,6 +408,9 @@ fn accept_failed(id: &str, error: &AcceptError) -> ToolError {
         AcceptError::Checks(_) => format!(
             "{error}\nthe job still awaits review: fix it, or return it with feedback (huddle_result {id}, action \"return\")."
         ),
+        AcceptError::MixedChanges { .. } | AcceptError::NoStartSnapshot { .. } => {
+            format!("{error}\nFrom here: huddle_result {id}, action \"accept_no_commit\".")
+        }
         _ => error.to_string(),
     }
 }

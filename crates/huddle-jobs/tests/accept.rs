@@ -96,7 +96,7 @@ fn t3_accept_commits_in_a_linked_worktree_the_session_made() {
 }
 
 #[test]
-fn a_dirty_file_the_job_did_not_name_is_committed_with_the_rest() {
+fn after_a_clean_start_a_file_the_job_did_not_name_is_committed_with_the_rest() {
     let r = rig();
     let (store, _) = ready_job(&r, "j5");
     write(&r.repo, "other.txt", "from job\n");
@@ -188,4 +188,225 @@ fn accept_takes_a_unique_id_prefix() {
     write(&r.repo, "a.txt", "changed\n");
     let outcome = accept(&store, "261109-a").unwrap();
     assert_eq!(outcome.job.id, "261109-abcdef");
+}
+
+/// A write job submitted on the folder as it is now, then moved to awaiting review as a
+/// finished run would leave it.
+fn submitted_ready(r: &Rig, id: &str) -> (JobStore, Job) {
+    submitted_ready_in(r, id, &r.repo)
+}
+
+/// As `submitted_ready`, in `dir`.
+fn submitted_ready_in(r: &Rig, id: &str, dir: &std::path::Path) -> (JobStore, Job) {
+    let input = huddle_jobs::driver::SubmitInput {
+        id: id.into(),
+        harness: "opencode".into(),
+        task: "Do the thing".into(),
+        access: Access::Write,
+        effort: None,
+        dir: dir.to_path_buf(),
+    };
+    let (store, mut job) = huddle_jobs::driver::submit(&r.paths, &input).unwrap();
+    job.state = JobState::AwaitingReview;
+    let job = store.update(&job).unwrap();
+    (store, job)
+}
+
+#[test]
+fn s04_a_dirty_start_commits_only_the_jobs_files() {
+    let r = rig();
+    write(&r.repo, "a.txt", "the user's half-done edit\n");
+    write(&r.repo, "scratch.sh", "echo mine\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a01");
+    write(&r.repo, "job.txt", "from the job\n");
+    let outcome = accept(&store, &job.id).unwrap();
+    assert!(outcome.commit.is_some());
+    assert_eq!(
+        run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "job.txt"
+    );
+    assert_eq!(
+        support::read(&r.repo, "a.txt"),
+        "the user's half-done edit\n"
+    );
+    assert_eq!(
+        run(&r.repo, &["status", "--porcelain"]),
+        "M a.txt\n?? scratch.sh",
+        "the user's work stays uncommitted and unstaged"
+    );
+}
+
+#[test]
+fn s04_a_file_with_the_users_and_the_jobs_edits_is_refused_and_nothing_staged() {
+    let r = rig();
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a02");
+    write(&r.repo, "a.txt", "the user's edit\nand the job's\n");
+    write(&r.repo, "job.txt", "from the job\n");
+    let head = git::head_sha(&r.repo).unwrap();
+    let error = accept(&store, &job.id).unwrap_err().to_string();
+    assert!(error.contains("a.txt"), "{error}");
+    assert!(!error.contains("job.txt"), "{error}");
+    assert!(error.contains("--accept --no-commit"), "{error}");
+    assert_eq!(git::head_sha(&r.repo).unwrap(), head);
+    assert_eq!(run(&r.repo, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(store.get(&job.id).unwrap().state, JobState::AwaitingReview);
+}
+
+#[test]
+fn s04_a_clean_start_commits_every_change_as_before() {
+    let r = rig();
+    let (store, job) = submitted_ready(&r, "261130-s04a03");
+    write(&r.repo, "a.txt", "changed\n");
+    write(&r.repo, "new.txt", "new\n");
+    accept(&store, &job.id).unwrap();
+    assert_eq!(run(&r.repo, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn s04_a_dirty_start_in_a_subfolder_commits_only_the_jobs_files() {
+    let r = rig();
+    write(&r.repo, "docs/README.md", "docs\n");
+    run(&r.repo, &["add", "-A"]);
+    run(&r.repo, &["commit", "-q", "-m", "docs"]);
+    write(&r.repo, "docs/README.md", "the user's docs edit\n");
+    let (store, job) = submitted_ready_in(&r, "261130-s04a04", &r.repo.join("docs"));
+    write(&r.repo, "README.md", "the job's edit\n");
+    write(&r.repo, "docs/job.txt", "from the job\n");
+    accept(&store, &job.id).unwrap();
+    assert_eq!(
+        run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "README.md\ndocs/job.txt"
+    );
+    assert_eq!(run(&r.repo, &["status", "--porcelain"]), "M docs/README.md");
+}
+
+#[test]
+fn s04_commit_hooks_do_not_see_literal_pathspecs() {
+    let r = rig();
+    let hooks = r.home.root().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let seen = r.home.root().join("hook-saw");
+    write_executable(
+        &hooks.join("pre-commit"),
+        &format!(
+            "#!/bin/sh\nprintf %s \"${{GIT_LITERAL_PATHSPECS:-unset}}\" > '{}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    run(
+        &r.repo,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a05");
+    write(&r.repo, "job.txt", "from the job\n");
+    accept(&store, &job.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "unset");
+}
+
+#[test]
+fn s04_a_dirty_start_job_that_deletes_a_file_commits_the_deletion() {
+    let r = rig();
+    write(&r.repo, "gone.txt", "tracked\n");
+    run(&r.repo, &["add", "-A"]);
+    run(&r.repo, &["commit", "-q", "-m", "gone"]);
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a06");
+    std::fs::remove_file(r.repo.join("gone.txt")).unwrap();
+    accept(&store, &job.id).unwrap();
+    assert_eq!(
+        run(&r.repo, &["show", "--name-status", "--format=", "HEAD"]),
+        "D\tgone.txt"
+    );
+    assert_eq!(run(&r.repo, &["status", "--porcelain"]), "M a.txt");
+}
+
+#[test]
+fn s04_a_path_the_user_staged_stays_staged_and_out_of_the_commit() {
+    let r = rig();
+    write(&r.repo, "u.txt", "the user's staged file\n");
+    run(&r.repo, &["add", "u.txt"]);
+    let (store, job) = submitted_ready(&r, "261130-s04a07");
+    write(&r.repo, "job.txt", "from the job\n");
+    accept(&store, &job.id).unwrap();
+    assert_eq!(
+        run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
+        "job.txt"
+    );
+    assert_eq!(run(&r.repo, &["diff", "--cached", "--name-only"]), "u.txt");
+}
+
+#[test]
+fn s04_a_start_snapshot_git_no_longer_has_points_to_no_commit() {
+    let r = rig();
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, mut job) = submitted_ready(&r, "261130-s04a08");
+    job.start_tree = Some("1111111111111111111111111111111111111111".into());
+    let job = store.update(&job).unwrap();
+    write(&r.repo, "job.txt", "from the job\n");
+    let head = git::head_sha(&r.repo).unwrap();
+    let error = accept(&store, &job.id).unwrap_err().to_string();
+    assert!(error.contains("--accept --no-commit"), "{error}");
+    assert_eq!(git::head_sha(&r.repo).unwrap(), head);
+}
+
+#[test]
+fn s04_a_dirty_start_job_that_git_rms_and_git_mvs_commits_both() {
+    let r = rig();
+    write(&r.repo, "gone.txt", "tracked\n");
+    write(&r.repo, "old.txt", "moving\n");
+    run(&r.repo, &["add", "-A"]);
+    run(&r.repo, &["commit", "-q", "-m", "two files"]);
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a09");
+    run(&r.repo, &["rm", "-q", "gone.txt"]);
+    run(&r.repo, &["mv", "old.txt", "new.txt"]);
+    accept(&store, &job.id).unwrap();
+    assert_eq!(
+        run(
+            &r.repo,
+            &["show", "--name-status", "--no-renames", "--format=", "HEAD"]
+        ),
+        "D\tgone.txt\nA\tnew.txt\nD\told.txt"
+    );
+    assert_eq!(run(&r.repo, &["status", "--porcelain"]), "M a.txt");
+}
+
+#[test]
+fn s04_a_refused_commit_over_many_paths_names_their_count_not_each_path() {
+    let r = rig();
+    let hooks = r.home.root().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    write_executable(&hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+    run(
+        &r.repo,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    write(&r.repo, "a.txt", "the user's edit\n");
+    let (store, job) = submitted_ready(&r, "261130-s04a10");
+    for n in 0..200 {
+        write(&r.repo, &format!("gen/file-{n:03}.txt"), "generated\n");
+    }
+    let error = accept(&store, &job.id).unwrap_err();
+    let AcceptError::Git(GitError::Failed { command, .. }) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(command.starts_with("git commit"), "{command}");
+    assert!(command.contains("(200 paths)"), "{command}");
+    assert!(command.len() < 200, "{} chars", command.len());
+}
+
+#[test]
+fn s04_a_refusal_over_many_mixed_files_names_ten_and_counts_the_rest() {
+    let error = AcceptError::MixedChanges {
+        id: "261130-s04a11".into(),
+        paths: (0..50).map(|n| format!("gen/file-{n:02}.txt")).collect(),
+    }
+    .to_string();
+    assert!(error.contains("gen/file-09.txt"), "{error}");
+    assert!(!error.contains("gen/file-10.txt"), "{error}");
+    assert!(error.contains("and 40 more"), "{error}");
+    assert!(error.contains("--accept --no-commit"), "{error}");
 }

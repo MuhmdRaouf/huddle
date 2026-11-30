@@ -149,3 +149,22 @@ fn the_git_command_clears_location_variables_and_forces_the_c_locale() {
         .collect();
     assert_eq!(args, vec!["-c", "core.quotepath=off", "status"]);
 }
+
+#[test]
+fn s04_a_path_list_past_the_argument_limit_names_its_count_not_each_path() {
+    let r = rig();
+    let long = "x".repeat(96);
+    let paths: Vec<String> = (0..100_000)
+        .map(|n| format!("gen/{long}/file-{n:06}.txt"))
+        .collect();
+    let error = git::commit_paths(&r.repo, &paths, "msg").unwrap_err();
+    let GitError::Failed { command, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        command.contains("(100000 paths)"),
+        "{} chars",
+        command.len()
+    );
+    assert!(command.len() < 200, "{} chars", command.len());
+}

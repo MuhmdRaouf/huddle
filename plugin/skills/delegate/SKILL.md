@@ -26,5 +26,5 @@ Rules:
 6. When the change must keep tests green, run the job with --gate, and --setup when the folder needs installing first. Use --scope and --forbid when the task has limits.
 7. A verdict is what huddle measured, not what the harness claims. `gate_fail` and `scope_violation` do not stop an accept: read the output, then return the job with it as feedback, or accept it and say why.
 8. Accept re-runs the job's setup and gates in the folder. If they fail, nothing was committed: return the job or cancel it. Accept commits on the branch checked out in the folder and refuses when it is no longer the branch the job started on.
-9. A job that touches a folder with uncommitted changes says so in its report: its diff includes them.
+9. A job that touches a folder with uncommitted changes says so in its report: its diff includes them. Accept commits only the files the job changed and leaves the user's own changes uncommitted; when a file holds both, accept refuses before staging anything: use `--accept --no-commit` and tell the user to commit it.
 10. A readonly job that changes any file fails; the folder is left as it is.

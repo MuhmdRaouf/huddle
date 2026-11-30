@@ -106,6 +106,10 @@ fn accept_failed(id: &str, error: &AcceptError) -> i32 {
             );
             5
         }
+        AcceptError::MixedChanges { .. } | AcceptError::NoStartSnapshot { .. } => {
+            let _ = writeln!(stderr, "huddle: {error}");
+            5
+        }
         AcceptError::Git(GitError::WrongBranch { .. }) => {
             let _ = writeln!(stderr, "huddle: {error}");
             5

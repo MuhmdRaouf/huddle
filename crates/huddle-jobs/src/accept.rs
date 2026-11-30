@@ -29,6 +29,16 @@ pub enum AcceptError {
     Git(GitError),
     /// The job's checks did not pass in its folder; the text names what failed.
     Checks(String),
+    /// Files the job changed also hold changes the user had before it started.
+    MixedChanges {
+        id: String,
+        paths: Vec<String>,
+    },
+    /// The folder had uncommitted changes at start and their snapshot is missing: the job kept
+    /// none, or git no longer has it.
+    NoStartSnapshot {
+        id: String,
+    },
 }
 
 impl fmt::Display for AcceptError {
@@ -44,11 +54,37 @@ impl fmt::Display for AcceptError {
             AcceptError::Store(error) => write!(f, "{error}"),
             AcceptError::Git(error) => write!(f, "{error}"),
             AcceptError::Checks(text) => write!(f, "{text}"),
+            AcceptError::MixedChanges { id, paths } => write!(
+                f,
+                "these files hold the job's changes and uncommitted changes you had before it \
+                 started: {}. Nothing was staged or committed. Take the change with \
+                 /huddle:result {id} --accept --no-commit and commit what you want yourself.",
+                named_paths(paths)
+            ),
+            AcceptError::NoStartSnapshot { id } => write!(
+                f,
+                "the folder had uncommitted changes when job {id} started and huddle no longer \
+                 has their snapshot, so it cannot tell them from the job's. Nothing was staged or \
+                 committed. Take the change with \
+                 /huddle:result {id} --accept --no-commit and commit what you want yourself."
+            ),
         }
     }
 }
 
 impl std::error::Error for AcceptError {}
+
+/// How many paths an error names one by one; the rest are counted.
+const NAMED_PATHS: usize = 10;
+
+/// The first NAMED_PATHS paths, comma-separated, then "and N more" for the rest.
+fn named_paths(paths: &[String]) -> String {
+    let named = paths[..paths.len().min(NAMED_PATHS)].join(", ");
+    match paths.len().saturating_sub(NAMED_PATHS) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
 
 impl From<StoreError> for AcceptError {
     fn from(error: StoreError) -> Self {
@@ -62,8 +98,10 @@ impl From<GitError> for AcceptError {
     }
 }
 
-/// Accepts a job awaiting review: its setup and gates run in its folder, the folder's change is committed
-/// on the branch checked out there, and the decision is recorded. `id` is a full id or a unique
+/// Accepts a job awaiting review: its setup and gates run in its folder, the job's change is committed
+/// on the branch checked out there, and the decision is recorded. A folder that had uncommitted
+/// changes at start commits only the paths the job changed; the user's own work stays
+/// uncommitted and unstaged, and a file holding both is refused before anything is staged. `id` is a full id or a unique
 /// prefix. Nothing changed: no commit.
 pub fn accept(store: &JobStore, id: &str) -> Result<AcceptOutcome, AcceptError> {
     let job = open_job(store, id)?;
@@ -151,19 +189,56 @@ fn refuse_moved_branch(job: &Job) -> Result<(), AcceptError> {
     Ok(())
 }
 
-/// Commits whatever the folder holds that is not yet committed and returns the commit; nothing
-/// to commit gives None. The message is the task title and, when the last attempt reported one,
-/// its summary. Nothing else signs the work.
+/// Commits the job's change and returns the commit; nothing to commit gives None. A clean start
+/// commits whatever the folder holds; a dirty start commits only the paths that differ from the
+/// start snapshot, and refuses when one of them also differs between the base and the start.
 fn commit_pending(job: &Job) -> Result<Option<String>, AcceptError> {
     let dir = Path::new(&job.dir);
-    let changes = git::changes(dir, "HEAD")?;
-    if changes.added.is_empty()
-        && changes.modified.is_empty()
-        && changes.deleted.is_empty()
-        && changes.untracked.is_empty()
-    {
+    if !job.dirty_at_start {
+        let changes = git::changes(dir, "HEAD")?;
+        if changes.added.is_empty()
+            && changes.modified.is_empty()
+            && changes.deleted.is_empty()
+            && changes.untracked.is_empty()
+        {
+            return Ok(None);
+        }
+        return Ok(Some(git::commit_all(dir, &commit_message(job))?));
+    }
+    let Some(start) = job
+        .start_tree
+        .as_deref()
+        .filter(|start| git::has_tree(dir, start))
+    else {
+        return Err(AcceptError::NoStartSnapshot { id: job.id.clone() });
+    };
+    let now = git::snapshot_tree(dir)?;
+    let job_paths = git::changed_between(dir, start, &now)?;
+    if job_paths.is_empty() {
         return Ok(None);
     }
+    let user_paths = git::changed_between(dir, &job.base_sha, start)?;
+    let mixed: Vec<String> = job_paths
+        .iter()
+        .filter(|path| user_paths.binary_search(path).is_ok())
+        .cloned()
+        .collect();
+    if !mixed.is_empty() {
+        return Err(AcceptError::MixedChanges {
+            id: job.id.clone(),
+            paths: mixed,
+        });
+    }
+    Ok(Some(git::commit_paths(
+        dir,
+        &job_paths,
+        &commit_message(job),
+    )?))
+}
+
+/// The task title and, when the last attempt reported one, its summary. Nothing else signs the
+/// work.
+fn commit_message(job: &Job) -> String {
     let mut message = job.title.clone();
     if let Some(summary) = job
         .last_attempt()
@@ -175,5 +250,5 @@ fn commit_pending(job: &Job) -> Result<Option<String>, AcceptError> {
         message.push_str(summary);
     }
     message.push('\n');
-    Ok(Some(git::commit_all(dir, &message)?))
+    message
 }

@@ -1364,3 +1364,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s80_a_log_older_than_the_wide_window_drops_its_cursor
 - **Rule:** every fill drops the place of a log last modified before the 30-day wide window, or
   gone: no fill reads such a log again.
+
+## 2026-11-30, accept could commit the user's own uncommitted work
+
+- **What happened:** the read-only sweep found that `/huddle:result <id> --accept` committed
+  everything in the folder, so half-done edits or an untracked file the user had before
+  `/huddle:run` (an un-ignored `.env`, a scratch script) landed in a commit under the job's title.
+- **Cause:** a job runs in the caller's folder; `submit` only noted `dirty_at_start`, and accept
+  ran `git add -A` and committed the whole working tree.
+- **Guard:** crates/huddle-jobs/tests/accept.rs:s04_a_dirty_start_commits_only_the_jobs_files,
+  crates/huddle-jobs/tests/accept.rs:s04_a_file_with_the_users_and_the_jobs_edits_is_refused_and_nothing_staged,
+  crates/huddle-jobs/tests/accept.rs:s04_a_dirty_start_in_a_subfolder_commits_only_the_jobs_files
+- **Rule:** a write job that starts on uncommitted changes keeps a snapshot of the folder; accept
+  commits only the paths that differ from it, named from the repository's top as
+  `:(top,literal)` pathspecs, and refuses before staging anything when a file holds both the
+  user's changes and the job's.

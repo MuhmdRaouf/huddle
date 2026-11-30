@@ -166,7 +166,12 @@ names the rest; the dashboard's Harnesses page shows the same two groups.
 2. `/huddle:status` lists the jobs; a job whose driver died shows as dead.
 3. `/huddle:result <job-id> --diff` shows the report and the change.
 4. `--accept` lands it as a commit (`--no-commit` leaves it in the working
-   tree), or `--return "<feedback>"` sends it back for another attempt.
+   tree), or `--return "<feedback>"` sends it back for another attempt. When the
+   folder had uncommitted changes before the job started, the commit holds only
+   the files the job changed: your own changes stay uncommitted and unstaged. A
+   file that holds both is refused before anything is staged; take it with
+   `--accept --no-commit` and commit it yourself. Edits you make while the job
+   runs count as the job's.
 5. `/huddle:cancel <job-id>` stops it and leaves the folder as it is.
 
 The harness edits the folder directly, and a second write job in the same folder
