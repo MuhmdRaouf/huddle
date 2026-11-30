@@ -255,3 +255,64 @@ fn json_prints_the_job() {
     let parsed: serde_json::Value = serde_json::from_str(&out_text(&out)).unwrap();
     assert_eq!(parsed["id"], "261109-res011");
 }
+
+#[test]
+fn s05_a_return_finds_the_harness_on_the_login_shells_path() {
+    use huddle_testkit::fake_harness::{FakeHarness, Mode};
+    let r = rig();
+    let fake = FakeHarness::install(
+        &r.home,
+        "opencode",
+        Mode::Jsonl {
+            session: "s1".to_string(),
+            text: r#"{"summary":"Renamed","files":[],"open_items":[]}"#.to_string(),
+        },
+        0,
+        "",
+    )
+    .unwrap();
+    let harness_dir = fake.path().parent().unwrap().to_path_buf();
+    let shell = r.home.root().join("login-shell");
+    huddle_testkit::script::write_executable(
+        &shell,
+        &format!(
+            "#!/bin/sh\nprintf %s '{}:/usr/bin:/bin'\n",
+            harness_dir.display()
+        ),
+    )
+    .unwrap();
+    let (store, _job) = ready_job(&r, "261130-s05r01", None);
+    let out = r
+        .home
+        .command(env!("CARGO_BIN_EXE_huddle"))
+        .args([
+            "result",
+            "261130-s05r01",
+            "--return",
+            "Also rename the tests.",
+        ])
+        .current_dir(&r.repo)
+        .env("SHELL", &shell)
+        .output()
+        .expect("run huddle");
+    assert!(out.status.success(), "{}", err_text(&out));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let job = loop {
+        let job = store.get("261130-s05r01").unwrap();
+        if !job.state.is_active() {
+            break job;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the driver never ended the job"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    wait_drivers_done(r.home.root());
+    assert_eq!(
+        job.state,
+        JobState::AwaitingReview,
+        "the returned attempt found no harness: {:?}",
+        job.failure
+    );
+}

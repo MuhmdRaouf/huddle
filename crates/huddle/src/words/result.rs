@@ -5,6 +5,7 @@ use std::io::Write;
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
+use huddle_harness::search_path::{read_login_path, with_search_path};
 use huddle_jobs::accept::{self, AcceptError};
 use huddle_jobs::checks;
 use huddle_jobs::checks_render;
@@ -152,7 +153,9 @@ fn return_to_harness(store: &JobStore, id: &str, feedback: &str, json: bool, env
         Ok(exe) => exe,
         Err(error) => return cannot_start(&job.id, &error.to_string()),
     };
-    if let Err(error) = driver::spawn_driver(&exe, &store.job_dir(&job.id), env) {
+    // The driver searches the login shell's PATH, as the first attempt's did.
+    let harness_env = with_search_path(env, read_login_path(env).as_deref());
+    if let Err(error) = driver::spawn_driver(&exe, &store.job_dir(&job.id), &harness_env) {
         return cannot_start(&job.id, &format!("{error:?}"));
     }
     if json {
