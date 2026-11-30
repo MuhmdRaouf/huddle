@@ -15,6 +15,7 @@ use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_harness::env::harness_env;
+use huddle_harness::resolve::{Resolved, resolve_at};
 use huddle_harness::runner::{self, Outcome, RunCtx};
 use huddle_harness::table::{
     Access as HarnessAccess, Brief, Entry, ExitInfo, SessionOwner, SessionRef,
@@ -266,6 +267,30 @@ fn write_driver_record(job_dir: &Path) -> Result<(), DriveError> {
         .map_err(|err| DriveError::Io(err.to_string()))
 }
 
+/// `<job dir>/binary`: the harness binary the launch's readiness check chose, for the first
+/// attempt's driver; the driver takes it once, so a returned attempt chooses again.
+fn chosen_binary_path(job_dir: &Path) -> PathBuf {
+    job_dir.join("binary")
+}
+
+/// Notes the binary the launch's readiness check chose, for the driver (mode 0600).
+pub fn write_chosen_binary(job_dir: &Path, binary: &Path) -> std::io::Result<()> {
+    huddle_config::atomic::write_atomic(
+        &chosen_binary_path(job_dir),
+        binary.to_string_lossy().as_bytes(),
+        0o600,
+    )
+}
+
+/// The binary the launch chose, removed as it is read; None when there is no note or the path no
+/// longer starts as this entry's binary.
+fn take_chosen_binary(job_dir: &Path, entry: &Entry, env: &Env) -> Option<Resolved> {
+    let path = chosen_binary_path(job_dir);
+    let text = fs::read_to_string(&path).ok();
+    let _ = fs::remove_file(&path);
+    resolve_at(entry, env, PathBuf::from(text?.trim_end())).ok()
+}
+
 /// One run's result and the pieces the attempt keeps from it.
 struct Turn {
     run: Result<Outcome, String>,
@@ -348,6 +373,7 @@ fn run_with_stop_watch(
     };
     let mut ctx = RunCtx::new(env, cwd.to_path_buf(), log_dir.to_path_buf());
     ctx.on_spawn = Some(&on_spawn);
+    ctx.binary = take_chosen_binary(job_dir, entry, env);
     thread::scope(|scope| {
         let watcher = scope.spawn(|| watch_stop_file(&stop_file, &slot, &done));
         let run = runner::run_turn(entry, brief, &ctx);
@@ -523,6 +549,7 @@ fn clear_run_files(job_dir: &Path) {
     let _ = fs::remove_file(job_dir.join("stop"));
     let _ = fs::remove_file(liveness::driver_record_path(job_dir));
     let _ = fs::remove_file(liveness::harness_record_path(job_dir));
+    let _ = fs::remove_file(chosen_binary_path(job_dir));
 }
 
 /// The attempt's outcome from the run's exit alone: a forced stop or timeout wins, then the

@@ -73,7 +73,7 @@ pub fn launch(
     request: LaunchRequest,
     on_submitted: impl FnOnce(&Job),
 ) -> Result<Launched, LaunchError> {
-    preflight::check_run(paths, env, &request.harness, access_word(request.access))
+    let binary = preflight::check_run(paths, env, &request.harness, access_word(request.access))
         .map_err(LaunchError::Preflight)?;
     let input = SubmitInput {
         id: new_job_id(now_ms()).map_err(LaunchError::Id)?,
@@ -88,6 +88,8 @@ pub fn launch(
         checks::write_checks(&store.job_dir(&job.id), &request.checks)
             .map_err(LaunchError::Checks)?;
     }
+    // Best effort: without the note the driver chooses the binary itself, one probe later.
+    let _ = driver::write_chosen_binary(&store.job_dir(&job.id), &binary);
     on_submitted(&job);
     driver::spawn_driver(exe, &store.job_dir(&job.id), env).map_err(|error| {
         LaunchError::Spawn {

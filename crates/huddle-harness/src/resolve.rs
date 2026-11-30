@@ -87,6 +87,12 @@ pub fn resolve(entry: &Entry, env: &Env) -> Result<Resolved, ResolveError> {
     resolved_from(binary, env, candidate)
 }
 
+/// How the binary another `locate` already chose (its `Resolved::path`) starts, without asking
+/// it for its version again.
+pub fn resolve_at(entry: &Entry, env: &Env, path: PathBuf) -> Result<Resolved, ResolveError> {
+    resolved_from(&entry.binary, env, path)
+}
+
 /// How a candidate found by one of the scans below starts.
 pub(crate) fn resolved_from(
     binary: &Binary,

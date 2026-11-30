@@ -7,8 +7,9 @@ use std::fmt;
 
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_harness::check::check_entry;
+use huddle_harness::locate::{Located, locate};
 use huddle_harness::user_entries::all_entries;
+use std::path::PathBuf;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreflightError {
@@ -55,13 +56,15 @@ impl fmt::Display for PreflightError {
 
 /// Passes when `harness` can run with `access` (`readonly`, `exec` or `write`) here and now.
 /// The binary is the only readiness gate: a version probe can fail on a harness that still
-/// works a turn, and the attempt then carries the harness's own error.
+/// works a turn, and the attempt then carries the harness's own error. Answers the binary
+/// `locate` chose (its `Resolved::path`), so the job's driver need not ask it for its version
+/// again.
 pub fn check_run(
     paths: &Paths,
     env: &Env,
     harness: &str,
     access: &str,
-) -> Result<(), PreflightError> {
+) -> Result<PathBuf, PreflightError> {
     let entries = all_entries(&paths.config_dir.join("harnesses.toml"))
         .map_err(|error| PreflightError::Table(error.to_string()))?;
     let entry = entries
@@ -81,16 +84,13 @@ pub fn check_run(
             supported,
         });
     }
-    let report = check_entry(entry, env, None);
-    match report
-        .checks
-        .iter()
-        .find(|line| !line.ok && line.name == "binary")
-    {
-        Some(line) => Err(PreflightError::NotReady {
-            harness: harness.to_string(),
-            detail: line.detail.clone(),
-        }),
-        None => Ok(()),
-    }
+    let detail = match locate(entry, env) {
+        Located::Chosen { resolved, .. } => return Ok(resolved.path),
+        Located::NotInstalled { name } => format!("{name} is not installed"),
+        Located::Unusable(error) => error.to_string(),
+    };
+    Err(PreflightError::NotReady {
+        harness: harness.to_string(),
+        detail,
+    })
 }

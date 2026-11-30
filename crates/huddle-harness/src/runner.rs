@@ -53,6 +53,8 @@ pub struct RunCtx<'a> {
     /// Called once, right after the process starts, with its group-leader pid and a stop handle.
     pub on_spawn: Option<&'a (dyn Fn(u32, StopHandle) + 'a)>,
     pub on_event: Option<&'a (dyn Fn(&RunEvent) + 'a)>,
+    /// The binary a readiness check already chose for this turn; None: `locate` chooses it.
+    pub binary: Option<Resolved>,
 }
 
 impl<'a> RunCtx<'a> {
@@ -66,6 +68,7 @@ impl<'a> RunCtx<'a> {
             timeout: Some(Duration::from_millis(7_200_000)),
             on_spawn: None,
             on_event: None,
+            binary: None,
         }
     }
 }
@@ -109,17 +112,20 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// Runs one turn of `entry` on its wire. The binary is the one the readiness check chooses
-/// (`locate`, which costs one `--version` run per turn); a harness that is not installed never
-/// starts. The process starts in its own group, and the turn ends when the process does: a file
+/// Runs one turn of `entry` on its wire. The binary is `ctx.binary` when the caller's readiness
+/// check already chose it, else the one `locate` chooses (one `--version` run); a harness that is
+/// not installed never starts. The process starts in its own group, and the turn ends when the process does: a file
 /// wire reads stdout once; an RPC wire talks until the session settles and closes stdin.
 pub fn run_turn(entry: &Entry, brief: &Brief, ctx: &RunCtx) -> Result<Outcome, RunError> {
-    let resolved = match locate(entry, ctx.env) {
-        Located::Chosen { resolved, .. } => resolved,
-        Located::NotInstalled { name } => {
-            return Err(RunError::Resolve(ResolveError::NotOnPath { name }));
-        }
-        Located::Unusable(error) => return Err(RunError::Resolve(error)),
+    let resolved = match &ctx.binary {
+        Some(resolved) => resolved.clone(),
+        None => match locate(entry, ctx.env) {
+            Located::Chosen { resolved, .. } => resolved,
+            Located::NotInstalled { name } => {
+                return Err(RunError::Resolve(ResolveError::NotOnPath { name }));
+            }
+            Located::Unusable(error) => return Err(RunError::Resolve(error)),
+        },
     };
     create_dir(&ctx.log_dir, DIR_MODE)
         .map_err(|err| RunError::Io(format!("cannot create {}: {err}", ctx.log_dir.display())))?;

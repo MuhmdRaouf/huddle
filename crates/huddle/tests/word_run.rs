@@ -335,3 +335,36 @@ fn s10_a_waiting_run_whose_job_record_cannot_be_read_exits_1() {
     assert_eq!(code, 1, "{err}");
     assert!(err.starts_with("huddle: "), "{err}");
 }
+
+#[test]
+fn s11_a_run_asks_the_harness_for_its_version_once() {
+    let r = rig();
+    let fake = FakeHarness::install(
+        &r.home,
+        "opencode",
+        Mode::Jsonl {
+            session: "ses_1".into(),
+            text: REPORT.into(),
+        },
+        0,
+        "",
+    )
+    .unwrap();
+    let out = huddle(
+        &r,
+        &fake.path().to_string_lossy(),
+        &["run", "opencode", "Rename", "foo"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    wait_drivers_done(r.home.root());
+    let calls = fake.calls().unwrap();
+    let probes = calls
+        .iter()
+        .filter(|call| call.argv.iter().any(|arg| arg == "--version"))
+        .count();
+    assert_eq!(probes, 1, "{} calls in all", calls.len());
+}
