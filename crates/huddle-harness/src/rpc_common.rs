@@ -2,7 +2,7 @@
 //! response shape, the command-id counter, the abort soft stop, the attempt logs, and the
 //! single-threaded connection that writes commands, decodes stdout and matches responses by id.
 
-use huddle_config::files::{DIR_MODE, create_dir};
+use huddle_config::files::{PRIVATE_DIR_MODE, create_dir};
 use huddle_procs::group::group_alive;
 use huddle_procs::stream::{InputHandle, NextLine, ProcExit, SoftStop, Streaming};
 use serde_json::Value;
@@ -418,7 +418,7 @@ fn open_append(path: &Path) -> Result<File, String> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    create_dir(parent, DIR_MODE)
+    create_dir(parent, PRIVATE_DIR_MODE)
         .map_err(|err| format!("cannot open log {}: {err}", path.display()))?;
     OpenOptions::new()
         .append(true)

@@ -368,3 +368,55 @@ fn s11_a_run_asks_the_harness_for_its_version_once() {
         .count();
     assert_eq!(probes, 1, "{} calls in all", calls.len());
 }
+
+#[test]
+fn s12_a_jobs_folder_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = rig();
+    let bin = fake(&r, REPORT, 0);
+    let out = huddle(
+        &r,
+        &bin,
+        &["run", "--gate", "true", "opencode", "Rename", "foo"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    wait_drivers_done(r.home.root());
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    let job = store.list().unwrap().into_iter().next().unwrap();
+    let mut seen = Vec::new();
+    let mut folders = vec![store.job_dir(&job.id)];
+    while let Some(dir) = folders.pop() {
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        seen.push(format!("{:o} {}", mode, dir.display()));
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                seen.push(format!("{:o} {}", mode, path.display()));
+            }
+        }
+    }
+    for name in [
+        "job.toml",
+        "checks.toml",
+        "verification-1.toml",
+        "driver.log",
+        "attempt-1",
+    ] {
+        assert!(
+            seen.iter().any(|line| line.ends_with(name)),
+            "{name} missing: {seen:#?}"
+        );
+    }
+    let open: Vec<&String> = seen
+        .iter()
+        .filter(|line| !line.starts_with("700 ") && !line.starts_with("600 "))
+        .collect();
+    assert!(open.is_empty(), "{open:#?}");
+}

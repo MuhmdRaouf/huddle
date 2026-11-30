@@ -3,12 +3,13 @@
 use crate::files;
 use crate::id::repo_slug;
 use crate::model::Job;
-use huddle_config::files::{DIR_MODE, create_dir};
+use huddle_config::files::{DIR_MODE, PRIVATE_DIR_MODE, create_dir};
 use huddle_config::paths::Paths;
 use huddle_procs::lock::{LockError, wait_lock};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -107,7 +108,9 @@ impl JobStore {
                 message: format!("job {} is not new: version {}", job.id, job.version),
             });
         }
-        mkdir_private(&self.root)?;
+        create_dir(&self.root, DIR_MODE).map_err(|err| StoreError::Io {
+            message: format!("{}: {}", self.root.display(), err),
+        })?;
         let dir = self.job_dir(&job.id);
         mkdir_private(&dir)?;
         if dir.join(RECORD).exists() {
@@ -233,9 +236,12 @@ impl JobStore {
         }
     }
 
-    /// job.toml: 0600, atomic.
+    /// job.toml: 0600, atomic. The job's folder is made 0700 first, so a folder an older
+    /// version left open is tightened on its next write.
     fn write_record(&self, job: &Job) -> Result<(), StoreError> {
-        files::write(&self.job_dir(&job.id).join(RECORD), job).map_err(|err| StoreError::Io {
+        let dir = self.job_dir(&job.id);
+        mkdir_private(&dir)?;
+        files::write(&dir.join(RECORD), job).map_err(|err| StoreError::Io {
             message: err.to_string(),
         })
     }
@@ -278,11 +284,13 @@ fn is_safe_id(id: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Creates the directory with mode 0700; an existing directory is fine.
+/// Creates the directory with mode 0700, or sets an existing one to 0700.
 fn mkdir_private(path: &Path) -> Result<(), StoreError> {
-    create_dir(path, DIR_MODE).map_err(|err| StoreError::Io {
+    let io = |err: std::io::Error| StoreError::Io {
         message: format!("{}: {}", path.display(), err),
-    })
+    };
+    create_dir(path, PRIVATE_DIR_MODE).map_err(io)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_DIR_MODE)).map_err(io)
 }
 
 /// A lock held past the deadline is Io, like any other filesystem failure.

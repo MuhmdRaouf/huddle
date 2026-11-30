@@ -73,8 +73,8 @@ fn create_stores_version_one_in_a_private_directory() {
     assert_eq!(saved.version, 1);
     assert_eq!(store.get("j1").unwrap(), saved);
     let dir = store.job_dir("j1");
-    assert_eq!(mode(&dir), 0o755, "the job dir mode");
-    assert_eq!(mode(&dir.join("job.toml")), 0o644, "the record mode");
+    assert_eq!(mode(&dir), 0o700, "the job dir mode");
+    assert_eq!(mode(&dir.join("job.toml")), 0o600, "the record mode");
     let text = std::fs::read_to_string(dir.join("job.toml")).unwrap();
     assert!(text.starts_with("id = \"j1\""), "{text}");
 }
@@ -245,4 +245,19 @@ fn prune_removes_the_oldest_terminal_jobs_beyond_the_cap_and_keeps_active_ones()
     assert!(store.get("done-4").is_ok());
     assert!(store.get("done-3").is_ok());
     assert!(store.get("done-0").is_err());
+}
+
+#[test]
+fn s12_an_older_open_job_folder_is_tightened_when_it_is_next_written() {
+    let r = rig();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    let saved = store
+        .create(&sample_job(&r, "s12a", Access::Write, JobState::Queued))
+        .unwrap();
+    let dir = store.job_dir("s12a");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(dir.join("job.toml"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    store.update(&saved).unwrap();
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join("job.toml")), 0o600);
 }

@@ -27,7 +27,7 @@ use crate::wire_stream_json::StreamJsonReader;
 use crate::wire_text::TextReader;
 use huddle_config::atomic::write_atomic;
 use huddle_config::env::Env;
-use huddle_config::files::{DIR_MODE, create_dir};
+use huddle_config::files::{PRIVATE_DIR_MODE, create_dir};
 use huddle_procs::stream::{
     Forced, Limits, NextLine, ProcExit, Spec, Stdin, StopHandle, Streaming, spawn_streaming,
 };
@@ -127,7 +127,7 @@ pub fn run_turn(entry: &Entry, brief: &Brief, ctx: &RunCtx) -> Result<Outcome, R
             Located::Unusable(error) => return Err(RunError::Resolve(error)),
         },
     };
-    create_dir(&ctx.log_dir, DIR_MODE)
+    create_dir(&ctx.log_dir, PRIVATE_DIR_MODE)
         .map_err(|err| RunError::Io(format!("cannot create {}: {err}", ctx.log_dir.display())))?;
     let launch = build(entry, brief, &ctx.cwd, &ctx.log_dir).map_err(RunError::Argv)?;
     write_prompt_file(&launch)?;

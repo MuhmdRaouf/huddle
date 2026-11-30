@@ -26,6 +26,7 @@ use huddle_procs::live::start_token;
 use huddle_procs::stream::{Forced, StopHandle};
 use std::fmt;
 use std::fs;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -587,6 +588,17 @@ fn harness_access(access: Access) -> HarnessAccess {
 /// Starts the detached process that drives the job: the huddle binary re-run for the job
 /// directory, its output appended to the job's driver log.
 pub fn spawn_driver(exe: &Path, job_dir: &Path, env: &Env) -> Result<(), DetachError> {
+    // The log is created private before the detached start appends to it.
+    let log = job_dir.join("driver.log");
+    let _ = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(huddle_config::files::PRIVATE_FILE_MODE)
+        .open(&log);
+    let _ = fs::set_permissions(
+        &log,
+        fs::Permissions::from_mode(huddle_config::files::PRIVATE_FILE_MODE),
+    );
     detached::start_detached(&DetachSpec {
         program: exe.to_path_buf(),
         args: vec![
