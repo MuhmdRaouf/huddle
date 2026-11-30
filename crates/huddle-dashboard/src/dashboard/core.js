@@ -516,9 +516,10 @@ function applyRange(){HIST.bk=HIST.tot=HIST.ser=null;HIST.err=false;HIST.picking
  try{localStorage.setItem('huddle-range',HIST.range);if(HIST.range==='custom')localStorage.setItem('huddle-range-custom',JSON.stringify({from:HIST.from,to:HIST.to}))}catch(e){}
  if(typeof lsyncRange==='function')lsyncRange();renderRangeBar();render();loadHistory()}
 function setRange(k){if(!RANGES.some(r=>r[0]===k))return;HIST.range=k;applyRange()}
-function applyCustom(){const f=DT.from,t=Math.min(DT.to,Date.now()),err=m=>{setHtml($('#rerr'),esc(m))};
- if(!(f<t))return err('Pick a start that is before the end.');
- if(f<earliest())return err(`huddle keeps ${HIST.keep} days of history. Pick a start inside it.`);
+/* why a custom range cannot be shown, or '' when it can */
+const customErr=(f,t)=>!(f<t)?'Pick a start that is before the end.':f<earliest()?`huddle keeps ${HIST.keep} days of history. Pick a start inside it.`:'';
+function applyCustom(){const f=DT.from,t=Math.min(DT.to,Date.now()),m=customErr(f,t);
+ if(m){const n=$('#rerr');if(n)setHtml(n,esc(m));return}
  HIST.range='custom';HIST.from=f;HIST.to=t;rememberRange(f,t);applyRange()}
 /* rp:end */
 function loadMeta(){hget('/huddle-router/history?view=meta').then(d=>{const k=num(d.keep_days);if(k>0){HIST.keep=k;if(!HIST.picking)renderRangeBar()}},()=>{})}

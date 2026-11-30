@@ -1065,3 +1065,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-setup/tests/settings_undo.rs:s69_a_no_proxy_the_user_edited_after_the_patch_stays,
   crates/huddle-setup/tests/settings_undo.rs:s69_a_ca_path_the_user_repointed_stays
 - **Rule:** undo puts a key back only while it still holds what huddle wrote.
+
+## 2026-11-30, a saved link with a range huddle no longer keeps left the dashboard blank
+
+- **What happened:** a link such as `#requests?from=…&to=…` whose start had aged past the kept 90
+  days, or whose start was not before its end, opened a blank page. On a first load the page then
+  never polled until the hash was changed by hand.
+- **Cause:** the list page applied the link's range through the time picker's Apply path, which
+  writes its error into the picker's message line. That line exists only while the picker is
+  open, so the write threw inside render, and on a first load the throw also stopped the boot
+  script before it started polling.
+- **Guard:** crates/huddle-dashboard/tests/s30_saved_range_link.rs:s30_a_start_older_than_the_kept_history_keeps_the_range,
+  crates/huddle-dashboard/tests/s30_saved_range_link.rs:s30_a_start_not_before_the_end_keeps_the_range
+- **Rule:** a range from a link is checked before it is applied; one huddle cannot show leaves the
+  link and the page keeps its current range. The picker writes an error only into a message line
+  that exists.

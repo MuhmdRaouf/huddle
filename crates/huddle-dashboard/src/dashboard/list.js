@@ -176,7 +176,10 @@ function lstart(id,spec,onchange){
  LV[page]={id,spec,st,onchange,fpick:null,counts:null};
  MENUS[id+'-add']={label:'Add a filter',opts:()=>lfacetOpts(id),cur:()=>null,pick:k=>lopenVals(id,k)};
  if(st.range&&st.range!==HIST.range&&RANGES.some(x=>x[0]===st.range)){setRange(st.range);return st}
- if(st.from&&st.to&&(HIST.range!=='custom'||st.from!==HIST.from||st.to!==HIST.to)){DT.from=st.from;DT.to=st.to;applyCustom();return st}
+ if(st.from&&st.to&&(HIST.range!=='custom'||st.from!==HIST.from||st.to!==HIST.to)){
+  if(!customErr(st.from,Math.min(st.to,Date.now()))){DT.from=st.from;DT.to=st.to;applyCustom();return st}
+  /* a link range huddle cannot show leaves the link; the page keeps the current range */
+  const c=HIST.range==='custom';st.range=c?'':HIST.range;st.from=c?HIST.from:0;st.to=c?HIST.to:0;lwrite(LV[page])}
  ldraw(id);
  return st}
 /* applyRange keeps the hash of a started list in step with the time range (core.js calls this). */
