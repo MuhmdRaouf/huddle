@@ -1104,3 +1104,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle/tests/s17_handover_stop.rs:s17_stop_after_a_handover_ends_the_old_supervisor_and_its_draining_worker
 - **Rule:** a router that hands over keeps the router lock until its own drain ends; only the
   listener goes at once. `stop` ends the lock holder after the record's router.
+
+## 2026-11-30, a short tool that ignored SIGTERM held its caller for good
+
+- **What happened:** a `--version` probe or a gate tool that ignored SIGTERM never returned, and
+  the dashboard's harness check or the job gate waited with it. A tool killed for passing its
+  output budget left its children running, holding the output pipes.
+- **Cause:** past its timeout `run_tool` sent the group one SIGTERM and then polled for the
+  leader's exit with no end. The budget kill sent SIGKILL to the leader only, with no check that
+  the leader was still unreaped, so it could reach a reused pid.
+- **Guard:** crates/huddle-procs/tests/run_tool.rs:s18_a_tool_that_ignores_sigterm_is_killed_past_the_grace,
+  crates/huddle-procs/tests/run_tool.rs:s18_the_budget_kill_ends_the_whole_group
+- **Rule:** a timed-out tool's group gets SIGTERM, then SIGKILL 2 s later. The budget kill
+  SIGKILLs the whole group. Neither signals once the leader is reaped.

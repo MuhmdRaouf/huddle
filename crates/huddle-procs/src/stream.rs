@@ -723,8 +723,20 @@ pub struct ToolOutput {
     pub signal: Option<String>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// The timeout fired and the group got its SIGTERM; false for an exit and for a budget kill.
+    /// The timeout fired and the group got its SIGTERM, then SIGKILL past a 2 s grace; false for
+    /// an exit and for a budget kill.
     pub timed_out: bool,
+}
+
+/// How long a timed-out tool has between its group's SIGTERM and SIGKILL.
+const TOOL_KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// What the two killers share: whether one has fired, and whether the leader is reaped, after
+/// which its pid may belong to a stranger and nothing is signalled.
+#[derive(Default)]
+struct KillGuard {
+    fired: bool,
+    reaped: bool,
 }
 
 /// How many bytes stdout and stderr have produced together.
@@ -741,8 +753,8 @@ impl OutputBudget {
 }
 
 /// Runs a short tool (`<bin> --version`, a keystore tool) to completion: no shell, its own
-/// process group, stdin written then closed, a timeout that SIGTERMs the whole group, and an
-/// output budget that SIGKILLs the child once stdout plus stderr pass it. A tool that cannot start (not on PATH, not
+/// process group, stdin written then closed, a timeout that SIGTERMs the whole group and SIGKILLs it past a 2 s grace, and
+/// an output budget that SIGKILLs the whole group once stdout plus stderr pass it. A tool that cannot start (not on PATH, not
 /// executable, a bad cwd) is an error value.
 pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
     run_tool_watched(spec, &|_| {})
@@ -770,8 +782,8 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
     let pid = child.id() as i32;
 
     // One guard for the two killers: the budget kill and the timeout kill each fire once, and
-    // neither signals a child the run has already reaped.
-    let stopped = Arc::new(AtomicBool::new(false));
+    // neither signals a group whose leader the run has already reaped.
+    let stopped = Arc::new(Mutex::new(KillGuard::default()));
     let budget = Arc::new(OutputBudget::default());
 
     let stdin = child.stdin.take();
@@ -820,15 +832,25 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
     // group gets one SIGTERM and the poll keeps going until the child is reaped.
     let deadline = spec.timeout.map(|timeout| Instant::now() + timeout);
     let mut timed_out = false;
+    let mut terminated_at: Option<Instant> = None;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline)
-            && !stopped.swap(true, Ordering::SeqCst)
         {
-            timed_out = true;
-            signal_group(pid as u32, libc::SIGTERM);
+            let mut guard = locked(&stopped);
+            if let Some(status) = child.try_wait()? {
+                guard.reaped = true;
+                break status;
+            }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) && !guard.fired {
+                guard.fired = true;
+                timed_out = true;
+                terminated_at = Some(Instant::now());
+                signal_group(pid as u32, libc::SIGTERM);
+            }
+            // A tool that ignores SIGTERM gets SIGKILL past the grace, once.
+            if terminated_at.is_some_and(|at| at.elapsed() >= TOOL_KILL_GRACE) {
+                terminated_at = None;
+                signal_group(pid as u32, libc::SIGKILL);
+            }
         }
         thread::sleep(STOP_POLL);
     };
@@ -858,11 +880,11 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
 
 /// Reads one output pipe to its end, or until `dropped` is set with nothing readable, appending
 /// to the shared budget. The first read that puts stdout plus stderr past the budget SIGKILLs
-/// the child; its dying closes this pipe.
+/// the child's group, unless its leader is already reaped; their dying closes this pipe.
 fn collect_pipe(
     pipe: Option<impl AsRawFd>,
     budget: &OutputBudget,
-    stopped: &AtomicBool,
+    stopped: &Mutex<KillGuard>,
     dropped: &AtomicBool,
     pid: i32,
     max_output: u64,
@@ -871,8 +893,12 @@ fn collect_pipe(
     let Some(pipe) = pipe else { return out };
     pump(pipe.as_raw_fd(), dropped, |chunk| {
         out.extend_from_slice(chunk);
-        if budget.past(chunk.len(), max_output) && !stopped.swap(true, Ordering::SeqCst) {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        if budget.past(chunk.len(), max_output) {
+            let mut guard = locked(stopped);
+            if !guard.fired && !guard.reaped {
+                guard.fired = true;
+                signal_group(pid as u32, libc::SIGKILL);
+            }
         }
         true
     });

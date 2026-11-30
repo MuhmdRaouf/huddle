@@ -182,3 +182,40 @@ fn s15_a_background_job_holding_stdout_does_not_hold_the_run() {
     // SAFETY: the job is the sleep this test started.
     unsafe { libc::kill(job, libc::SIGKILL) };
 }
+
+#[test]
+fn s18_a_tool_that_ignores_sigterm_is_killed_past_the_grace() {
+    // An ignored SIGTERM survives the exec, so the sleeper itself ignores it.
+    let mut spec = sh("trap '' TERM; exec sleep 30");
+    spec.timeout = Some(Duration::from_millis(100));
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(run_tool(spec));
+    });
+    let out = answer.recv_timeout(Duration::from_secs(10));
+    let out = out.expect("run_tool returns past the grace").expect("run");
+    assert!(out.timed_out);
+    assert_eq!(out.signal.as_deref(), Some("SIGKILL"));
+}
+
+#[test]
+fn s18_the_budget_kill_ends_the_whole_group() {
+    let mut spec = sh(r#"sleep 20 & echo $!; while :; do printf 'xxxxxxxx'; done"#);
+    spec.max_output = 4096;
+    let out = run_tool(spec).expect("run");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let job: i32 = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .expect("the job's pid");
+    // SAFETY: signal 0 only checks that the job this test started exists.
+    let survived = (0..50).all(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        unsafe { libc::kill(job, 0) == 0 }
+    });
+    // SAFETY: the job is the sleep this test started.
+    unsafe { libc::kill(job, libc::SIGKILL) };
+    assert!(!survived, "the budget kill left the job running");
+}
