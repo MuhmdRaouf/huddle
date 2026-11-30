@@ -548,14 +548,17 @@ pub(crate) fn client_stalled_answer() -> Response<RespBody> {
 /// or the body is whole; a client that stops before either cuts the connection.
 // The err side is the whole answer; the 128-byte move only happens on a failure path.
 #[allow(clippy::result_large_err)]
-async fn read_head(
-    body: &mut Incoming,
+async fn read_head<B>(
+    body: &mut B,
     stream: &StreamedBody,
     idle: Duration,
     mut tap: Option<&mut RequestTap>,
-) -> Result<Vec<u8>, Response<RespBody>> {
+) -> Result<Vec<u8>, Response<RespBody>>
+where
+    B: Body<Data = Bytes> + Unpin,
+{
     let target = stream.len().min(STREAM_HEAD_BYTES as u64);
-    let mut head = Vec::with_capacity(STREAM_HEAD_BYTES);
+    let mut head = Vec::with_capacity(target as usize);
     while stream.filled() < target {
         let Ok(next) = tokio::time::timeout(idle, body.frame()).await else {
             return Err(stalled_client(stream));
@@ -1210,6 +1213,21 @@ mod tests {
         fn is_end_stream(&self) -> bool {
             self.0.is_none()
         }
+    }
+
+    #[tokio::test]
+    async fn s66_a_short_body_reserves_only_its_own_length_for_the_head() {
+        let len = 2 * 1024;
+        let stream = StreamedBody::new(len as u64);
+        let (client, rx) = mpsc::unbounded_channel();
+        client.send(Bytes::from(vec![b'x'; len])).expect("send");
+        let mut body = ClientBody(rx);
+        let Ok(head) = read_head(&mut body, &stream, crate::upstream::IDLE_TIMEOUT, None).await
+        else {
+            panic!("the head is read");
+        };
+        assert_eq!(head.len(), len);
+        assert_eq!(head.capacity(), len, "the head reserved more than the body");
     }
 
     #[tokio::test]
