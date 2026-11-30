@@ -1,11 +1,10 @@
 //! A provider enabled on this machine: its lane in providers.toml first, so huddle-router sees
-//! it as soon as it reloads, then its first model choice when it has none, then its `/model` entries.
+//! it as soon as it reloads, then its pick when it has none, then its `/model` entries.
 
-use huddle_catalog::models::newest;
 use huddle_catalog::providers::Provider;
-use huddle_config::models_file;
 use huddle_config::paths::Paths;
 
+use crate::kept_pick;
 use crate::model_entries;
 use crate::settings::SettingsError;
 
@@ -34,36 +33,20 @@ pub struct ProviderEnabled {
     pub changed: bool,
 }
 
-/// Records the provider in providers.toml, ticks its newest built-in model when it has no choice
-/// yet, then writes its /model entries.
+/// Records the provider in providers.toml, records its pick when it has none yet (what huddle
+/// already wrote into /model for it, else its newest built-in model), then writes its /model
+/// entries. An existing entry, an empty one included, is the user's choice and stays.
 pub fn enable(
     paths: &Paths,
     provider: &'static Provider,
 ) -> Result<ProviderEnabled, ProviderSetupError> {
     huddle_config::providers_file::set_enabled(&paths.config_dir, provider.id, true)
         .map_err(|error| ProviderSetupError::Providers(error.to_string()))?;
-    choose_newest_if_unchosen(paths, provider)
+    kept_pick::record(paths, provider)
         .map_err(|error| ProviderSetupError::Providers(error.to_string()))?;
     let outcome = model_entries::apply(paths, provider).map_err(ProviderSetupError::Settings)?;
     Ok(ProviderEnabled {
         lines: outcome.lines,
         changed: outcome.changed,
     })
-}
-
-/// A provider with no entry in models.toml gets its newest built-in model; an existing entry,
-/// an empty one included, is the user's choice and stays.
-fn choose_newest_if_unchosen(
-    paths: &Paths,
-    provider: &Provider,
-) -> Result<(), models_file::ModelsFileError> {
-    if models_file::chosen(&paths.config_dir, provider.id)?.is_some() {
-        return Ok(());
-    }
-    match newest(provider) {
-        Some(model) => {
-            models_file::set_chosen(&paths.config_dir, provider.id, &[model.id.to_string()])
-        }
-        None => Ok(()),
-    }
 }

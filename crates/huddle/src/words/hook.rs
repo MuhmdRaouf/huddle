@@ -133,8 +133,12 @@ fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
         let Some(provider) = huddle_catalog::providers::provider_by_id(&id) else {
             continue;
         };
-        let _ = huddle_setup::model_entries::apply(paths, provider);
-        let _ = huddle_setup::agent_files::sync_provider(paths, provider);
+        // A provider with no recorded pick gets the rows huddle already wrote as its pick. When
+        // that cannot be read or written, its rows and agents stay as they are.
+        if huddle_setup::kept_pick::record(paths, provider).is_ok() {
+            let _ = huddle_setup::model_entries::apply(paths, provider);
+            let _ = huddle_setup::agent_files::sync_provider(paths, provider);
+        }
         if !key_present(env, paths, provider) {
             let enter = match provider.key_env.first() {
                 Some(name) => format!(

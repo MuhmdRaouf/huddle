@@ -2,6 +2,7 @@ pub mod agent_files;
 pub mod env_file;
 pub mod erase;
 pub mod install;
+pub mod kept_pick;
 pub mod ledger_file;
 pub mod model_entries;
 pub mod model_pick;

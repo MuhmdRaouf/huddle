@@ -42,12 +42,16 @@ pub struct ModelOutcome {
 }
 
 /// The models the provider shows in `/model`: the user's ticks from `models.toml`, the newest
-/// built-in one when nothing is ticked or the file cannot be read.
-fn wanted(paths: &Paths, provider: &Provider) -> Vec<ModelInfo> {
-    let chosen = models_file::chosen(&paths.config_dir, provider.id)
-        .ok()
-        .flatten();
-    models_for(provider, chosen.as_deref())
+/// built-in one when the provider has no entry. A models.toml that cannot be read is a refusal,
+/// so no row moves because of it.
+fn wanted(paths: &Paths, provider: &Provider) -> Result<Vec<ModelInfo>, SettingsError> {
+    let chosen = models_file::chosen(&paths.config_dir, provider.id).map_err(|error| {
+        SettingsError::Toml {
+            path: models_file::models_path(&paths.config_dir),
+            message: error.to_string(),
+        }
+    })?;
+    Ok(models_for(provider, chosen.as_deref()))
 }
 
 /// Makes Claude Code's settings.json hold exactly the wanted models' huddle entries: one
@@ -71,7 +75,7 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
         created_file: original.is_none(),
         ..ModelLedger::default()
     });
-    let models = wanted(paths, provider);
+    let models = wanted(paths, provider)?;
     let adopted = adopt_rows(&doc, &mut ledger, provider);
     let mut lines = move_1m_ids(&mut doc, &mut ledger, &models);
     lines.extend(add_entries(&settings, &mut doc, &mut ledger, &models)?);
@@ -741,7 +745,7 @@ fn shape(path: PathBuf, what: impl Into<String>) -> SettingsError {
     }
 }
 
-fn read_ledger(path: &Path) -> Result<Option<ModelLedger>, SettingsError> {
+pub(crate) fn read_ledger(path: &Path) -> Result<Option<ModelLedger>, SettingsError> {
     match fs::read(path) {
         Ok(bytes) => ledger_file::parse(path, &bytes).map(Some),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
