@@ -54,7 +54,8 @@ fn health_names_the_router_and_its_providers() {
             "providers",
             "components",
             "open_files_limit",
-            "open_files"
+            "open_files",
+            "history_dropped"
         ]
     );
     assert_eq!(health["ok"], true);
@@ -149,4 +150,15 @@ fn any_other_path_goes_to_anthropic() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].path, "/v1/models");
     assert!(zai.requests().is_empty());
+}
+
+#[test]
+fn s44_health_reports_the_history_rows_the_writer_dropped() {
+    let (_a, _z, daemon) = fixture();
+    let health = health_json(daemon.port);
+    assert_eq!(
+        health["history_dropped"].as_u64(),
+        Some(0),
+        "health: {health}"
+    );
 }

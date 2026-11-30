@@ -508,7 +508,8 @@ fn the_health_answer_keeps_its_shape() {
             "providers",
             "components",
             "open_files_limit",
-            "open_files"
+            "open_files",
+            "history_dropped"
         ]
     );
     assert_eq!(first["ok"], Value::Bool(true));

@@ -223,6 +223,8 @@ pub struct Router {
     tunnels: Arc<TunnelTracker>,
     connections: Arc<TunnelTracker>,
     fds: Arc<FdGauge>,
+    /// The sink finished requests go to; the health answer reports the rows it lost.
+    history: Option<Arc<dyn HistorySink>>,
     /// Whether capture is on; the daemon flips it when `[capture]` changes.
     capture: Arc<AtomicBool>,
     /// Set once by the daemon at start; without it no request gets an id.
@@ -384,6 +386,7 @@ impl Router {
                 tunnels,
                 connections,
                 fds: Arc::default(),
+                history: config.history,
                 capture: Arc::default(),
                 capture_ids: OnceLock::new(),
                 capture_sink: OnceLock::new(),
@@ -483,6 +486,7 @@ impl Router {
             forward,
             providers,
             fds: Arc::clone(&self.fds),
+            history: self.history.clone(),
             admin,
             dashboard_hosts: Arc::clone(&self.dashboard_hosts),
         }));

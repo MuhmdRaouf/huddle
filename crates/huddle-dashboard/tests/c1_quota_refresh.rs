@@ -62,6 +62,7 @@ async fn router(quota_url: String) -> u16 {
         forward: refuse,
         providers,
         fds: Arc::default(),
+        history: None,
         admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(Vec::new),
     }));

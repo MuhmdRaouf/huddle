@@ -33,6 +33,11 @@ const ERROR_WINDOW_MS: u64 = 5 * 60 * 1000;
 pub trait HistorySink: Send + Sync {
     fn finished(&self, row: Row);
     fn credited(&self, credits: Vec<Credit>);
+    /// How many finished rows this sink lost: a full queue, a failed write or a database it
+    /// could not open. The health answer reports it.
+    fn dropped(&self) -> u64 {
+        0
+    }
 }
 
 /// What the caller knows when a model request arrives.

@@ -312,6 +312,10 @@ impl HistorySink for RowTee {
             inner.credited(credits);
         }
     }
+
+    fn dropped(&self) -> u64 {
+        self.inner.as_ref().map_or(0, |inner| inner.dropped())
+    }
 }
 
 /// One request's messages as they arrive.

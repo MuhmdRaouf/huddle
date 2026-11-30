@@ -51,6 +51,10 @@ impl HistorySink for HistoryBridge {
             eprintln!("history: credits dropped");
         }
     }
+
+    fn dropped(&self) -> u64 {
+        self.writer.dropped()
+    }
 }
 
 impl Drop for HistoryBridge {
@@ -127,6 +131,20 @@ mod tests {
             lines[1].starts_with("huddle-router: history writer: rows dropped until it opens: "),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn s44_the_bridge_reports_the_rows_its_writer_dropped() {
+        let home = TempHome::new();
+        let blocked = home.root().join("state");
+        std::fs::write(&blocked, b"not a folder").expect("block");
+        let bridge = HistoryBridge::start(&blocked.join("huddle.db"), &no_log());
+        bridge.finished(row("req_1"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bridge.dropped() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(HistorySink::dropped(&bridge), 1);
     }
 
     fn all(history: &History) -> Vec<Row> {

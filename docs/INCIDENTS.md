@@ -1130,3 +1130,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-daemon/src/history_sink.rs:s40_both_threads_log_a_database_they_cannot_open
 - **Rule:** a thread that owns a database connection logs a failed open and opens again on its
   next batch; it never ends while its queue is open.
+
+## 2026-11-30, lost history rows were counted where no one could see them
+
+- **What happened:** a read of the code found that the history writer counted every row it lost
+  (a full queue, a failed write, a database that would not open) and nothing read the count, so a
+  history missing rows looked complete.
+- **Cause:** `Writer::dropped` had no caller outside tests: not the health answer, not the
+  dashboard, not a log line.
+- **Guard:** crates/huddle/tests/e2e_router_routing.rs:s44_health_reports_the_history_rows_the_writer_dropped,
+  crates/huddle-daemon/src/history_sink.rs:s44_the_bridge_reports_the_rows_its_writer_dropped
+- **Rule:** a count of lost data is reported where a user can read it; the router health answer
+  carries `history_dropped`.

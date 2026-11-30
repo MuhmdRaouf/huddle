@@ -12,7 +12,7 @@ fn health_only(providers: Vec<String>) -> Handler {
         let providers = providers.clone();
         Box::pin(async move {
             if req.uri().path() == HEALTH_PATH {
-                health_answer(&providers, &FdGauge::default())
+                health_answer(&providers, &FdGauge::default(), None)
             } else {
                 let mut r = Response::new(huddle_router::server::empty_body());
                 *r.status_mut() = StatusCode::NOT_FOUND;
@@ -65,7 +65,7 @@ async fn the_health_answer_names_the_router_and_its_providers() {
     );
     assert_eq!(
         body_of(&resp),
-        r#"{"ok":true,"name":"huddle-router","providers":["zai","kimi"],"components":[],"open_files_limit":null,"open_files":null}"#
+        r#"{"ok":true,"name":"huddle-router","providers":["zai","kimi"],"components":[],"open_files_limit":null,"open_files":null,"history_dropped":null}"#
     );
 }
 
@@ -74,7 +74,7 @@ async fn no_provider_is_an_empty_list_never_null() {
     let port = start(health_only(vec![]), ServerLimits::default()).await;
     assert_eq!(
         body_of(&get(port, HEALTH_PATH).await),
-        r#"{"ok":true,"name":"huddle-router","providers":[],"components":[],"open_files_limit":null,"open_files":null}"#
+        r#"{"ok":true,"name":"huddle-router","providers":[],"components":[],"open_files_limit":null,"open_files":null,"history_dropped":null}"#
     );
 }
 

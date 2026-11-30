@@ -492,7 +492,8 @@ panic, so the router's request paths never panic.
    Its health check is `/huddle-router/health`; it also reports `open_files_limit` and
    `open_files`, sampled once at start and then every 10 s. The worker raises its open-file
    limit to 8192 (or the hard limit) at start, and an accept error writes at most one log
-   line a minute.
+   line a minute. `history_dropped` counts the finished requests the history lost since the
+   router started: a full write queue, a failed write or a database that would not open.
 2. Claude Code reaches it through `HTTPS_PROXY`, and trusts it through the local
    CA in `NODE_EXTRA_CA_CERTS`. A proxy or CA of your own is never touched.
 3. Each enabled provider has one lane. A request picks its lane by catalog id,

@@ -49,6 +49,7 @@ async fn entry_on(with_port: bool) -> Rig {
         forward: counting("forward", forwards.clone()),
         providers: Arc::new(Vec::new),
         fds: Arc::default(),
+        history: None,
         admin: Some(counting("admin", admin.clone())),
         dashboard_hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
     }));

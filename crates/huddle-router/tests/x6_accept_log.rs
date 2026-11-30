@@ -49,7 +49,7 @@ fn x6_an_accept_error_logs_one_line_per_minute() {
 }
 
 async fn body_text(gauge: &FdGauge) -> String {
-    let answer = health_answer(&[], gauge);
+    let answer = health_answer(&[], gauge, None);
     let bytes = BodyExt::collect(answer.into_body())
         .await
         .expect("body")
@@ -70,6 +70,6 @@ async fn x6_health_shows_the_limit_and_the_open_count() {
     assert!(
         body_text(&gauge)
             .await
-            .ends_with(r#""open_files_limit":8192,"open_files":41}"#)
+            .contains(r#""open_files_limit":8192,"open_files":41,"#)
     );
 }

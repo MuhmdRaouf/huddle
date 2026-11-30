@@ -108,6 +108,7 @@ async fn rig_seeded(fill: impl FnOnce(&Path)) -> Rig {
         forward: refuse,
         providers,
         fds: Arc::default(),
+        history: None,
         admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(|| vec![HOST.to_string()]),
     }));

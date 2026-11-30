@@ -50,9 +50,15 @@ struct HealthBody<'a> {
     components: Vec<serde_json::Value>,
     open_files_limit: Option<u64>,
     open_files: Option<u64>,
+    history_dropped: Option<u64>,
 }
 
-pub fn health_answer(providers: &[String], fds: &FdGauge) -> Response<RespBody> {
+/// `history_dropped` is the rows the history sink lost; `None` when nothing records history.
+pub fn health_answer(
+    providers: &[String],
+    fds: &FdGauge,
+    history_dropped: Option<u64>,
+) -> Response<RespBody> {
     let (open_files_limit, open_files) = fds.get();
     let body = HealthBody {
         ok: true,
@@ -61,6 +67,7 @@ pub fn health_answer(providers: &[String], fds: &FdGauge) -> Response<RespBody> 
         components: vec![],
         open_files_limit,
         open_files,
+        history_dropped,
     };
     // Serializing this fixed shape cannot fail; an empty body keeps the answer well-formed.
     let json = serde_json::to_string(&body).unwrap_or_default();

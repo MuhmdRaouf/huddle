@@ -23,6 +23,7 @@ use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
 use crate::health::{FdGauge, HEALTH_PATH, health_answer};
+use crate::live::HistorySink;
 use crate::models_guard::{PickerRefusal, picker_refusal};
 use crate::upstream::{IDLE_TIMEOUT, MAX_BUF_SIZE};
 
@@ -305,6 +306,8 @@ pub struct EntryCtx {
     pub providers: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The open-file sample the health answer reports.
     pub fds: Arc<FdGauge>,
+    /// The history sink whose lost rows the health answer reports; `None` reports null.
+    pub history: Option<Arc<dyn HistorySink>>,
     /// Answers a GET of the page, the state, the live feed and the history; `None` leaves those
     /// paths to `forward`.
     pub admin: Option<Handler>,
@@ -611,7 +614,8 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
             // The health path is answered here, whatever the method: nothing is forwarded from it.
             if req.uri().path() == HEALTH_PATH {
                 if req.method() == Method::GET {
-                    return health_answer(&(ctx.providers)(), &ctx.fds);
+                    let dropped = ctx.history.as_ref().map(|sink| sink.dropped());
+                    return health_answer(&(ctx.providers)(), &ctx.fds, dropped);
                 }
                 return not_found();
             }
