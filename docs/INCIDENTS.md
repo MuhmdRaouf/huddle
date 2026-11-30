@@ -795,10 +795,11 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   together.
 - **Guard:** crates/huddle-dashboard/tests/x81_window_latency.rs:x81_percentiles_are_over_every_request,
   crates/huddle-dashboard/tests/x81_window_latency.rs:x81_no_first_token_time_is_null,
-  crates/huddle-dashboard/tests/x81_window_latency.rs:x81_overview_reads_the_window_percentiles
+  crates/huddle-dashboard/tests/x81_window_latency.rs:x81_overview_reads_the_window_percentiles,
+  crates/huddle-dashboard/tests/s32_history_unknown_first_token.rs:s32_a_bucket_without_a_first_token_time_is_unknown
 - **Rule:** the snapshot carries `recent_counts.ttft_p50` and `recent_counts.ttft_p95`, which rank
   every request of the 15-minute window in one pass; the Overview reads them, and a bucket without
-  a first-token time is a gap in the chart, never 0.
+  a first-token time is a gap in the chart, never 0, on the live range and on a history range.
 
 ## 2026-11-18, ten connects at once dialed the api host twice
 

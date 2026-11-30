@@ -368,10 +368,11 @@ const rangeMin=()=>HIST.range==='custom'?Math.max(1,(HIST.to-HIST.from)/6e4):RAN
 const longBuckets=()=>ser().bw>=72e5;
 const tickLabel=t=>longBuckets()?shortDay(t):clock(t).slice(0,5);
 function histSeries(d){const w=Math.max(1,num(d.width_ms)||3e5),s0=Math.floor(d.from_ms/w)*w,N=Math.max(2,Math.floor((d.to_ms-s0)/w)+1);
- const b=Array.from({length:N},(_,i)=>Object.assign({byM:{},t:s0+i*w,w:0},EMPTY)),names=new Set();
- arr(d.buckets).forEach(x=>{const k=b[Math.min(N-1,Math.max(0,Math.floor((x.start_ms-s0)/w)))],o={n:n0(x.n),err:n0(x.err),tok:n0(x.tok_in)+n0(x.tok_out),p50:n0(x.ttft_p50),cost:n0(x.cost_usd)};
-  k.byM[x.model]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;k.cost+=o.cost;k.w+=o.p50*o.n;names.add(x.model)});
- b.forEach(k=>{k.p50=k.n?k.w/k.n:0});return {b,mn:[...names].filter(Boolean).sort(),bw:w}}
+ const b=Array.from({length:N},(_,i)=>Object.assign({byM:{},t:s0+i*w,w:0,tw:0},EMPTY)),names=new Set();
+ arr(d.buckets).forEach(x=>{const k=b[Math.min(N-1,Math.max(0,Math.floor((x.start_ms-s0)/w)))],o={n:n0(x.n),err:n0(x.err),tok:n0(x.tok_in)+n0(x.tok_out),p50:num(x.ttft_p50),cost:n0(x.cost_usd)};
+  k.byM[x.model]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;k.cost+=o.cost;if(o.p50!=null){k.w+=o.p50*o.n;k.tw+=o.n}names.add(x.model)});
+ /* unknown is never 0: a bucket's p50 weighs only the models that have one */
+ b.forEach(k=>{k.p50=k.tw?k.w/k.tw:null});return {b,mn:[...names].filter(Boolean).sort(),bw:w}}
 /* per-model rows for a history range: totals carry counts, cost and their rows' latency;
    toksKnown is false only when every request of the row kept no token counts */
 function histRows(){const ts=arr(HIST.tot&&HIST.tot.totals),all=Math.max(1,sum(ts.map(t=>n0(t.n))));
