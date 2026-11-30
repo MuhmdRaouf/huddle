@@ -30,11 +30,11 @@ pub const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// Where the daemon's handover lines go.
 pub type Logger = Arc<dyn Fn(String) + Send + Sync>;
 
-/// What every handover connection shares: the socket file's path, the claim and retirement
-/// flags, and the listener whose descriptor a winning taker receives.
 /// How long the accept loop waits after an accept error before it tries again.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
+/// What every handover connection shares: the socket file's path, the claim and retirement
+/// flags, and the listener whose descriptor a winning taker receives.
 struct HandoverServer {
     path: PathBuf,
     stop: AtomicBool,
@@ -806,6 +806,43 @@ mod tests {
             lines.iter().any(|line| line.contains("handover accept")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn s81_accept_errors_are_logged_once_per_run_and_a_good_accept_resets_it() {
+        let (tcp, port) = listener();
+        let (handed, _seen) = mpsc::unbounded_channel();
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&lines);
+        let server = Arc::new(HandoverServer {
+            path: PathBuf::from("unused"),
+            stop: AtomicBool::new(false),
+            claimed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            port,
+            listener: tcp,
+            handed,
+            log: Arc::new(move |line| sink.lock().expect("lines").push(line)),
+        });
+        let mut calls = 0;
+        let stopper = Arc::clone(&server);
+        accept_loop(Arc::clone(&server), || {
+            calls += 1;
+            match calls {
+                1 | 2 | 4 => Err(io::Error::from_raw_os_error(libc::EMFILE)),
+                3 => UnixStream::pair().map(|(ours, _theirs)| ours),
+                _ => {
+                    stopper.stop.store(true, Ordering::SeqCst);
+                    Err(io::Error::from(io::ErrorKind::Interrupted))
+                }
+            }
+        });
+        let lines = lines.lock().expect("lines");
+        let accept_lines = lines
+            .iter()
+            .filter(|line| line.contains("handover accept"))
+            .count();
+        assert_eq!(accept_lines, 2, "{lines:?}");
     }
 
     #[test]

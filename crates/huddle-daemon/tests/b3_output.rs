@@ -253,3 +253,34 @@ fn s22_an_authorization_value_after_spaced_separators_is_redacted() {
         assert_eq!(redact(line), line);
     }
 }
+
+#[test]
+fn s81_leftover_header_shapes_are_redacted() {
+    for line in [
+        "authorization \t:FAKE-TOKEN-0000",
+        "x-api-key\tFAKE-TOKEN-0000",
+        r#"{\"authorization\":\"FAKE-TOKEN-0000\"}"#,
+        r#"{\"x-api-key\":\"FAKE-TOKEN-0000\"}"#,
+        "x-api-key => FAKE-TOKEN-0000",
+        "authorization => FAKE-TOKEN-0000",
+        "Authorization: Token FAKE-TOKEN-0000",
+        "authorization: Digest FAKE-TOKEN-0000",
+        "authorization%3AFAKE-TOKEN-0000",
+        "authorization%3A%20Bearer%20FAKE-TOKEN-0000",
+        "x-api-key%3dFAKE-TOKEN-0000",
+    ] {
+        let redacted = redact(line);
+        assert!(
+            !redacted.contains("FAKE-TOKEN-0000"),
+            "{line} -> {redacted}"
+        );
+    }
+    for line in [
+        "authorization failed for req_0000",
+        "authorization denied: retry",
+        "req_011CXyz toolu_01ABC msg_01ABCdef glm-5.3-flash risk-free",
+        "100%3A done",
+    ] {
+        assert_eq!(redact(line), line);
+    }
+}

@@ -321,15 +321,20 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Installs a panic hook that writes one crash line through `log`, then returns; the process
-/// ends on its own.
-pub fn install_crash_hook(log: &Logger) {
+/// ends on its own. The line goes through `mask` first: a panic message can quote a header
+/// value, and the log is readable by others.
+pub fn install_crash_hook(log: &Logger, mask: fn(&str) -> String) {
     let log = Arc::clone(log);
     std::panic::set_hook(Box::new(move |info| {
         let (file, line) = match info.location() {
             Some(place) => (place.file().to_string(), place.line()),
             None => ("<unknown>".to_string(), 0),
         };
-        log(crash_line(&payload_message(info.payload()), &file, line));
+        log(mask(&crash_line(
+            &payload_message(info.payload()),
+            &file,
+            line,
+        )));
     }));
 }
 
@@ -406,19 +411,44 @@ mod tests {
         );
     }
 
+    /// The panic hook is one per process and the tests run in parallel: a test that swaps it
+    /// holds this from taking the old hook to putting it back.
+    static HOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_hook_writes_a_crash_line_before_the_panic_unwinds() {
+        let _hook = HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&lines);
         let log: Logger = Arc::new(move |line: String| sink.lock().expect("lines").push(line));
         let previous = std::panic::take_hook();
-        install_crash_hook(&log);
+        install_crash_hook(&log, str::to_string);
         let result = std::panic::catch_unwind(|| panic!("boom"));
         std::panic::set_hook(previous);
         assert!(result.is_err());
         let text = lines.lock().expect("lines").join("\n");
         assert!(text.contains("huddle-router: crash: boom at "), "{text}");
         assert!(text.contains("crashlog.rs:"), "{text}");
+    }
+
+    #[test]
+    fn s81_the_crash_line_goes_through_the_mask() {
+        let _hook = HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let log: Logger = Arc::new(move |line: String| sink.lock().expect("lines").push(line));
+        let previous = std::panic::take_hook();
+        install_crash_hook(&log, |line| line.replace("FAKE-TOKEN-0000", "[redacted]"));
+        let result = std::panic::catch_unwind(|| panic!("authorization: FAKE-TOKEN-0000"));
+        std::panic::set_hook(previous);
+        assert!(result.is_err());
+        let text = lines.lock().expect("lines").join("\n");
+        assert!(text.contains("huddle-router: crash: "), "{text}");
+        assert!(!text.contains("FAKE-TOKEN-0000"), "{text}");
     }
 
     #[test]

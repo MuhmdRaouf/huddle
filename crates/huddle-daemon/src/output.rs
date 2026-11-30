@@ -82,16 +82,17 @@ fn mask_header_values(line: &str) -> String {
     let tokens: Vec<String> = line
         .split(' ')
         .map(|token| {
-            if pending != Pending::Nothing && token.chars().all(is_gap) {
+            let lower = normalized(token);
+            if pending != Pending::Nothing && lower.chars().all(is_gap) {
                 // An empty or separators-only token between a name and its value.
                 if let Pending::Separator(want) = pending
-                    && token.chars().any(is_separator)
+                    && lower.chars().any(is_separator)
                 {
                     pending = Pending::Start(want);
                 }
                 return token.to_string();
             }
-            let (start, next) = secret_in(token, pending);
+            let (start, next) = secret_in(&lower, pending);
             pending = next;
             match start {
                 Some(at) => format!("{}{MASK}", &token[..at]),
@@ -102,39 +103,73 @@ fn mask_header_values(line: &str) -> String {
     tokens.join(" ")
 }
 
-/// Where the secret in one token starts, if it holds one, and what the next token holds.
-fn secret_in(token: &str, pending: Pending) -> (Option<usize>, Pending) {
-    let lower = token.to_ascii_lowercase();
+/// Percent-encoded gaps, and what each reads as. Each stands for three bytes of the same kind, so
+/// every offset in the normalized token is an offset in the original.
+const ENCODED_GAPS: [(&str, &str); 7] = [
+    ("%3a", ":::"),
+    ("%3d", "==="),
+    ("%22", "\"\"\""),
+    ("%27", "'''"),
+    ("%20", "\t\t\t"),
+    ("%09", "\t\t\t"),
+    ("%5c", "\\\\\\"),
+];
+
+/// The token in ASCII lowercase with each percent-encoded gap written out, byte for byte the same
+/// length as the token.
+fn normalized(token: &str) -> String {
+    let mut lower = token.to_ascii_lowercase();
+    if lower.contains('%') {
+        for (encoded, plain) in ENCODED_GAPS {
+            lower = lower.replace(encoded, plain);
+        }
+    }
+    lower
+}
+
+/// Where a value starts in a token, if it does, and what the next token holds.
+type Found = (Option<usize>, Pending);
+
+/// Where the secret in one normalized token starts, if it holds one, and what the next token
+/// holds.
+fn secret_in(lower: &str, pending: Pending) -> Found {
     let mut starts: Vec<usize> = Vec::new();
     let mut next = Pending::Nothing;
-    let mut take = |found: Result<usize, Pending>| match found {
-        Ok(at) => starts.push(at),
-        Err(later) => next = next.max(later),
+    let mut take = |(start, later): Found| {
+        starts.extend(start);
+        next = next.max(later);
     };
     match pending {
         Pending::Nothing => {}
-        Pending::Start(want) => take(value_from(&lower, skip_gaps(&lower, 0), want)),
+        Pending::Start(want) => take(value_from(lower, skip_gaps(lower, 0), want)),
         Pending::Separator(want) => {
-            if lower.starts_with(is_separator) {
-                take(value_from(&lower, skip_gaps(&lower, 0), want));
+            if lower
+                .trim_start_matches(['\t', '\\'])
+                .starts_with(is_separator)
+            {
+                take(value_from(lower, skip_gaps(lower, 0), want));
             }
         }
     }
     for header in &HEADERS {
-        for found in header_values(&lower, header) {
+        for found in header_values(lower, header) {
             take(found);
         }
     }
-    if let Some(end) = bearer_end(&lower) {
-        take(token_after(&lower, end).ok_or(Pending::Start(Want::Value)));
+    if let Some(end) = bearer_end(lower) {
+        take(match token_after(lower, end) {
+            Some(at) => (Some(at), Pending::Nothing),
+            None => (None, Pending::Start(Want::Value)),
+        });
     }
     (starts.into_iter().min(), next)
 }
 
-/// The one scan for every header name: each `name` in a lowercased token that no letter or digit
-/// comes before, followed by tabs and then a separator, or ending the token. Each match answers
-/// where its value starts in this token, or what the next token holds.
-fn header_values(lower: &str, header: &Header) -> Vec<Result<usize, Pending>> {
+/// The one scan for every header name: each `name` in a normalized token that no letter or digit
+/// comes before, followed by tabs or backslashes and then a separator, or ending the token. A
+/// name that masks the next word bare also takes a value after tabs alone. Each match answers
+/// where its value starts in this token, and what the next token holds.
+fn header_values(lower: &str, header: &Header) -> Vec<Found> {
     lower
         .match_indices(header.name)
         .filter(|(at, _)| {
@@ -146,35 +181,50 @@ fn header_values(lower: &str, header: &Header) -> Vec<Result<usize, Pending>> {
         .filter_map(|(at, name)| {
             let end = at + name.len();
             let rest = &lower[end..];
-            let after_tabs = rest.trim_start_matches('\t');
+            let after_tabs = rest.trim_start_matches(['\t', '\\']);
             if after_tabs.is_empty() {
-                return Some(Err(if header.bare_name_masks_next {
-                    Pending::Start(header.want)
-                } else {
-                    Pending::Separator(header.want)
-                }));
+                return Some((
+                    None,
+                    if header.bare_name_masks_next {
+                        Pending::Start(header.want)
+                    } else {
+                        Pending::Separator(header.want)
+                    },
+                ));
             }
-            after_tabs
-                .starts_with(is_separator)
-                .then(|| value_from(lower, skip_gaps(lower, end), header.want))
+            if after_tabs.starts_with(is_separator) {
+                Some(value_from(lower, skip_gaps(lower, end), header.want))
+            } else if header.bare_name_masks_next && after_tabs.len() < rest.len() {
+                Some((Some(end + rest.len() - after_tabs.len()), Pending::Nothing))
+            } else {
+                None
+            }
         })
         .collect()
 }
 
-/// The value that starts at `at` in a lowercased token: past a scheme word when `want` allows
-/// one. `Err` names what the next token holds when the value is not in this one.
-fn value_from(lower: &str, at: Option<usize>, want: Want) -> Result<usize, Pending> {
-    let at = at.ok_or(Pending::Start(want))?;
-    if want == Want::SchemeOrValue
-        && let Some(end) = scheme_end(lower, at)
-    {
-        return token_after(lower, end).ok_or(Pending::Start(Want::Value));
+/// The value that starts at `at` in a normalized token: past a scheme word when `want` allows
+/// one. An unknown scheme word alone at the token's end (`Token`, `Digest`) is masked and so is
+/// the next token: the credential follows it.
+fn value_from(lower: &str, at: Option<usize>, want: Want) -> Found {
+    let Some(at) = at else {
+        return (None, Pending::Start(want));
+    };
+    if want == Want::SchemeOrValue {
+        if let Some(end) = scheme_end(lower, at) {
+            return match token_after(lower, end) {
+                Some(value) => (Some(value), Pending::Nothing),
+                None => (None, Pending::Start(Want::Value)),
+            };
+        }
+        if lower[at..].chars().all(|c| c.is_ascii_alphabetic()) {
+            return (Some(at), Pending::Start(Want::Value));
+        }
     }
-    Ok(at)
+    (Some(at), Pending::Nothing)
 }
 
-/// The first byte at or past `from` that is no separator and no tab; none when the token ends
-/// first.
+/// The first byte at or past `from` that is no gap; none when the token ends first.
 fn skip_gaps(lower: &str, from: usize) -> Option<usize> {
     lower[from..]
         .find(|c| !is_gap(c))
@@ -215,9 +265,10 @@ fn is_separator(c: char) -> bool {
     matches!(c, ':' | '=' | '"' | '\'')
 }
 
-/// A separator or a tab: what may stand between a header name and its value inside a token.
+/// What may stand between a header name and its value inside a token: a separator, a tab, a
+/// backslash (escaped JSON) or `>` (the `=>` arrow).
 fn is_gap(c: char) -> bool {
-    is_separator(c) || c == '\t'
+    is_separator(c) || matches!(c, '\t' | '\\' | '>')
 }
 
 /// Masks each `sk-` key that starts a word: `sk-` and the run of key characters after it.

@@ -17,6 +17,9 @@ use huddle_setup::settings::ledger_path;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 
+/// What a crash line goes through before it is filed: the same masker as every output line.
+const CRASH_MASK: fn(&str) -> String = huddle_daemon::output::redact;
+
 /// The soft open-file limit the worker asks for, capped at the hard limit.
 const OPEN_FILES_TARGET: u64 = 8192;
 
@@ -46,7 +49,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         return 0;
     }
     let log = crashlog::router_logs(&paths.state_dir);
-    crashlog::install_crash_hook(&log);
+    crashlog::install_crash_hook(&log, CRASH_MASK);
     let signal: Arc<OnceLock<&'static str>> = Arc::default();
     // Stdout and stderr lines become `output` events; a failed redirect leaves the streams as
     // they are.
@@ -199,4 +202,17 @@ fn exit_line(reason: &str) -> String {
         "huddle-router: exit pid={} reason={reason}",
         std::process::id()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s81_the_crash_mask_serve_installs_masks_a_header_value_in_a_crash_line() {
+        let line = crashlog::crash_line("authorization: FAKE-TOKEN-0000", "src/x.rs", 7);
+        let masked = CRASH_MASK(&line);
+        assert!(!masked.contains("FAKE-TOKEN-0000"), "{masked}");
+        assert!(masked.starts_with("huddle-router: crash: "), "{masked}");
+    }
 }

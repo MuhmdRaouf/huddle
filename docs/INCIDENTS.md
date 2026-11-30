@@ -1279,12 +1279,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-daemon/tests/b3_output.rs:s22_a_bearer_token_in_compact_shapes_is_redacted,
   crates/huddle-daemon/tests/b3_output.rs:s22_an_authorization_value_without_a_scheme_is_redacted,
   crates/huddle-daemon/tests/b3_output.rs:s22_two_secret_headers_in_one_compact_token_are_both_redacted,
-  crates/huddle-daemon/tests/b3_output.rs:s22_an_authorization_value_after_spaced_separators_is_redacted
+  crates/huddle-daemon/tests/b3_output.rs:s22_an_authorization_value_after_spaced_separators_is_redacted,
+  crates/huddle-daemon/tests/b3_output.rs:s81_leftover_header_shapes_are_redacted
 - **Rule:** the redactor masks `authorization`, `proxy-authorization` and `x-api-key` values by
   name through one shared scan: the name, then tabs or spaces, then a separator (`authorization
   = T` counts; `authorization failed` does not). It also masks the token after `Bearer` wherever
   that word stands on its own. Every match in a token counts: the mask runs from the earliest value to the
-  token's end, and a value that starts in the next token masks that one too.
+  token's end, and a value that starts in the next token masks that one too. Percent-encoded
+  separators (`%3A`, `%20`), escaped JSON, an `=>` arrow and a tab after `x-api-key` count as
+  gaps, and an unknown scheme word (`Token`, `Digest`) is masked with the token after it.
 
 ## 2026-11-30, a refused thread could abort the router or its supervisor
 
@@ -1447,3 +1450,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   both and the next run does both again; a store with no text keeps no part; and each router
   start scans once for unused parts, so parts an older build left behind go the first time a
   new router runs, with capture on or off.
+
+## 2026-11-30, a panic message went to router.log unmasked
+
+- **What happened:** the crash hook wrote a panic's message straight to `router.log` (mode
+  0644). A message that quoted a header value, such as `authorization: <key>`, would have been
+  filed whole: the output masker covered stdout and stderr only.
+- **Cause:** `install_crash_hook` built the crash line from the panic payload and logged it with
+  no masking. The masker lives in the daemon, which the router's crash log does not depend on.
+- **Guard:** crates/huddle-router/src/crashlog.rs:s81_the_crash_line_goes_through_the_mask
+- **Rule:** the crash hook takes a mask, and `huddle router serve` passes the daemon's output
+  masker, so a crash line is masked the same way as any other output line. No code path files a
+  bare key (no header name or `Bearer` before it): lane keys go out as `Bearer <key>`, Z.ai's bare
+  `authorization` values are marked sensitive, and `SecretString` prints `***`.
