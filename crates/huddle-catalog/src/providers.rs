@@ -97,7 +97,7 @@ const fn plain(id: &'static str, label: &'static str) -> ModelRef {
 }
 
 // Each list names every model the provider's own model or pricing page offers on the endpoint
-// the lane uses: the model setup picks first, then newest first. GLM 5.4's hints are not
+// the lane uses, newest first: setup picks the first. GLM 5.4's hints are not
 // verified, and it is written with its plain id: Claude Code drops a `[1m]` row whose behaves-as
 // model needs a 1M entitlement the account lacks.
 const ZAI: [ModelRef; 13] = [
@@ -118,9 +118,9 @@ const ZAI: [ModelRef; 13] = [
 
 // The K2 models run a 262,144-token window, far below the 1M a behaves-as hint would name.
 const KIMI: [ModelRef; 6] = [
-    wide("kimi-k3", "Kimi K3"),
     wide("kimi-k3.1-pro", "Kimi K3.1 Pro"),
     wide("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed"),
+    wide("kimi-k3", "Kimi K3"),
     plain("kimi-k2.7-code", "Kimi K2.7 Code"),
     plain("kimi-k2.7-code-highspeed", "Kimi K2.7 Code Highspeed"),
     plain("kimi-k2.6", "Kimi K2.6"),
@@ -134,8 +134,8 @@ const DEEPSEEK: [ModelRef; 2] = [
 // MiniMax-M2.7-highspeed runs a 204,800-token window, far below the 1M a behaves-as hint would
 // name, and keeps its xhigh effort.
 const MINIMAX: [ModelRef; 3] = [
-    wide("MiniMax-M3", "MiniMax M3"),
     wide("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash"),
+    wide("MiniMax-M3", "MiniMax M3"),
     ModelRef {
         default_effort: Some("xhigh"),
         ..plain("MiniMax-M2.7-highspeed", "MiniMax M2.7 Highspeed")
@@ -144,8 +144,8 @@ const MINIMAX: [ModelRef; 3] = [
 
 // Model Studio publishes ids only, so each label spells out its id.
 const QWEN: [ModelRef; 22] = [
-    wide("qwen3.8-max", "Qwen 3.8 Max"),
     wide("qwen4-max", "Qwen 4 Max"),
+    wide("qwen3.8-max", "Qwen 3.8 Max"),
     wide("qwen3.8-flash", "Qwen 3.8 Flash"),
     plain("qwen3.8-2.4t-a95b", "Qwen 3.8 2.4T A95B"),
     plain("qwen3.8-27b", "Qwen 3.8 27B"),

@@ -9,8 +9,8 @@ fn provider(id: &str) -> &'static Provider {
     provider_by_id(id).expect("catalog provider")
 }
 
-/// Every model each provider serves, as `(provider, id, label)`, in the catalog's order: the
-/// model setup picks first, then newest first.
+/// Every model each provider serves, as `(provider, id, label)`, in the catalog's order: newest
+/// first, so setup picks the first.
 const KNOWN: [(&str, &str, &str); 46] = [
     ("zai", "glm-5.4", "GLM 5.4"),
     ("zai", "glm-5.3", "GLM 5.3"),
@@ -25,9 +25,9 @@ const KNOWN: [(&str, &str, &str); 46] = [
     ("zai", "glm-4.6", "GLM 4.6"),
     ("zai", "glm-4.5", "GLM 4.5"),
     ("zai", "glm-4.5-air", "GLM 4.5 Air"),
-    ("kimi", "kimi-k3", "Kimi K3"),
     ("kimi", "kimi-k3.1-pro", "Kimi K3.1 Pro"),
     ("kimi", "kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed"),
+    ("kimi", "kimi-k3", "Kimi K3"),
     ("kimi", "kimi-k2.7-code", "Kimi K2.7 Code"),
     (
         "kimi",
@@ -37,15 +37,15 @@ const KNOWN: [(&str, &str, &str); 46] = [
     ("kimi", "kimi-k2.6", "Kimi K2.6"),
     ("deepseek", "deepseek-v4-pro", "DeepSeek V4 Pro"),
     ("deepseek", "deepseek-flash", "DeepSeek Flash"),
-    ("minimax", "MiniMax-M3", "MiniMax M3"),
     ("minimax", "MiniMax-M3.1-Flash", "MiniMax M3.1 Flash"),
+    ("minimax", "MiniMax-M3", "MiniMax M3"),
     (
         "minimax",
         "MiniMax-M2.7-highspeed",
         "MiniMax M2.7 Highspeed",
     ),
-    ("qwen", "qwen3.8-max", "Qwen 3.8 Max"),
     ("qwen", "qwen4-max", "Qwen 4 Max"),
+    ("qwen", "qwen3.8-max", "Qwen 3.8 Max"),
     ("qwen", "qwen3.8-flash", "Qwen 3.8 Flash"),
     ("qwen", "qwen3.8-2.4t-a95b", "Qwen 3.8 2.4T A95B"),
     ("qwen", "qwen3.8-27b", "Qwen 3.8 27B"),
@@ -136,7 +136,7 @@ fn q3_hints_follow_the_window_rule() {
 }
 
 #[test]
-fn q3_setup_still_picks_the_same_model() {
+fn q5_setup_picks_the_newest_model() {
     let picks: Vec<&str> = providers()
         .iter()
         .filter_map(|p| newest(p).map(|m| m.id))
@@ -145,10 +145,10 @@ fn q3_setup_still_picks_the_same_model() {
         picks,
         [
             "glm-5.4",
-            "kimi-k3",
+            "kimi-k3.1-pro",
             "deepseek-v4-pro",
-            "MiniMax-M3",
-            "qwen3.8-max"
+            "MiniMax-M3.1-Flash",
+            "qwen4-max"
         ]
     );
 }

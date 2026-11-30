@@ -44,10 +44,13 @@ fn x224_every_builtin_is_non_empty_and_claimed_by_its_lane() {
     }
     let expected = [
         ("zai", vec!["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
-        ("kimi", vec!["kimi-k3", "kimi-k2.6"]),
+        ("kimi", vec!["kimi-k3.1-pro", "kimi-k3", "kimi-k2.6"]),
         ("deepseek", vec!["deepseek-v4-pro", "deepseek-flash"]),
-        ("minimax", vec!["MiniMax-M3", "MiniMax-M2.7-highspeed"]),
-        ("qwen", vec!["qwen3.8-max", "qwen3.8-flash"]),
+        (
+            "minimax",
+            vec!["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7-highspeed"],
+        ),
+        ("qwen", vec!["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]),
     ];
     for (id, list) in expected {
         let got: Vec<&str> = provider(id).builtin.iter().map(|m| m.id).collect();
@@ -74,7 +77,7 @@ fn x224_models_for_none_is_the_newest() {
         assert_eq!(ids(&list), [p.builtin[0].id], "{}", p.id);
     }
     let kimi = models_for(provider("kimi"), None);
-    assert_eq!(kimi[0].label, "Kimi K3");
+    assert_eq!(kimi[0].label, "Kimi K3.1 Pro");
 }
 
 #[test]

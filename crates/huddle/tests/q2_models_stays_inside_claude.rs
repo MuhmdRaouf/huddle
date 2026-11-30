@@ -80,7 +80,10 @@ fn q2_the_bare_word_prints_the_list_and_the_link_and_opens_nothing() {
     let out = world.run(&["provider", "kimi", "models"]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
+    assert!(
+        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        "{stdout}"
+    );
     assert!(
         stdout.ends_with(&format!(
             "pick: huddle provider kimi models add <id>\nopen in your browser: {}\n",
@@ -97,7 +100,10 @@ fn q2_open_opens_the_tick_list() {
     let out = world.run(&["provider", "kimi", "models", "--open"]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
+    assert!(
+        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        "{stdout}"
+    );
     assert!(
         stdout.ends_with(&format!("opened in your browser: {}\n", world.tick_list())),
         "{stdout}"
@@ -128,12 +134,12 @@ fn q2_json_prints_the_shown_rows_and_opens_nothing() {
     let rows = rows.as_array().expect("an array of rows");
     let picked = rows
         .iter()
-        .find(|row| row["id"] == "kimi-k3")
+        .find(|row| row["id"] == "kimi-k3.1-pro")
         .expect("the newest kimi model is listed");
     assert_eq!(
         picked,
-        &json!({"id": "kimi-k3", "name": "Kimi K3", "picked": true, "written": false,
-                "price": {"input": 3.0, "output": 15.0}})
+        &json!({"id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "picked": true, "written": false,
+                "price": null})
     );
     for row in rows {
         let mut keys: Vec<&String> = row.as_object().expect("a row").keys().collect();

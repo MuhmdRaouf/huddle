@@ -18,7 +18,8 @@ use serde_json::Value;
 
 /// A made-up key; it must never reach an answer, the router's output or a file it writes.
 const KEY: &str = "sk-x248-made-up-key-0123456789";
-const LIST: &str = r#"{"data":[{"id":"kimi-k3"},{"id":"kimi-k2.6"},{"id":"moonshot-v1-8k"}]}"#;
+const LIST: &str =
+    r#"{"data":[{"id":"kimi-k3.1-pro"},{"id":"kimi-k2.6"},{"id":"moonshot-v1-8k"}]}"#;
 const PICK: &str = r#"{"provider":"kimi","ids":["kimi-k2.6"]}"#;
 const DASHBOARD_HOST: &str = "hub.example.test";
 
@@ -161,7 +162,7 @@ fn x248_open_then_tick_puts_the_model_in_settings_and_agents() {
         .iter()
         .map(|m| m["id"].as_str().expect("id"))
         .collect();
-    assert_eq!(ids, ["kimi-k3", "kimi-k2.6"], "{listed}");
+    assert_eq!(ids, ["kimi-k3.1-pro", "kimi-k2.6"], "{listed}");
     assert_eq!(list.requests()[0].path, "/v1/models");
 
     let ticked = tick(daemon.port, PICK);
@@ -200,7 +201,7 @@ fn x248_open_then_tick_puts_the_model_in_settings_and_agents() {
         text(&fs::read(settings(twin.root())).expect("twin settings.json"))
     );
     assert!(page_settings.contains("\"kimi-k2.6\""), "{page_settings}");
-    assert!(!page_settings.contains("kimi-k3"), "{page_settings}");
+    assert!(!page_settings.contains("kimi-k3.1-pro"), "{page_settings}");
     let page_agents = agents(root);
     assert_eq!(
         page_agents.keys().collect::<Vec<_>>(),
@@ -216,7 +217,11 @@ fn x248_a_post_without_origin_or_to_a_dashboard_host_with_a_port_changes_nothing
     let daemon = router(&list);
     let root = daemon.home.root();
     assert_eq!(
-        tick(daemon.port, r#"{"provider":"kimi","ids":["kimi-k3"]}"#).status,
+        tick(
+            daemon.port,
+            r#"{"provider":"kimi","ids":["kimi-k3.1-pro"]}"#
+        )
+        .status,
         200
     );
     let settings_before = fs::read(settings(root)).expect("settings.json");
@@ -276,7 +281,10 @@ fn x248_uninstall_after_a_page_pick_restores_settings_bytes() {
     fs::create_dir_all(root.join(".claude")).expect("mkdir .claude");
     fs::write(settings(root), before).expect("write settings");
 
-    for body in [r#"{"provider":"kimi","ids":["kimi-k3","kimi-k2.6"]}"#, PICK] {
+    for body in [
+        r#"{"provider":"kimi","ids":["kimi-k3.1-pro","kimi-k2.6"]}"#,
+        PICK,
+    ] {
         let ticked = tick(daemon.port, body);
         assert_eq!(ticked.status, 200, "{body}: {}", ticked.body);
     }

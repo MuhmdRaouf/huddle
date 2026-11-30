@@ -64,3 +64,36 @@ fn x230_a_second_setup_writes_nothing() {
         modified
     );
 }
+
+#[test]
+fn q5_an_install_with_kimi_k3_picked_keeps_it() {
+    let (_home, paths) = fixture();
+    let kimi = provider_by_id("kimi").expect("kimi");
+    set_chosen(&paths.config_dir, "kimi", &["kimi-k3".to_string()]).expect("seed kimi");
+    enable(&paths, kimi).expect("first enable");
+    let path = models_path(&paths.config_dir);
+    let bytes = fs::read(&path).expect("read models.toml");
+    let settings = paths.claude_dir.join("settings.json");
+    let written = fs::read(&settings).expect("read settings");
+    enable(&paths, kimi).expect("setup again");
+    assert_eq!(
+        chosen(&paths.config_dir, "kimi").expect("read"),
+        Some(vec!["kimi-k3".to_string()])
+    );
+    assert_eq!(fs::read(&path).expect("read again"), bytes);
+    assert_eq!(fs::read(&settings).expect("read settings again"), written);
+    let text = String::from_utf8_lossy(&written).into_owned();
+    assert!(text.contains("\"kimi-k3\""), "{text}");
+    assert!(!text.contains("kimi-k3.1-pro"), "{text}");
+}
+
+#[test]
+fn q5_a_new_install_picks_kimi_k3_1_pro() {
+    let (_home, paths) = fixture();
+    let kimi = provider_by_id("kimi").expect("kimi");
+    enable(&paths, kimi).expect("enable");
+    assert_eq!(
+        chosen(&paths.config_dir, "kimi").expect("read"),
+        Some(vec!["kimi-k3.1-pro".to_string()])
+    );
+}

@@ -15,7 +15,7 @@ use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use serde_json::Value;
 
 const KEY: &str = "sk-p6-made-up-key-0123456789";
-const LIST: &str = r#"{"data":[{"id":"kimi-k3"},{"id":"kimi-k2.6"}]}"#;
+const LIST: &str = r#"{"data":[{"id":"kimi-k3.1-pro"},{"id":"kimi-k2.6"}]}"#;
 const PICK: &str = r#"{"provider":"kimi","ids":["kimi-k2.6"]}"#;
 const HUB: &str = "hub.example.test";
 const OTHER: &str = "other.example.test";
@@ -127,7 +127,7 @@ fn p6_a_configured_host_lists_and_ticks() {
         .iter()
         .map(|m| m["id"].as_str().expect("id").to_string())
         .collect();
-    assert_eq!(ids, ["kimi-k3", "kimi-k2.6"], "{read}");
+    assert_eq!(ids, ["kimi-k3.1-pro", "kimi-k2.6"], "{read}");
 
     let ticked = through_hub(daemon.port, "POST", &tick_headers(Some(&origin)), PICK);
     assert!(ticked.starts_with("HTTP/1.1 200"), "{ticked}");
@@ -135,7 +135,7 @@ fn p6_a_configured_host_lists_and_ticks() {
     let after = String::from_utf8(fs::read(settings(root)).expect("settings.json"))
         .expect("utf-8 settings");
     assert!(after.contains("\"kimi-k2.6\""), "{after}");
-    assert!(!after.contains("kimi-k3"), "{after}");
+    assert!(!after.contains("kimi-k3.1-pro"), "{after}");
     assert!(root.join(".claude/agents/kimi-k2.6.md").is_file());
 }
 

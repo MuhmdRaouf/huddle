@@ -760,12 +760,12 @@ mod tests {
 
     #[test]
     fn x238_add_remove_set_from_no_choice() {
-        let add = Action::Add(strings(&["kimi-k9", "kimi-k3"]));
+        let add = Action::Add(strings(&["kimi-k9", "kimi-k3.1-pro"]));
         assert_eq!(
             next_choice(kimi(), &add, None),
-            Ok(strings(&["kimi-k3", "kimi-k9"]))
+            Ok(strings(&["kimi-k3.1-pro", "kimi-k9"]))
         );
-        let remove = Action::Remove(strings(&["kimi-k3"]));
+        let remove = Action::Remove(strings(&["kimi-k3.1-pro"]));
         assert_eq!(next_choice(kimi(), &remove, None), Ok(Vec::new()));
         let set = Action::Set(strings(&["kimi-k2.6", "kimi-k9", "kimi-k2.6"]));
         assert_eq!(

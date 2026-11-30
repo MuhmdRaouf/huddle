@@ -10,7 +10,7 @@ use huddle_testkit::{ports::free_port, temp_home::TempHome};
 
 /// A made-up key; it must never reach stdout or stderr.
 const KEY: &str = "sk-x238-made-up-key-0123456789";
-const LIST: &str = r#"{"data":[{"id":"kimi-k9"},{"id":"kimi-k3"},{"id":"moonshot-v1-8k"}]}"#;
+const LIST: &str = r#"{"data":[{"id":"kimi-k9"},{"id":"kimi-k3.1-pro"},{"id":"moonshot-v1-8k"}]}"#;
 
 fn huddle(home: &TempHome, args: &[&str], base_url: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_huddle"))
@@ -74,7 +74,10 @@ fn x238_models_lists_the_live_list() {
         !stdout.contains("kimi-k9"),
         "an id huddle does not know: {stdout}"
     );
-    assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
+    assert!(
+        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("moonshot"), "{stdout}");
     assert!(
         stdout.contains("pick: huddle provider kimi models add <id>\nopen in your browser: "),
@@ -96,7 +99,10 @@ fn x238_a_dead_upstream_lists_built_in() {
         stdout.contains("list: built-in (the live list is unknown)\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
+    assert!(
+        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        "{stdout}"
+    );
     assert!(stdout.contains("[ ] kimi-k2.6  Kimi K2.6\n"), "{stdout}");
 }
 
@@ -113,13 +119,13 @@ fn x238_add_puts_the_model_in_settings_and_agents() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     assert_eq!(
         chosen(&home),
-        Some(vec!["kimi-k3".to_owned(), "kimi-k9".to_owned()])
+        Some(vec!["kimi-k3.1-pro".to_owned(), "kimi-k9".to_owned()])
     );
     let json = fs::read_to_string(settings(&home)).expect("settings.json");
     assert!(json.contains("\"kimi-k9\""), "{json}");
-    assert!(json.contains("\"kimi-k3\""), "{json}");
+    assert!(json.contains("\"kimi-k3.1-pro\""), "{json}");
     assert!(agent(&home, "kimi-k9").exists());
-    assert!(agent(&home, "kimi-k3").exists());
+    assert!(agent(&home, "kimi-k3.1-pro").exists());
     assert!(
         stdout.ends_with("Restart Claude Code to see the change in /model.\n"),
         "{stdout}"
@@ -146,7 +152,7 @@ fn x238_add_puts_the_model_in_settings_and_agents() {
     );
     assert_eq!(
         chosen(&home),
-        Some(vec!["kimi-k3".to_owned(), "kimi-k9".to_owned()])
+        Some(vec!["kimi-k3.1-pro".to_owned(), "kimi-k9".to_owned()])
     );
 
     let json_before = fs::read(settings(&home)).expect("settings.json");
@@ -165,7 +171,7 @@ fn x238_add_puts_the_model_in_settings_and_agents() {
     }
     assert_eq!(
         chosen(&home),
-        Some(vec!["kimi-k3".to_owned(), "kimi-k9".to_owned()])
+        Some(vec!["kimi-k3.1-pro".to_owned(), "kimi-k9".to_owned()])
     );
     assert_eq!(
         fs::read(settings(&home)).expect("settings.json"),
@@ -179,18 +185,21 @@ fn x238_remove_the_last_leaves_none() {
     enable_kimi(&home);
     let out = huddle(
         &home,
-        &["provider", "kimi", "models", "remove", "kimi-k3"],
+        &["provider", "kimi", "models", "remove", "kimi-k3.1-pro"],
         &dead_url(),
     );
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     assert_eq!(chosen(&home), Some(Vec::new()));
-    assert!(!agent(&home, "kimi-k3").exists());
+    assert!(!agent(&home, "kimi-k3.1-pro").exists());
     let json = fs::read_to_string(settings(&home)).unwrap_or_default();
     assert!(!json.contains("kimi-"), "{json}");
     let listing = huddle(&home, &["provider", "kimi", "models"], &dead_url());
     let listed = text(&listing.stdout);
-    assert!(listed.contains("[ ] kimi-k3  Kimi K3\n"), "{listed}");
+    assert!(
+        listed.contains("[ ] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        "{listed}"
+    );
     assert!(!listed.contains("[x]"), "{listed}");
 }
 

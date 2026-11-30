@@ -14,7 +14,7 @@ use serde_json::Value;
 /// A made-up key; it must never reach an answer or the output.
 const KEY: &str = "sk-q1-made-up-key-0123456789";
 /// Two ids huddle knows, two it does not, one no lane claims.
-const LIST: &str = r#"{"data":[{"id":"kimi-k9"},{"id":"kimi-k3"},{"id":"kimi-k8"},{"id":"kimi-k2.6"},{"id":"moonshot-v1-8k"}]}"#;
+const LIST: &str = r#"{"data":[{"id":"kimi-k9"},{"id":"kimi-k3.1-pro"},{"id":"kimi-k8"},{"id":"kimi-k2.6"},{"id":"moonshot-v1-8k"}]}"#;
 
 fn fake_list() -> FakeUpstream {
     tokio::runtime::Runtime::new()
@@ -67,7 +67,7 @@ fn q1_the_printed_list_shows_known_ids_and_a_picked_unknown_one() {
         rows,
         [
             "[x] kimi-k9  no price",
-            "[x] kimi-k3  Kimi K3",
+            "[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price",
             "[ ] kimi-k2.6  Kimi K2.6",
         ],
         "{stdout}"
@@ -125,11 +125,11 @@ fn q1_the_dashboard_list_shows_known_ids_and_a_picked_unknown_one() {
     let opened = read_list(daemon.port);
     assert_eq!(opened.status, 200, "{}", opened.body);
     let ids: Vec<String> = listed(&opened).into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, ["kimi-k3", "kimi-k2.6"], "{}", opened.body);
+    assert_eq!(ids, ["kimi-k3.1-pro", "kimi-k2.6"], "{}", opened.body);
 
     let ticked = tick(
         daemon.port,
-        r#"{"provider":"kimi","ids":["kimi-k3","kimi-k9"]}"#,
+        r#"{"provider":"kimi","ids":["kimi-k3.1-pro","kimi-k9"]}"#,
     );
     assert_eq!(ticked.status, 200, "{}", ticked.body);
     let unclaimed = tick(
@@ -143,7 +143,7 @@ fn q1_the_dashboard_list_shows_known_ids_and_a_picked_unknown_one() {
         listed(&after),
         [
             ("kimi-k9".to_owned(), true),
-            ("kimi-k3".to_owned(), true),
+            ("kimi-k3.1-pro".to_owned(), true),
             ("kimi-k2.6".to_owned(), false),
         ],
         "{}",

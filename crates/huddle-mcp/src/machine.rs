@@ -208,7 +208,7 @@ mod tests {
     fn x233_no_choice_lists_the_newest() {
         let home = TempHome::new("x233-newest");
         let setup = kimi(&home);
-        assert_eq!(setup.models, vec!["kimi-k3".to_string()]);
+        assert_eq!(setup.models, vec!["kimi-k3.1-pro".to_string()]);
         assert!(setup.agents.is_empty());
     }
 }

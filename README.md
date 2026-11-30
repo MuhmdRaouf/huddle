@@ -106,10 +106,10 @@ run `/huddle:setup` again: it names each old plugin it finds. Then use
 | Provider | Models | Commands |
 |---|---|---|
 | Z.ai GLM | your choice; newest built-in `glm-5.4` | `/huddle:zai:setup`, `/huddle:zai:remove`, `/huddle:zai:usage`, `/huddle:zai:models` |
-| Moonshot Kimi | your choice; newest built-in `kimi-k3` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage`, `/huddle:kimi:models` |
+| Moonshot Kimi | your choice; newest built-in `kimi-k3.1-pro` | `/huddle:kimi:setup`, `/huddle:kimi:remove`, `/huddle:kimi:usage`, `/huddle:kimi:models` |
 | DeepSeek | your choice; newest built-in `deepseek-v4-pro` | `/huddle:deepseek:setup`, `/huddle:deepseek:remove`, `/huddle:deepseek:usage`, `/huddle:deepseek:models` |
-| MiniMax | your choice; newest built-in `MiniMax-M3` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage`, `/huddle:minimax:models` |
-| Alibaba Qwen | your choice; newest built-in `qwen3.8-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
+| MiniMax | your choice; newest built-in `MiniMax-M3.1-Flash` | `/huddle:minimax:setup`, `/huddle:minimax:remove`, `/huddle:minimax:usage`, `/huddle:minimax:models` |
+| Alibaba Qwen | your choice; newest built-in `qwen4-max` | `/huddle:qwen:setup`, `/huddle:qwen:remove`, `/huddle:qwen:usage`, `/huddle:qwen:models` |
 
 `/huddle:<p>:models` lists the provider's models huddle knows by name, out of what the provider's own list returns (the built-in list when that list cannot be read), plus any model that is ticked or already in `/model`, so it can be unticked; it marks a ticked one `/model` does not hold yet `not in /model yet`, with the `add` that writes it. Inside Claude Code it then asks in Claude's dialog which of those models to keep in `/model` (the current picks marked `picked`) and runs `set` with your answer; cancelling the dialog changes nothing. It opens no browser: it prints the link to the dashboard's tick list for that provider, `http://127.0.0.1:<port>/#providers?provider=<p>`, and `huddle provider <p> models --open` opens that page. `/huddle:<p>:models add <id>` puts one in `/model` and writes its agent at once, or tick them on the dashboard. Each model shows under its name, such as `GLM 5.3 Flash`; a label you gave a row yourself stays. A row an earlier huddle wrote counts as huddle's, so `set` and `remove` take it out; a row you changed stays. Restart Claude Code to see it.
 In a terminal, `huddle provider <p> models` is a checkbox list: up/down or j/k move, space ticks, enter saves like `set`, esc or q leaves without change.
