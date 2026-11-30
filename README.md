@@ -525,7 +525,8 @@ request ends, or after 10 minutes.
 
 A finished request is one row in `huddle.db`, which holds no prompt, key or header value (`text.db` does, with capture on, see above).
 Rows are kept `[history] keep_days` days in `config.toml`, 90 by default. While
-`config.toml` does not parse, no rows are pruned and the router log says so. The
+`config.toml` does not parse, `history` is there but is not a table, or `keep_days` is there
+but is not a positive whole number, no rows are pruned and the router log says so. The
 dashboard's time picker (15 min to 90 days, or an absolute from-to), the session and
 project totals and the request search read it. Claude models are priced
 at API list rates and shown as API-equivalent.

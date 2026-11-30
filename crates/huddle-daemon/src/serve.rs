@@ -1295,7 +1295,7 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
 }
 
 /// One prune of the history database, off the async runtime. A failure, or a prune skipped
-/// over a broken config file, is one log line.
+/// over a config that cannot say the keep time, is one log line.
 async fn prune_history(paths: &Paths, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);
@@ -1303,11 +1303,8 @@ async fn prune_history(paths: &Paths, log: &Logger) {
     let pruned =
         tokio::task::spawn_blocking(move || history_upkeep::prune(&db, &config, now)).await;
     match pruned {
-        Ok(Ok(Some(_))) => {}
-        Ok(Ok(None)) => log(
-            "huddle-router: history prune skipped: config.toml cannot be read or does not parse"
-                .to_string(),
-        ),
+        Ok(Ok(history_upkeep::PruneOutcome::Pruned(_))) => {}
+        Ok(Ok(history_upkeep::PruneOutcome::Skipped(skip))) => log(skip.log_line().to_string()),
         Ok(Err(error)) => log(format!("huddle-router: history prune: {error}")),
         Err(error) => log(format!("huddle-router: history prune: {error}")),
     }
@@ -1429,6 +1426,58 @@ pub(crate) fn singleton_line(error: &SingletonError) -> String {
 mod tests {
     use super::*;
     use huddle_testkit::temp_home::TempHome;
+
+    /// Runs one prune against a home whose `config.toml` holds `config`, and answers the lines
+    /// it logged.
+    async fn prune_lines(config: &str) -> Vec<String> {
+        let home = TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        let config_path = dashboard_hosts::config_path(&paths);
+        std::fs::create_dir_all(config_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&config_path, config).expect("write");
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&lines);
+        let log: Logger = Arc::new(move |line| sink.lock().expect("lines").push(line));
+        prune_history(&paths, &log).await;
+        lines.lock().map(|lines| lines.clone()).expect("lines")
+    }
+
+    #[tokio::test]
+    async fn s78_a_skipped_prune_logs_one_line_that_names_the_cause_not_the_text() {
+        let unparsable = prune_lines("[history]\nkeep_days = 365\nsecret-marker = = 1\n").await;
+        assert_eq!(
+            unparsable,
+            vec![
+                history_upkeep::PruneSkip::ConfigUnreadable
+                    .log_line()
+                    .to_string()
+            ]
+        );
+        let invalid = prune_lines("[history]\nkeep_days = \"secret-marker\"\n").await;
+        assert_eq!(
+            invalid,
+            vec![
+                history_upkeep::PruneSkip::KeepDaysInvalid
+                    .log_line()
+                    .to_string()
+            ]
+        );
+        assert!(
+            invalid[0].contains("keep_days") && !invalid[0].contains("secret-marker"),
+            "{invalid:?}"
+        );
+        let not_a_table = prune_lines("history = \"secret-marker\"\n").await;
+        assert_eq!(
+            not_a_table,
+            vec![
+                history_upkeep::PruneSkip::HistoryInvalid
+                    .log_line()
+                    .to_string()
+            ]
+        );
+        assert!(!not_a_table[0].contains("secret-marker"), "{not_a_table:?}");
+    }
 
     #[tokio::test]
     async fn l11_the_takeover_lock_is_held_by_the_receiver_and_freed_when_it_drops() {

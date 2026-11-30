@@ -93,50 +93,102 @@ impl FillState {
     }
 }
 
-/// `[history] keep_days` of the config file; the default when the file, the table or the key
-/// is missing or not a positive integer, or the file does not parse.
+/// `[history] keep_days` of the config file, for the dashboard; the default when the file, the
+/// table or the key is missing, the key is not a positive whole number, or the file does not
+/// parse. A prune reads it through [`prune`], which skips on the last two.
 pub fn keep_days(config_path: &Path) -> u64 {
     std::fs::read_to_string(config_path)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
-        .map_or(DEFAULT_KEEP_DAYS, |table| keep_days_in(&table))
-}
-
-/// The keep time a prune may use: `None` when the config file is there but cannot be read or
-/// does not parse, so a broken file never prunes at the default.
-fn prune_keep_days(config_path: &Path) -> Option<u64> {
-    match std::fs::read_to_string(config_path) {
-        Ok(text) => text
-            .parse::<toml::Table>()
-            .ok()
-            .map(|table| keep_days_in(&table)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(DEFAULT_KEEP_DAYS),
-        Err(_) => None,
-    }
-}
-
-/// `[history] keep_days` of a parsed config; the default when the table or the key is missing or
-/// not a positive integer.
-fn keep_days_in(table: &toml::Table) -> u64 {
-    table
-        .get("history")
-        .and_then(|history| history.get("keep_days")?.as_integer())
-        .and_then(|days| u64::try_from(days).ok())
-        .filter(|days| *days > 0)
+        .and_then(|table| keep_days_in(&table).ok())
         .unwrap_or(DEFAULT_KEEP_DAYS)
 }
 
-/// Deletes the rows older than the configured keep time. Returns how many went, or `None` when
-/// the config file cannot be read or does not parse and nothing was pruned.
+/// Why a prune deleted nothing: the config cannot say how long rows are kept, and guessing the
+/// default would delete rows the user meant to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PruneSkip {
+    /// `config.toml` is there but cannot be read or does not parse.
+    ConfigUnreadable,
+    /// `history` is there but is not a table (`history = 5`, `[[history]]`).
+    HistoryInvalid,
+    /// `[history] keep_days` is there but is not a positive whole number.
+    KeepDaysInvalid,
+}
+
+impl PruneSkip {
+    /// The one log line a skipped prune writes. It names the file or the key, never their text.
+    pub fn log_line(self) -> &'static str {
+        match self {
+            PruneSkip::ConfigUnreadable => {
+                "huddle-router: history prune skipped: config.toml cannot be read or does not parse"
+            }
+            PruneSkip::HistoryInvalid => {
+                "huddle-router: history prune skipped: [history] in config.toml is not a table"
+            }
+            PruneSkip::KeepDaysInvalid => {
+                "huddle-router: history prune skipped: [history] keep_days in config.toml is not a positive whole number"
+            }
+        }
+    }
+}
+
+/// What one prune did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PruneOutcome {
+    /// This many rows past the keep time went.
+    Pruned(usize),
+    Skipped(PruneSkip),
+}
+
+/// The keep time a prune may use: the default when the file, `[history]` or the key is missing;
+/// a skip when the file cannot be read or does not parse, `history` is not a table, or the key
+/// is not a positive whole number.
+fn prune_keep_days(config_path: &Path) -> Result<u64, PruneSkip> {
+    let text = match std::fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DEFAULT_KEEP_DAYS);
+        }
+        Err(_) => return Err(PruneSkip::ConfigUnreadable),
+    };
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|_| PruneSkip::ConfigUnreadable)?;
+    keep_days_in(&table)
+}
+
+/// `[history] keep_days` of a parsed config: the default when `history` is absent or is a table
+/// without `keep_days`; a skip when `history` is there but is not a table, or `keep_days` is there
+/// but is not a positive whole number.
+fn keep_days_in(table: &toml::Table) -> Result<u64, PruneSkip> {
+    let Some(history) = table.get("history") else {
+        return Ok(DEFAULT_KEEP_DAYS);
+    };
+    let history = history.as_table().ok_or(PruneSkip::HistoryInvalid)?;
+    let Some(value) = history.get("keep_days") else {
+        return Ok(DEFAULT_KEEP_DAYS);
+    };
+    value
+        .as_integer()
+        .and_then(|days| u64::try_from(days).ok())
+        .filter(|days| *days > 0)
+        .ok_or(PruneSkip::KeepDaysInvalid)
+}
+
+/// Deletes the rows older than the configured keep time, or skips when the config cannot say
+/// what that time is.
 pub fn prune(
     db_path: &Path,
     config_path: &Path,
     now_ms: u64,
-) -> Result<Option<usize>, HistoryError> {
-    let Some(days) = prune_keep_days(config_path) else {
-        return Ok(None);
-    };
-    History::open(db_path)?.prune(days, now_ms).map(Some)
+) -> Result<PruneOutcome, HistoryError> {
+    match prune_keep_days(config_path) {
+        Ok(days) => History::open(db_path)?
+            .prune(days, now_ms)
+            .map(PruneOutcome::Pruned),
+        Err(skip) => Ok(PruneOutcome::Skipped(skip)),
+    }
 }
 
 /// Fills the rows of the last `window_ms` whose usage is unknown from the session logs under
@@ -366,9 +418,67 @@ mod tests {
             .insert(&[row(NOW - 8 * DAY, None), row(NOW - 6 * DAY, None)])
             .expect("insert");
 
-        assert_eq!(prune(&db, &config, NOW).expect("prune"), Some(1));
+        assert_eq!(
+            prune(&db, &config, NOW).expect("prune"),
+            PruneOutcome::Pruned(1)
+        );
 
         assert_eq!(rows_of(&history).len(), 1);
+    }
+
+    #[test]
+    fn s78_a_keep_days_that_is_not_a_positive_whole_number_skips_the_prune() {
+        for value in ["\"365\"", "365.0", "0", "-5"] {
+            let home = TempHome::new();
+            let db = home.root().join("huddle.db");
+            let config = home.root().join("config.toml");
+            std::fs::write(&config, format!("[history]\nkeep_days = {value}\n")).expect("write");
+            let mut history = History::open(&db).expect("open");
+            history
+                .insert(&[row(NOW - 100 * DAY, None), row(NOW - 6 * DAY, None)])
+                .expect("insert");
+
+            assert_eq!(
+                prune(&db, &config, NOW).expect("prune"),
+                PruneOutcome::Skipped(PruneSkip::KeepDaysInvalid),
+                "{value}"
+            );
+
+            assert_eq!(rows_of(&history).len(), 2, "keep_days = {value} pruned");
+        }
+    }
+
+    /// What one prune does to a 100-day row and a 6-day row under `config`, and how many rows
+    /// are left.
+    fn prune_under(config: &str) -> (PruneOutcome, usize) {
+        let home = TempHome::new();
+        let db = home.root().join("huddle.db");
+        let path = home.root().join("config.toml");
+        std::fs::write(&path, config).expect("write");
+        let mut history = History::open(&db).expect("open");
+        history
+            .insert(&[row(NOW - 100 * DAY, None), row(NOW - 6 * DAY, None)])
+            .expect("insert");
+        let outcome = prune(&db, &path, NOW).expect("prune");
+        (outcome, rows_of(&history).len())
+    }
+
+    #[test]
+    fn s78_a_history_that_is_not_a_table_skips_the_prune() {
+        for config in [
+            "history = 5\n",
+            "history = \"365\"\n",
+            "[[history]]\nkeep_days = 365\n",
+        ] {
+            let (outcome, left) = prune_under(config);
+            assert_eq!(
+                outcome,
+                PruneOutcome::Skipped(PruneSkip::HistoryInvalid),
+                "{config}"
+            );
+            assert_eq!(left, 2, "{config} pruned");
+        }
+        assert_eq!(prune_under("history = {}\n"), (PruneOutcome::Pruned(1), 1));
     }
 
     #[test]
@@ -386,7 +496,10 @@ mod tests {
             .insert(&[row(NOW - 100 * DAY, None), row(NOW - 6 * DAY, None)])
             .expect("insert");
 
-        assert_eq!(prune(&db, &config, NOW).expect("prune"), None);
+        assert_eq!(
+            prune(&db, &config, NOW).expect("prune"),
+            PruneOutcome::Skipped(PruneSkip::ConfigUnreadable)
+        );
 
         assert_eq!(rows_of(&history).len(), 2);
     }

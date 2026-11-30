@@ -1090,9 +1090,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   log line.
 - **Cause:** `keep_days` answered the 90-day default for a file that did not parse, the same as
   for a missing key, and the prune used that answer.
-- **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s16_a_config_that_does_not_parse_skips_the_prune
-- **Rule:** a prune runs only on a `config.toml` that is missing or parses. A file that cannot be
-  read or does not parse skips the prune and writes one log line per pass.
+- **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s16_a_config_that_does_not_parse_skips_the_prune,
+  crates/huddle-daemon/src/history_upkeep.rs:s78_a_keep_days_that_is_not_a_positive_whole_number_skips_the_prune,
+  crates/huddle-daemon/src/history_upkeep.rs:s78_a_history_that_is_not_a_table_skips_the_prune,
+  crates/huddle-daemon/src/serve.rs:s78_a_skipped_prune_logs_one_line_that_names_the_cause_not_the_text
+- **Rule:** a prune runs only on a `config.toml` that is missing or parses, with `history`
+  absent or a table (`history = {}` counts), and `keep_days` in it absent (90 days) or a positive
+  whole number. A file that cannot be read or does not parse, a `history` that is not a table
+  (`history = 5`, `[[history]]`), or a `keep_days` such as `"365"`, `365.0`, `0` or `-5`, skips
+  the prune and writes one log line per pass that names the file, the table or the key, never
+  their text.
 
 ## 2026-11-30, after a handover, stop left the old router draining
 
