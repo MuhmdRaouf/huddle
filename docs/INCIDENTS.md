@@ -1054,3 +1054,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   huddle never wrote.
 - **Guard:** crates/huddle-setup/tests/settings_undo.rs:s67_base_url_mode_undo_takes_the_router_base_url_out
 - **Rule:** undo judges only the keys huddle wrote; a proxy huddle did not write never stops it.
+
+## 2026-11-30, uninstall wrote over the user's later edits of huddle's keys
+
+- **What happened:** uninstall put back the values huddle had found, whatever the user wrote
+  since: a `NO_PROXY` entry added after setup was lost, and a `NODE_EXTRA_CA_CERTS` the user
+  re-pointed was deleted.
+- **Cause:** the slow path restored every key in the ledger blindly; only tool search checked
+  that it still held what huddle wrote.
+- **Guard:** crates/huddle-setup/tests/settings_undo.rs:s69_a_no_proxy_the_user_edited_after_the_patch_stays,
+  crates/huddle-setup/tests/settings_undo.rs:s69_a_ca_path_the_user_repointed_stays
+- **Rule:** undo puts a key back only while it still holds what huddle wrote.

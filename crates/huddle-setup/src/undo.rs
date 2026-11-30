@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use huddle_config::paths::Paths;
+use huddle_pki::ca::ca_cert_path;
 
+use crate::env_file::merge_no_proxy;
 use crate::ledger_file;
 use crate::model_entries::equals_pristine;
 use crate::settings::{
@@ -92,13 +94,8 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
 
     if let Some(env) = doc.get_mut("env").and_then(Value::as_object_mut) {
         for (key, before) in &ledger.before {
-            // A base URL that no longer names a loopback router is the user's.
-            if key == "ANTHROPIC_BASE_URL"
-                && env
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !proxy_is_ours(value))
-            {
+            let current = env.get(key).and_then(Value::as_str);
+            if !still_huddles(paths, key, before.as_deref(), current) {
                 continue;
             }
             match before {
@@ -106,12 +103,6 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
                     env.insert(key.clone(), Value::String(value.clone()));
                 }
                 None => {
-                    // Tool search was huddle's doing only while it still says what huddle wrote.
-                    if key == "ENABLE_TOOL_SEARCH"
-                        && env.get(key).and_then(Value::as_str) != Some("true")
-                    {
-                        continue;
-                    }
                     env.shift_remove(key);
                 }
             }
@@ -151,6 +142,20 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     drop_files(paths)?;
     drop_pristine(paths)?;
     Ok(UndoOutcome::Restored { exact: false })
+}
+
+/// Whether `key` still holds what huddle wrote, so undo may put `before` back. A value the user
+/// changed after the patch is theirs and stays. The proxy is judged before the loop; a base URL
+/// counts as huddle's while it is absent or names a loopback router.
+fn still_huddles(paths: &Paths, key: &str, before: Option<&str>, current: Option<&str>) -> bool {
+    let wrote = match key {
+        "ANTHROPIC_BASE_URL" => return current.is_none_or(proxy_is_ours),
+        "NODE_EXTRA_CA_CERTS" => ca_cert_path(&paths.ca_dir).to_string_lossy().into_owned(),
+        "NO_PROXY" => merge_no_proxy(before).0,
+        "ENABLE_TOOL_SEARCH" => "true".to_string(),
+        _ => return true,
+    };
+    current == Some(wrote.as_str())
 }
 
 /// Whether an `HTTPS_PROXY` or `ANTHROPIC_BASE_URL` value names a loopback router: huddle never

@@ -332,3 +332,50 @@ fn s68_undo_keeps_a_symlinked_settings_file_a_link() {
     assert!(meta.file_type().is_symlink(), "the link is gone");
     assert_eq!(fs::read_to_string(&real).expect("read"), ODD_FORMAT);
 }
+
+/// A NO_PROXY list the user changed after huddle merged its entries in is the user's now: undo
+/// leaves it as the user left it.
+#[test]
+fn s69_a_no_proxy_the_user_edited_after_the_patch_stays() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(&settings, "{\"env\":{\"NO_PROXY\":\"corp.local\"}}\n").expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(doc["env"]["NO_PROXY"], "corp.local,localhost,127.0.0.1");
+    doc["env"]["NO_PROXY"] = serde_json::json!("corp.local,localhost,127.0.0.1,other.local");
+    fs::write(&settings, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    undo(&paths).expect("undo");
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(
+        after["env"]["NO_PROXY"],
+        "corp.local,localhost,127.0.0.1,other.local"
+    );
+    assert!(after["env"].get("HTTPS_PROXY").is_none(), "{after}");
+}
+
+/// A CA path the user pointed elsewhere after the patch is the user's: undo keeps it.
+#[test]
+fn s69_a_ca_path_the_user_repointed_stays() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(&settings, "{\"theme\":\"dark\"}\n").expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    doc["env"]["NODE_EXTRA_CA_CERTS"] = serde_json::json!("/corp/ca.pem");
+    fs::write(&settings, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    undo(&paths).expect("undo");
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after["env"]["NODE_EXTRA_CA_CERTS"], "/corp/ca.pem");
+    assert!(after["env"].get("HTTPS_PROXY").is_none(), "{after}");
+}

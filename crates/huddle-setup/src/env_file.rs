@@ -169,7 +169,7 @@ fn proxy_mode(plan: &mut EnvPlan, view: &EnvView, target: &RouterTarget) {
 
 /// Keeps the user's NO_PROXY entries in their order and appends the loopback entries they lack;
 /// no current value starts a fresh list.
-fn merge_no_proxy(current: Option<&str>) -> (String, Vec<&str>) {
+pub(crate) fn merge_no_proxy(current: Option<&str>) -> (String, Vec<&str>) {
     let mut entries: Vec<&str> = Vec::new();
     if let Some(current) = current {
         for entry in current.split(',') {
