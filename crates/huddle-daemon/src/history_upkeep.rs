@@ -201,6 +201,10 @@ pub fn fill_missing(
     window_ms: u64,
 ) -> Result<usize, HistoryError> {
     let since = now_ms.saturating_sub(window_ms);
+    // No fill reads a log older than the wide window again; its place would only cost memory.
+    state
+        .reader
+        .forget_before(now_ms.saturating_sub(WIDE_FILL_WINDOW_MS));
     let settled = history.settle_failed(since)?;
     let ids = state.askable(history.missing_usage(since)?, now_ms);
     if std::mem::take(&mut state.rewind) {
@@ -793,6 +797,41 @@ mod tests {
             .expect("filled row");
         assert_eq!(filled.tokens_out, Some(11));
         assert_eq!(filled.tokens_in, Some(15));
+    }
+
+    #[test]
+    fn s80_a_log_older_than_the_wide_window_drops_its_cursor() {
+        let home = TempHome::new();
+        write_log(home.root());
+        let mut history = History::open(&home.root().join("huddle.db")).expect("open");
+        history
+            .insert(&[row(NOW - DAY / 2, Some("req_in_no_log"))])
+            .expect("insert");
+        let mut state = FillState::default();
+        fill_missing(
+            &mut history,
+            &mut state,
+            home.root(),
+            NOW,
+            WIDE_FILL_WINDOW_MS,
+        )
+        .expect("fill");
+        assert_eq!(
+            state.reader.logs_held(),
+            1,
+            "the fill holds the log's place"
+        );
+
+        // The log, last written an hour before NOW, is past the wide window 31 days later.
+        let later = NOW + 31 * DAY;
+        fill_missing(&mut history, &mut state, home.root(), later, FILL_WINDOW_MS)
+            .expect("later fill");
+
+        assert_eq!(
+            state.reader.logs_held(),
+            0,
+            "the old log's place is still held"
+        );
     }
 
     #[test]

@@ -1353,3 +1353,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/src/capture/recorder.rs:s62_a_recorder_thread_that_fails_to_start_is_logged_and_started_again
 - **Rule:** a background thread that fails to start is logged once and started again by the
   next caller; only a started thread is kept.
+
+## 2026-11-30, the session reader held the place of every log it had ever read
+
+- **What happened:** with Claude Code's `cleanupPeriodDays` raised past 30, the daemon's history
+  fill kept a saved place and a request-id list for every session log it had read since start,
+  so its memory grew with uptime.
+- **Cause:** S21 keeps each log's place across fills. A place went only when its file was
+  deleted, shrank or was re-read, never when the log aged out of the widest fill window.
+- **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s80_a_log_older_than_the_wide_window_drops_its_cursor
+- **Rule:** every fill drops the place of a log last modified before the 30-day wide window, or
+  gone: no fill reads such a log again.

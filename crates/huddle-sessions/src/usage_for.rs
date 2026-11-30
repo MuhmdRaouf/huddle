@@ -35,9 +35,11 @@ pub fn usage_for(claude_dir: &Path, ids: &[String], since_ms: u64) -> Vec<LogUsa
 /// appended since. A log whose modified time and length are unchanged is skipped, and a log that
 /// became shorter is read from its start. Only a requested id found in the newly read bytes is
 /// credited: a line read before its id was asked for is read again only after [`rewind`].
-/// A log's cursor is kept while the log exists, also through calls whose window leaves it out.
+/// A log's cursor is kept while the log exists, also through calls whose window leaves it out,
+/// until [`forget_before`] drops it.
 ///
 /// [`rewind`]: UsageReader::rewind
+/// [`forget_before`]: UsageReader::forget_before
 #[derive(Default)]
 pub struct UsageReader {
     cursors: HashMap<PathBuf, Cursor>,
@@ -57,6 +59,19 @@ struct Cursor {
 }
 
 impl UsageReader {
+    /// Drops the place of every log last modified before `horizon_ms`, or gone: no call whose
+    /// window starts at or after the horizon reads it again, so its place and ids only cost
+    /// memory.
+    pub fn forget_before(&mut self, horizon_ms: u64) {
+        self.cursors
+            .retain(|path, _| modified_ms(path).is_some_and(|at| at >= horizon_ms));
+    }
+
+    /// How many logs the reader holds a place for.
+    pub fn logs_held(&self) -> usize {
+        self.cursors.len()
+    }
+
     /// Every byte read from a log so far, counting a partial last line each time it is read.
     pub fn bytes_read(&self) -> u64 {
         self.bytes_read
