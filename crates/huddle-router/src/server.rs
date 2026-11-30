@@ -191,8 +191,9 @@ pub async fn receive(
     receive_within(req, limit, IDLE_TIMEOUT).await
 }
 
-/// Reads the whole body, or answers why it could not be: a bad path 400, over the limit 413, a
-/// client that sends nothing for `idle` 504, a body that errors cuts the connection.
+/// Reads the whole body, or answers why it could not be: a bad path 400, over the limit 413 (at
+/// once, unread, when the Content-Length says so), a client that sends nothing for `idle` 504, a
+/// body that errors cuts the connection.
 // The err side is the whole answer; the 128-byte move only happens on a failure path.
 #[allow(clippy::result_large_err)]
 pub async fn receive_within(
@@ -208,16 +209,21 @@ pub async fn receive_within(
         ));
     }
     let (parts, mut body) = req.into_parts();
+    let length = parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    // A length past the limit already proves the body cannot be taken: answer at once and close,
+    // without reading it.
+    if length.is_some_and(|len| len > limit) {
+        return Err(too_large_answer());
+    }
     // The buffer holds only what has arrived: an announced length reserves at most
     // `FIRST_RESERVE` up front, so a client that announces 64 MiB and sends nothing pins no more.
     // While the bytes stay within the announced length the buffer doubles up to it and stops
     // there; a body with no length, or one that passes it, grows by `Vec`'s own doubling.
-    let announced = parts
-        .headers
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&len| (1..=limit).contains(&len));
+    let announced = length.filter(|&len| len >= 1);
     let mut buf = Vec::with_capacity(announced.map_or(0, |len| len.min(FIRST_RESERVE)) as usize);
     let mut size: u64 = 0;
     let mut too_large = false;
@@ -239,8 +245,8 @@ pub async fn receive_within(
         };
         size = size.saturating_add(datum.len() as u64);
         if size > limit {
-            // Past the limit nothing is kept; the rest is drained before answering, so a client
-            // still uploading can read the 413.
+            // A body without a length that passes the limit: nothing more is kept, and the rest
+            // is drained before answering, so a client still uploading can read the 413.
             too_large = true;
             continue;
         }
@@ -254,17 +260,22 @@ pub async fn receive_within(
         buf.extend_from_slice(&datum);
     }
     if too_large {
-        let mut response = anthropic_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "request_too_large",
-            "huddle-router router: request body over 64 MiB",
-        );
-        response
-            .headers_mut()
-            .insert(CONNECTION, HeaderValue::from_static("close"));
-        return Err(response);
+        return Err(too_large_answer());
     }
     Ok((parts, Bytes::from(buf)))
+}
+
+/// The 413 for a body over the limit; the connection closes after it.
+fn too_large_answer() -> Response<RespBody> {
+    let mut response = anthropic_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "request_too_large",
+        "huddle-router router: request body over 64 MiB",
+    );
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 /// A response whose body errors immediately: hyper closes the connection, no complete answer

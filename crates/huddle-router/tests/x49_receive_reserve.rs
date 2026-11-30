@@ -150,6 +150,27 @@ async fn x49_a_body_over_the_limit_is_still_413() {
 }
 
 #[tokio::test]
+async fn s64_an_announced_length_over_the_limit_is_413_before_any_body_byte() {
+    let _serial = SERIAL.lock().await;
+    let got: Got = Arc::default();
+    let port = start(receiving(128 * 1024, got.clone())).await;
+    let mut s = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    // The head alone announces a body past the limit; no body byte is ever sent.
+    s.write_all(head(200 * 1024).as_bytes())
+        .await
+        .expect("head");
+    let mut out = vec![0u8; 12];
+    tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut out))
+        .await
+        .expect("the 413 comes without waiting for the body")
+        .expect("read");
+    assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 413"));
+    assert!(got.lock().await.is_empty());
+}
+
+#[tokio::test]
 async fn x49_a_chunked_body_still_arrives_whole() {
     let _serial = SERIAL.lock().await;
     let got: Got = Arc::default();
