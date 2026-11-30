@@ -4,7 +4,7 @@ use huddle_config::paths::Paths;
 use huddle_setup::env_file::RouterTarget;
 use huddle_setup::model_entries::{RemoveOutcome, apply, remove};
 use huddle_setup::settings::{apply_proxy, backup_path, ledger_path, pristine_path, settings_path};
-use huddle_setup::undo::{UndoOutcome, undo};
+use huddle_setup::undo::{UndoOutcome, undo, undo_for_port};
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -501,6 +501,148 @@ fn s77_a_users_key_behind_the_link_stays() {
             .expect("the link is gone")
             .file_type()
             .is_symlink()
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&real).expect("read")).expect("json");
+    assert_eq!(after, serde_json::json!({"theme": "dark"}));
+}
+
+/// Settings that still name an older huddle router (the default port, from an earlier install):
+/// setup moves the proxy and drops the base URL. Uninstall must not bring the old router address
+/// back in either key: that router is stopped.
+#[test]
+fn s76_uninstall_never_brings_back_an_old_router_address() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    let old = format!(
+        "http://127.0.0.1:{}",
+        huddle_config::paths::DEFAULT_ROUTER_PORT
+    );
+    let original = format!(
+        "{{\"theme\":\"dark\",\"env\":{{\"HTTPS_PROXY\":\"{old}\",\"ANTHROPIC_BASE_URL\":\"{old}\"}}}}\n"
+    );
+    fs::write(&settings, &original).expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+    let patched = fs::read_to_string(&settings).expect("read");
+    assert!(!patched.contains("ANTHROPIC_BASE_URL"), "{patched}");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after["theme"], "dark");
+    assert!(after["env"].get("ANTHROPIC_BASE_URL").is_none(), "{after}");
+    assert!(after["env"].get("HTTPS_PROXY").is_none(), "{after}");
+}
+
+/// The same old addresses, with a user edit after the install (the slow path): the old router
+/// keys stay out and the user's edit stays.
+#[test]
+fn s76_the_slow_path_drops_an_old_router_address_too() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    let old = format!(
+        "http://127.0.0.1:{}",
+        huddle_config::paths::DEFAULT_ROUTER_PORT
+    );
+    fs::write(
+        &settings,
+        format!("{{\"env\":{{\"HTTPS_PROXY\":\"{old}\",\"ANTHROPIC_BASE_URL\":\"{old}\"}}}}\n"),
+    )
+    .expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    doc["userAdded"] = serde_json::json!(true);
+    fs::write(&settings, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after, serde_json::json!({"userAdded": true}));
+}
+
+/// A user's own local gateway on another loopback port is not a huddle router: undo gives the
+/// file back byte for byte with it.
+#[test]
+fn s76_a_local_gateway_on_another_port_is_kept() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    let original = "{\"env\":{\"HTTPS_PROXY\":\"http://127.0.0.1:4000\"}}\n";
+    fs::write(&settings, original).expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    assert_eq!(fs::read_to_string(&settings).expect("read"), original);
+}
+
+/// An old address on the port huddle's router is configured on (the fixture's 18999) is a huddle
+/// router too, as setup judges it: uninstall takes it out, not only the default port's.
+#[test]
+fn s76_an_old_address_on_huddles_own_port_is_dropped() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(
+        &settings,
+        "{\"theme\":\"dark\",\"env\":{\"HTTPS_PROXY\":\"http://127.0.0.1:18999\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:18999\"}}\n",
+    )
+    .expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+
+    assert_eq!(
+        undo_for_port(&paths, target.port).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after, serde_json::json!({"theme": "dark"}));
+}
+
+/// A symlinked settings.json at 0644 holding an old router address: the fast path writes the
+/// cleaned file through the link, the link stays, the target keeps its mode, and the outcome
+/// says the bytes are not the original's.
+#[test]
+fn s76_a_linked_file_with_an_old_address_stays_a_link_with_its_mode() {
+    let (home, paths, target) = fixture();
+    let real = home.root().join("dotfiles").join("claude-settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    let old = format!(
+        "http://127.0.0.1:{}",
+        huddle_config::paths::DEFAULT_ROUTER_PORT
+    );
+    fs::write(
+        &real,
+        format!("{{\"theme\":\"dark\",\"env\":{{\"HTTPS_PROXY\":\"{old}\"}}}}\n"),
+    )
+    .expect("write");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o644)).expect("chmod");
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    std::os::unix::fs::symlink(&real, &settings).expect("link");
+    apply_proxy(&paths, &target).expect("patch");
+
+    assert_eq!(
+        undo_for_port(&paths, target.port).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let meta = fs::symlink_metadata(&settings).expect("meta");
+    assert!(meta.file_type().is_symlink(), "the link is gone");
+    assert_eq!(fs::read_link(&settings).expect("link"), real);
+    assert_eq!(
+        fs::metadata(&real).expect("meta").permissions().mode() & 0o777,
+        0o644
     );
     let after: serde_json::Value =
         serde_json::from_slice(&fs::read(&real).expect("read")).expect("json");

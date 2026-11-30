@@ -6,13 +6,14 @@ use std::path::Path;
 use std::process::Command;
 
 use huddle_catalog::providers::provider_ids;
-use huddle_config::paths::Paths;
+use huddle_config::env::Env;
+use huddle_config::paths::{DEFAULT_ROUTER_PORT, Paths};
 use huddle_config::providers_file::read_enabled;
 
 use crate::agent_files::remove_managed;
 use crate::erase::{self, Erased};
 use crate::settings;
-use crate::undo::{UndoOutcome, undo};
+use crate::undo::{UndoOutcome, undo_for_port};
 use crate::user_bin_link;
 
 /// The lines one uninstall says, in the order the steps ran.
@@ -30,7 +31,8 @@ pub const RESTART_LINE: &str =
 /// before the stop, so no hook starts a router after the stop has looked, and a router a hook
 /// started just before exits without writing anything. Each step's failure is reported in
 /// `lines` and the rest still run.
-pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
+pub fn run(env: &Env, paths: &Paths, exe: &Path) -> UninstallReport {
+    let router_port = huddle_config::paths::router_port(env).unwrap_or(DEFAULT_ROUTER_PORT);
     let mut lines = Vec::new();
     // No providers file (or an unreadable one) means nothing was ever set up.
     let enabled = read_enabled(&paths.config_dir, &provider_ids()).unwrap_or_default();
@@ -74,7 +76,7 @@ pub fn run(paths: &Paths, exe: &Path) -> UninstallReport {
         }
     }
 
-    match undo(paths) {
+    match undo_for_port(paths, router_port) {
         Ok(UndoOutcome::Nothing) => {
             lines.push("nothing to undo in settings.json".to_string());
         }

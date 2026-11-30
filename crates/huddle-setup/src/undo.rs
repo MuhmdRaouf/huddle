@@ -11,10 +11,10 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use huddle_config::atomic::write_atomic;
-use huddle_config::paths::Paths;
+use huddle_config::paths::{DEFAULT_ROUTER_PORT, Paths};
 use huddle_pki::ca::ca_cert_path;
 
-use crate::env_file::merge_no_proxy;
+use crate::env_file::{is_router_url, merge_no_proxy};
 use crate::ledger_file;
 use crate::model_entries::equals_pristine;
 use crate::settings::{
@@ -34,6 +34,12 @@ pub enum UndoOutcome {
 }
 
 pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
+    undo_for_port(paths, DEFAULT_ROUTER_PORT)
+}
+
+/// [`undo`] for a router configured on `router_port`: an address of a huddle router on that port
+/// or the default one is never written back.
+pub fn undo_for_port(paths: &Paths, router_port: u16) -> Result<UndoOutcome, SettingsError> {
     let _lock = lock_settings(paths)?;
     let Some(ledger) = read_ledger(&ledger_path(paths))? else {
         drop_pristine(paths)?;
@@ -67,6 +73,13 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
                 path: backup.clone(),
                 source,
             })?;
+            let (_, mut original_doc) = load_doc(&backup)?;
+            if drop_old_router_keys(&mut original_doc, paths, router_port) {
+                write_doc(&settings, &original_doc, Some(bytes))?;
+                drop_files(paths)?;
+                drop_pristine(paths)?;
+                return Ok(UndoOutcome::Restored { exact: false });
+            }
             restore_bytes(&settings, &original)?;
         }
         drop_files(paths)?;
@@ -120,10 +133,15 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
         doc.shift_remove("env");
     }
 
+    // An old router address the before-values brought back is taken out; the exact copies
+    // below hold it too, so the result is written as it stands.
+    let dropped_old_router = drop_old_router_keys(&mut doc, paths, router_port);
+
     // What is left equals the pristine copy: its own bytes come back, formatting included,
     // however many other writers touched the file in between. Rows an earlier huddle wrote into
     // the pristine copy, which a provider's remove took out, come back with it.
-    if let Some((bytes, pristine)) = pristine_doc(paths)?
+    if !dropped_old_router
+        && let Some((bytes, pristine)) = pristine_doc(paths)?
         && equals_pristine(&doc, &pristine)
     {
         restore_bytes(&settings, &bytes)?;
@@ -133,7 +151,8 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     }
 
     // A result equal to the backup gets the backup's own bytes, unusual formatting included.
-    if let Ok((Some(original), backup_doc)) = load_doc(&backup)
+    if !dropped_old_router
+        && let Ok((Some(original), backup_doc)) = load_doc(&backup)
         && doc == backup_doc
     {
         restore_bytes(&settings, &original)?;
@@ -146,6 +165,45 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     drop_files(paths)?;
     drop_pristine(paths)?;
     Ok(UndoOutcome::Restored { exact: false })
+}
+
+/// Takes out the proxy and base-URL keys that name an earlier huddle router (loopback on
+/// `router_port` or the default router port, as setup judges it), and with them tool search and the CA path while they hold huddle's
+/// values; an `env` left empty goes too. That router is stopped, so the keys are never the
+/// user's to keep. A loopback address on another port is the user's own and stays. Returns
+/// whether anything was taken out.
+fn drop_old_router_keys(doc: &mut Map<String, Value>, paths: &Paths, router_port: u16) -> bool {
+    let Some(env) = doc.get_mut("env").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let old_router = |env: &Map<String, Value>, key: &str| {
+        env.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| is_router_url(value, router_port))
+    };
+    let stale: Vec<&str> = ["HTTPS_PROXY", "https_proxy", "ANTHROPIC_BASE_URL"]
+        .into_iter()
+        .filter(|key| old_router(env, key))
+        .collect();
+    if stale.is_empty() {
+        return false;
+    }
+    for key in stale {
+        env.shift_remove(key);
+    }
+    let ca = ca_cert_path(&paths.ca_dir).to_string_lossy().into_owned();
+    for (key, ours) in [
+        ("ENABLE_TOOL_SEARCH", "true"),
+        ("NODE_EXTRA_CA_CERTS", ca.as_str()),
+    ] {
+        if env.get(key).and_then(Value::as_str) == Some(ours) {
+            env.shift_remove(key);
+        }
+    }
+    if env.is_empty() {
+        doc.shift_remove("env");
+    }
+    true
 }
 
 /// Whether `key` still holds what huddle wrote, so undo may put `before` back. A value the user

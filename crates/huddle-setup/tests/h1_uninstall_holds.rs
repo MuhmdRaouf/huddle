@@ -49,7 +49,7 @@ fn h1_uninstall_leaves_a_folder_not_named_huddle() {
     );
     touch(&paths.config_dir, "config.toml");
 
-    let report = run(&paths, &fake_exe(&home, &[]));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home, &[]));
 
     let lines = text(&report.lines);
     assert!(
@@ -76,7 +76,7 @@ fn h1_failed_router_stop_keeps_the_folders_it_writes_to() {
         touch(dir, "kept.txt");
     }
 
-    let report = run(&paths, &fake_exe(&home, &["router stop"]));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home, &["router stop"]));
 
     let lines = text(&report.lines);
     // The default run folder sits inside the state folder and has no line of its own.
@@ -101,7 +101,7 @@ fn h1_failed_provider_remove_keeps_providers_toml() {
     set_enabled(&paths.config_dir, "zai", true).expect("enable");
     touch(&paths.state_dir, "huddle.db");
 
-    let report = run(&paths, &fake_exe(&home, &["provider zai"]));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home, &["provider zai"]));
 
     let lines = text(&report.lines);
     assert!(
@@ -127,7 +127,7 @@ fn h1_default_run_folder_goes_with_the_state_folder_and_says_nothing() {
     touch(&paths.run_dir, "router.toml");
     touch(&paths.state_dir, "huddle.db");
 
-    let report = run(&paths, &fake_exe(&home, &[]));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home, &[]));
 
     let lines = text(&report.lines);
     assert!(!lines.contains("left in place"), "{lines}");
@@ -144,7 +144,7 @@ fn h1_a_missing_folder_not_named_huddle_is_not_reported() {
         &[("HUDDLE_CACHE_HOME", missing.to_str().expect("utf8"))],
     );
 
-    let report = run(&paths, &fake_exe(&home, &[]));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home, &[]));
 
     let lines = text(&report.lines);
     assert!(!lines.contains("left in place"), "{lines}");

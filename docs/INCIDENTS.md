@@ -1319,3 +1319,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a blocking tool gets a cancel flag that its call sets when it is dropped. The wait
   checks it every 100 ms and also ends after twelve failed reads of the record in a row. The
   job itself keeps running.
+
+## 2026-11-30, uninstall brought back an old router address
+
+- **What happened:** settings.json still named an earlier huddle router (`HTTPS_PROXY` and
+  `ANTHROPIC_BASE_URL` at the default port). Setup moved the proxy and took the base URL out;
+  uninstall put both back from the backup, so every new Claude Code session called a stopped
+  router.
+- **Cause:** undo restored the bytes and values huddle found, and those already held huddle's
+  own earlier address.
+- **Guard:** crates/huddle-setup/tests/settings_undo.rs:s76_uninstall_never_brings_back_an_old_router_address,
+  crates/huddle-setup/tests/settings_undo.rs:s76_the_slow_path_drops_an_old_router_address_too,
+  crates/huddle-setup/tests/settings_undo.rs:s76_a_local_gateway_on_another_port_is_kept,
+  crates/huddle-setup/tests/settings_undo.rs:s76_an_old_address_on_huddles_own_port_is_dropped
+- **Rule:** undo never writes back a huddle router address (the default port or huddle's own); a loopback address on another port
+  is the user's and stays.

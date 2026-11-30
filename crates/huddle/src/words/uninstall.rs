@@ -23,7 +23,7 @@ pub fn run(_args: &[String], env: &Env) -> i32 {
             return 1;
         }
     };
-    let report = huddle_setup::uninstall::run(&paths, &exe);
+    let report = huddle_setup::uninstall::run(env, &paths, &exe);
     for line in &report.lines {
         let _ = writeln!(std::io::stdout(), "{line}");
     }

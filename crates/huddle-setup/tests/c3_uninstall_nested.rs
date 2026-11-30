@@ -40,7 +40,7 @@ fn c3_nested_folder_before_its_parent_gets_no_line() {
     touch(&config, "config.toml");
     touch(&data, "huddle-bin");
 
-    let report = run(&paths, &fake_exe(&home));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home));
 
     let lines = report.lines.join("\n");
     assert!(!lines.contains("left in place"), "{lines}");
@@ -59,7 +59,7 @@ fn c3_uninstall_still_keeps_a_folder_not_named_huddle() {
     touch(&stranger, "theirs.txt");
     touch(&paths.config_dir, "config.toml");
 
-    let report = run(&paths, &fake_exe(&home));
+    let report = run(&Env::with(&[]), &paths, &fake_exe(&home));
 
     let lines = report.lines.join("\n");
     assert!(
