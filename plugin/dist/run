@@ -115,16 +115,26 @@ pick_curl() {
   fi
 }
 
+# The protocols curl may use for <url>: https only, redirects included. A file:// URL, which
+# only HUDDLE_DOWNLOAD_BASE and HUDDLE_LATEST_URL in tests give, stays on file.
+only_https() {
+  case "$1" in
+    file://*) printf '=file\n' ;;
+    *) printf '=https\n' ;;
+  esac
+}
+
 # download <file> <url> <seconds>: 0 when saved; 3 when nothing is published there (HTTP 404, or a
 # missing file:// path); 5 after one stderr line naming the cause (network, disk, HTTP status).
 download() {
   # curl's own diagnostics stay off stderr: the line below names the URL and the cause.
-  code=$("$curl_bin" -fsSL --max-time "$3" -w'%{http_code}' -o "$1" "$2" 2>/dev/null)
+  code=$("$curl_bin" -fsSL --proto "$(only_https "$2")" --proto-redir =https --tlsv1.2 --max-redirs 10 --max-time "$3" -w'%{http_code}' -o "$1" "$2" 2>/dev/null)
   rc=$?
   [ "$rc" -eq 0 ] && return 0
   rm -f "$1"
   case "$rc:$code" in
     22:404 | 37:*) return 3 ;;
+    1:*) printf 'huddle: %s is not https, or redirected off https; huddle downloads only over https\n' "$2" >&2 ;;
     22:*) printf 'huddle: %s answered HTTP %s\n' "$2" "$code" >&2 ;;
     23:*) printf 'huddle: could not write the download into %s (disk full or not writable)\n' "$cache_home" >&2 ;;
     *) printf 'huddle: could not reach %s (curl exit %s: offline, DNS, TLS or a timeout)\n' "$2" "$rc" >&2 ;;
@@ -256,7 +266,7 @@ newer() {
 # The tag of the latest published release, without its leading v; empty when GitHub does not answer.
 latest_published() {
   pick_curl
-  "$curl_bin" -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' "$latest_url" 2>/dev/null |
+  "$curl_bin" -fsSL --proto "$(only_https "$latest_url")" --proto-redir =https --tlsv1.2 --max-redirs 10 --max-time 15 -H 'Accept: application/vnd.github+json' "$latest_url" 2>/dev/null |
     sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p' | sed -n 1p
 }
 

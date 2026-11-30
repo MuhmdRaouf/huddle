@@ -273,3 +273,148 @@ fn hooks_and_unknown_words_change_nothing_before_setup() {
         format!("huddle: no huddle {version} binary for this platform (unsupported-unsupported)\n")
     );
 }
+
+/// A release served over plain http: the asset on the first connection, its SHA256SUMS on the
+/// second.
+fn http_release(root: &Path, version: &str) -> huddle_testkit::fake_upstream::FakeUpstream {
+    use huddle_testkit::fake_upstream::{FakeUpstream, Step};
+    let file = fake_release(root, version, false);
+    let dir = PathBuf::from(file.trim_start_matches("file://")).join(format!("v{version}"));
+    let asset = fs::read(dir.join("huddle-linux-amd64")).expect("asset");
+    let sums = fs::read(dir.join("SHA256SUMS")).expect("sums");
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(FakeUpstream::start(move |conn, _| {
+            if conn == 1 {
+                Step::answer(200, asset.clone())
+            } else {
+                Step::answer(200, sums.clone())
+            }
+        }))
+}
+
+#[test]
+fn s53_a_release_over_plain_http_is_refused() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let server = http_release(&root, &version);
+    let shim_dir = shims(&root, "Linux", "x86_64");
+
+    let out = run_bootstrap(&home, &shim_dir, &server.url(), &["setup", "--install"]);
+
+    assert_ne!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    assert!(
+        !root
+            .join(format!(".local/share/huddle/bin/huddle-{version}"))
+            .exists(),
+        "a binary fetched over http was installed"
+    );
+}
+
+#[test]
+fn s53_every_curl_call_refuses_a_redirect_that_leaves_https() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, "Linux", "x86_64");
+    // Records each call, writes a placeholder to -o, and answers no JSON.
+    write_executable(
+        &shim_dir.join("curl"),
+        "#!/bin/sh\necho \"$*\" >>\"$HOME/curl-args\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) echo x >\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\nexit 0\n",
+    )
+    .expect("write curl");
+    let base = "https://releases.invalid/download";
+
+    run_bootstrap(&home, &shim_dir, base, &["setup"]);
+    let mut update = Command::new("sh");
+    update.arg(dist_run()).arg("update");
+    update.env_clear().envs(home.env());
+    update.env("PATH", format!("{}:/usr/bin:/bin", shim_dir.display()));
+    update.env("HUDDLE_DOWNLOAD_BASE", base);
+    update.env("HUDDLE_LATEST_URL", "https://api.invalid/latest");
+    update.output().expect("run update");
+
+    let calls = fs::read_to_string(root.join("curl-args")).expect("curl ran");
+    assert_eq!(calls.lines().count(), 3, "{calls}");
+    for call in calls.lines() {
+        assert!(
+            call.contains("--proto =https --proto-redir =https"),
+            "a curl call may leave https: {call}"
+        );
+    }
+}
+
+/// PEM text for one DER certificate.
+fn pem(der: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::new();
+    for chunk in der.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                b64.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                b64.push('=');
+            }
+        }
+    }
+    let lines: Vec<&str> = b64
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).expect("ascii"))
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+#[test]
+fn s53_a_redirect_from_https_to_http_is_refused() {
+    use huddle_testkit::fake_upstream::{FakeUpstream, Step};
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let plain = http_release(&root, &version);
+    let target = format!("http://127.0.0.1:{}/asset", plain.port());
+    let tls = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(FakeUpstream::start_tls(move |_, _| {
+            Step::answer_with_headers(302, vec![("location".to_string(), target.clone())], "")
+        }));
+    let cert = root.join("fake-ca.pem");
+    fs::write(&cert, pem(&tls.ca_der())).expect("write pem");
+    let shim_dir = shims(&root, "Linux", "x86_64");
+    // The real curl, trusting only the fake's certificate.
+    write_executable(
+        &shim_dir.join("curl"),
+        &format!(
+            "#!/bin/sh\nexec /usr/bin/curl --cacert '{}' \"$@\"\n",
+            cert.display()
+        ),
+    )
+    .expect("write curl");
+    let base = format!("https://127.0.0.1:{}/download", tls.port());
+
+    let out = run_bootstrap(&home, &shim_dir, &base, &["setup", "--install"]);
+
+    assert_ne!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    assert!(
+        !root
+            .join(format!(".local/share/huddle/bin/huddle-{version}"))
+            .exists(),
+        "a binary reached over a redirect to http was installed"
+    );
+    assert_eq!(tls.requests().len(), 1, "the https server was not asked");
+    assert!(
+        plain.requests().is_empty(),
+        "curl followed the redirect to http"
+    );
+    assert!(
+        stderr_of(&out).contains("is not https, or redirected off https"),
+        "{}",
+        stderr_of(&out)
+    );
+}

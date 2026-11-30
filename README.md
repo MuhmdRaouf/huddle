@@ -557,7 +557,8 @@ Files huddle writes on your machine:
 ### Setup and recovery
 
 1. `/huddle:setup` runs `plugin/dist/run setup`, a POSIX sh script. It downloads
-   the release for this OS and CPU and checks it against `SHA256SUMS`, or builds
+   the release for this OS and CPU over https only (a redirect that leaves https
+   is refused) and checks it against `SHA256SUMS`, or builds
    the checkout with `cargo` while no release is published. It prints one line
    before each download attempt and one before a build, naming the URL or the
    build log (`~/.cache/huddle/build.log`), so a long wait explains itself.
