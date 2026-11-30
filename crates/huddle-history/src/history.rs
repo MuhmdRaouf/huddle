@@ -12,6 +12,14 @@ use huddle_config::files::DIR_MODE;
 
 const DAY_MS: u64 = 86_400_000;
 
+/// The most rows one prune transaction deletes, so the write lock is held briefly and the
+/// writer's 5 s busy wait is never reached.
+const PRUNE_STEP: usize = 5_000;
+
+/// The wait between two prune steps. SQLite's busy handler sleeps up to 100 ms between tries,
+/// so a pause longer than that lets a waiting writer take the lock before the next step.
+const PRUNE_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// The statement `missing_usage` runs: distinct upstream ids of rows since ?1 whose tokens are
 /// still unknown. Pinned to the time index: left alone the planner takes the whole upstream_id
 /// index to get the DISTINCT and the ORDER BY for free, so the 60 s fill reads every row of
@@ -289,12 +297,52 @@ impl History {
         Ok(max.map(from_db))
     }
 
-    /// Deletes rows older than `keep_days` before `now_ms`. Returns how many went.
-    pub fn prune(&self, keep_days: u64, now_ms: u64) -> Result<usize, HistoryError> {
+    /// Deletes rows older than `keep_days` before `now_ms`, in steps of at most `PRUNE_STEP`
+    /// rows with a `PRUNE_PAUSE` after each full one. After each pause it asks `keep_going`,
+    /// and ends on `false`; the next prune carries on from there. Returns how many went.
+    pub fn prune(
+        &self,
+        keep_days: u64,
+        now_ms: u64,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<usize, HistoryError> {
+        self.prune_steps(keep_days, now_ms, &mut |_| {}, &mut || {
+            std::thread::sleep(PRUNE_PAUSE);
+            keep_going()
+        })
+    }
+
+    /// `prune`, calling `step` with the rows each committed delete removed and `pause` between
+    /// two steps; a `pause` that answers `false` ends it.
+    fn prune_steps(
+        &self,
+        keep_days: u64,
+        now_ms: u64,
+        step: &mut dyn FnMut(usize),
+        pause: &mut dyn FnMut() -> bool,
+    ) -> Result<usize, HistoryError> {
         let cutoff = now_ms.saturating_sub(keep_days.saturating_mul(DAY_MS));
-        Ok(self
-            .conn
-            .execute("DELETE FROM requests WHERE at_ms < ?1", [to_db(cutoff)])?)
+        let step_rows = i64::try_from(PRUNE_STEP).unwrap_or(i64::MAX);
+        let mut delete = self.conn.prepare(
+            "DELETE FROM requests WHERE id IN
+                (SELECT id FROM requests WHERE at_ms < ?1 ORDER BY at_ms LIMIT ?2)",
+        )?;
+        let mut gone = 0;
+        // Each execute is its own transaction; the pause after a full one lets a waiting writer
+        // take the lock. A step short of `PRUNE_STEP` was the last, and a pause may end it early.
+        loop {
+            let removed = delete.execute(params![to_db(cutoff), step_rows])?;
+            if removed > 0 {
+                step(removed);
+            }
+            gone += removed;
+            if removed < PRUNE_STEP {
+                return Ok(gone);
+            }
+            if !pause() {
+                return Ok(gone);
+            }
+        }
     }
 }
 
@@ -364,5 +412,77 @@ mod tests {
             shrunk <= WAL_CAP,
             "the WAL is at most 4 MiB after the checkpoint, was {shrunk}"
         );
+    }
+
+    #[test]
+    fn s46_a_prune_pauses_between_full_steps_so_the_writer_gets_the_lock() {
+        let home = TempHome::new();
+        let mut history = History::open(&home.root().join("history/huddle.db")).expect("open");
+        let old = PRUNE_STEP as u64 * 2 + 7;
+        let rows: Vec<Row> = (0..old + 3)
+            .map(|i| Row {
+                at_ms: 1_000 + i,
+                ..Row::default()
+            })
+            .collect();
+        history.insert(&rows).expect("insert");
+        let now = 1_000 + old + 30 * DAY_MS;
+        let mut steps = Vec::new();
+        let mut pauses = 0;
+        let gone = history
+            .prune_steps(30, now, &mut |n| steps.push(n), &mut || {
+                pauses += 1;
+                true
+            })
+            .expect("prune");
+        assert_eq!(gone as u64, old);
+        // Each step is its own short write, and the pause after a full one lets a waiting
+        // writer take the lock before the next.
+        assert_eq!(steps, [PRUNE_STEP, PRUNE_STEP, 7]);
+        assert_eq!(
+            pauses, 2,
+            "one pause after each full step, none after the last"
+        );
+        let mut stmt = history
+            .conn
+            .prepare("SELECT at_ms FROM requests ORDER BY at_ms")
+            .expect("left");
+        let left: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))
+            .expect("left")
+            .collect::<Result<_, _>>()
+            .expect("left");
+        let newest = 1_000 + old as i64;
+        assert_eq!(left, [newest, newest + 1, newest + 2]);
+    }
+
+    #[test]
+    fn s46_a_prune_ends_when_the_pause_says_stop() {
+        let home = TempHome::new();
+        let mut history = History::open(&home.root().join("history/huddle.db")).expect("open");
+        let old = PRUNE_STEP as u64 * 2 + 7;
+        let rows: Vec<Row> = (0..old + 3)
+            .map(|i| Row {
+                at_ms: 1_000 + i,
+                ..Row::default()
+            })
+            .collect();
+        history.insert(&rows).expect("insert");
+        let now = 1_000 + old + 30 * DAY_MS;
+        let mut steps = Vec::new();
+        let gone = history
+            .prune_steps(30, now, &mut |n| steps.push(n), &mut || false)
+            .expect("prune");
+        assert_eq!(
+            steps,
+            [PRUNE_STEP],
+            "a stopping daemon ends the prune at the first pause"
+        );
+        assert_eq!(gone, PRUNE_STEP);
+        let left: i64 = history
+            .conn
+            .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(left as u64, old + 3 - PRUNE_STEP as u64);
     }
 }

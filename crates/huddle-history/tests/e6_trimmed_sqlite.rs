@@ -172,7 +172,9 @@ fn e6_history_queries_run_on_the_trimmed_sqlite() {
             ..row(5 * DAY, "m0")
         }])
         .expect("insert");
-    let removed = history.prune(1, 5 * DAY + 2 * DAY).expect("prune");
+    let removed = history
+        .prune(1, 5 * DAY + 2 * DAY, &mut || true)
+        .expect("prune");
     assert!(removed > 0);
     let left = read
         .search(

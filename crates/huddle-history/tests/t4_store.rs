@@ -198,6 +198,6 @@ fn t4_prune_drops_rows_older_than_keep_days() {
             row(now, "m"),
         ])
         .expect("insert");
-    assert_eq!(history.prune(30, now).expect("prune"), 1);
+    assert_eq!(history.prune(30, now, &mut || true).expect("prune"), 1);
     assert_eq!(everything(&history).len(), 2);
 }

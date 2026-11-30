@@ -617,6 +617,14 @@ async fn engine(
     let (handed_tx, mut handed_rx) = mpsc::unbounded_channel::<u32>();
     let mut handover = (mode == Mode::Standalone)
         .then(|| serve_handover(&run_dir, port, &listener, handed_tx, Arc::clone(&log)));
+    // The taker is awaited on its own task, so a prune running in the schedule arm sees a
+    // handover between two steps instead of after its last one.
+    let (leaving_tx, leaving) = watch::channel(false);
+    let mut taker = tokio::spawn(async move {
+        let taker = next_taker(&mut handed_rx, &mut supervisor_drain).await;
+        let _ = leaving_tx.send(true);
+        taker
+    });
 
     // The record lands before the first request is answered; status and start read it. A
     // router without its record still serves.
@@ -699,7 +707,8 @@ async fn engine(
                 outcome = Ok(ServeOutcome::Stopped);
                 break;
             }
-            Some(taker) = next_taker(&mut handed_rx, &mut supervisor_drain) => {
+            // This arm always breaks: a finished `taker` handle is never polled again.
+            Ok(Some(taker)) = &mut taker => {
                 log(match taker {
                     Some(pid) => format!("huddle-router: handed over to pid {pid}; draining"),
                     None => "huddle-router: draining (handed over by the supervisor)".to_string(),
@@ -762,6 +771,8 @@ async fn engine(
                     port,
                     executable: executable.as_deref(),
                     log: &log,
+                    stop: &stop,
+                    leaving: &leaving,
                 };
                 schedule.run_due(&mut jobs).await;
             }
@@ -776,6 +787,7 @@ async fn engine(
             _ = text_timer.tick() => prune_text(&paths, &capture_now, &log).await,
         }
     }
+    taker.abort();
     if let Some(handover) = &handover {
         handover.stop();
     }
@@ -1161,6 +1173,10 @@ struct Jobs<'a> {
     port: u16,
     executable: Option<&'a Path>,
     log: &'a Logger,
+    /// The run loop's stop signal; a prune asks it between steps.
+    stop: &'a watch::Receiver<bool>,
+    /// Set once the socket is handed over; a prune asks it between steps too.
+    leaving: &'a watch::Receiver<bool>,
 }
 
 impl Runner for Jobs<'_> {
@@ -1188,7 +1204,15 @@ impl Runner for Jobs<'_> {
                 .await
             }
             Job::Fds => sample_fds(self.fds).await,
-            Job::Prune => prune_history(self.paths, self.log).await,
+            Job::Prune => {
+                prune_history(
+                    self.paths,
+                    self.log,
+                    self.stop.clone(),
+                    self.leaving.clone(),
+                )
+                .await
+            }
         }
     }
 }
@@ -1294,14 +1318,23 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
     }
 }
 
-/// One prune of the history database, off the async runtime. A failure, or a prune skipped
-/// over a config that cannot say the keep time, is one log line.
-async fn prune_history(paths: &Paths, log: &Logger) {
+/// One prune of the history database, off the async runtime. It ends between two steps once
+/// `stop` or `leaving` is set, so a stop or a handover never waits for a long prune; the next
+/// prune carries on. A failure, or a prune skipped over a config that cannot say the keep time,
+/// is one log line.
+async fn prune_history(
+    paths: &Paths,
+    log: &Logger,
+    stop: watch::Receiver<bool>,
+    leaving: watch::Receiver<bool>,
+) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);
     let now = now_ms();
-    let pruned =
-        tokio::task::spawn_blocking(move || history_upkeep::prune(&db, &config, now)).await;
+    let pruned = tokio::task::spawn_blocking(move || {
+        history_upkeep::prune(&db, &config, now, || *stop.borrow() || *leaving.borrow())
+    })
+    .await;
     match pruned {
         Ok(Ok(history_upkeep::PruneOutcome::Pruned(_))) => {}
         Ok(Ok(history_upkeep::PruneOutcome::Skipped(skip))) => log(skip.log_line().to_string()),
@@ -1439,7 +1472,9 @@ mod tests {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink = Arc::clone(&lines);
         let log: Logger = Arc::new(move |line| sink.lock().expect("lines").push(line));
-        prune_history(&paths, &log).await;
+        let (_stop, stop) = watch::channel(false);
+        let (_leaving, leaving) = watch::channel(false);
+        prune_history(&paths, &log, stop, leaving).await;
         lines.lock().map(|lines| lines.clone()).expect("lines")
     }
 

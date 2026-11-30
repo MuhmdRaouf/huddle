@@ -47,7 +47,7 @@ fn pruned_daily(home: &TempHome) {
             .collect();
         history.insert(&rows).expect("insert");
         history
-            .prune(KEEP_DAYS, START + (day + 1) * DAY)
+            .prune(KEEP_DAYS, START + (day + 1) * DAY, &mut || true)
             .expect("prune");
     }
 }

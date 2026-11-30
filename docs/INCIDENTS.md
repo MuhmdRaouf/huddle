@@ -1415,3 +1415,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** `drive` called `claim` (the store update to Running) before `write_driver_record`.
 - **Guard:** crates/huddle-jobs/tests/driver.rs:s02_a_job_is_never_running_without_its_driver_record
 - **Rule:** a job moves to Running only after its driver's record is on disk.
+
+## 2026-11-30, a large prune could hold the history write lock past the writer's wait
+
+- **What happened:** a read of the code found that `History::prune` deleted every expired row in
+  one statement. The first prune after `keep_days` is lowered, or after the router was off for
+  weeks, deletes hundreds of thousands of rows in one transaction.
+- **Cause:** one transaction held the write lock for the whole delete; a writer batch that
+  waited past its 5 s busy timeout failed, and its rows (up to 200) were lost.
+- **Guard:** crates/huddle-history/src/history.rs:s46_a_prune_pauses_between_full_steps_so_the_writer_gets_the_lock,
+  crates/huddle-history/src/history.rs:s46_a_prune_ends_when_the_pause_says_stop,
+  crates/huddle-daemon/src/history_upkeep.rs:s46_a_stopped_prune_ends_after_one_step,
+  crates/huddle-daemon/tests/serve_loop.rs:s46_a_handover_ends_a_running_prune
+- **Rule:** a bulk delete on a database a writer shares commits in steps of at most 5000 rows,
+  pauses between steps, longer than SQLite's longest busy-handler sleep, and ends at the next
+  pause when the daemon is stopping or handing over.

@@ -176,16 +176,17 @@ fn keep_days_in(table: &toml::Table) -> Result<u64, PruneSkip> {
         .ok_or(PruneSkip::KeepDaysInvalid)
 }
 
-/// Deletes the rows older than the configured keep time, or skips when the config cannot say
-/// what that time is.
+/// Deletes the rows older than the configured keep time, until `stopping` says the daemon is
+/// stopping (asked between steps), or skips when the config cannot say what that time is.
 pub fn prune(
     db_path: &Path,
     config_path: &Path,
     now_ms: u64,
+    stopping: impl Fn() -> bool,
 ) -> Result<PruneOutcome, HistoryError> {
     match prune_keep_days(config_path) {
         Ok(days) => History::open(db_path)?
-            .prune(days, now_ms)
+            .prune(days, now_ms, &mut || !stopping())
             .map(PruneOutcome::Pruned),
         Err(skip) => Ok(PruneOutcome::Skipped(skip)),
     }
@@ -423,7 +424,7 @@ mod tests {
             .expect("insert");
 
         assert_eq!(
-            prune(&db, &config, NOW).expect("prune"),
+            prune(&db, &config, NOW, || false).expect("prune"),
             PruneOutcome::Pruned(1)
         );
 
@@ -443,7 +444,7 @@ mod tests {
                 .expect("insert");
 
             assert_eq!(
-                prune(&db, &config, NOW).expect("prune"),
+                prune(&db, &config, NOW, || false).expect("prune"),
                 PruneOutcome::Skipped(PruneSkip::KeepDaysInvalid),
                 "{value}"
             );
@@ -463,7 +464,7 @@ mod tests {
         history
             .insert(&[row(NOW - 100 * DAY, None), row(NOW - 6 * DAY, None)])
             .expect("insert");
-        let outcome = prune(&db, &path, NOW).expect("prune");
+        let outcome = prune(&db, &path, NOW, || false).expect("prune");
         (outcome, rows_of(&history).len())
     }
 
@@ -501,7 +502,7 @@ mod tests {
             .expect("insert");
 
         assert_eq!(
-            prune(&db, &config, NOW).expect("prune"),
+            prune(&db, &config, NOW, || false).expect("prune"),
             PruneOutcome::Skipped(PruneSkip::ConfigUnreadable)
         );
 
@@ -900,5 +901,43 @@ mod tests {
         assert_eq!(report.unknown.with_id, 1);
         assert_eq!(report.unknown.older_than_day, 0);
         assert_eq!(report.unknown.without_id, 0);
+    }
+
+    #[test]
+    fn s46_a_stopped_prune_ends_after_one_step() {
+        let home = TempHome::new();
+        let db = home.root().join("huddle.db");
+        let config = home.root().join("config.toml");
+        let old = 5_000 * 2 + 7;
+        let mut rows: Vec<Row> = (0..old).map(|i| row(NOW - 200 * DAY + i, None)).collect();
+        rows.extend((0..3).map(|i| row(NOW - DAY + i, None)));
+        History::open(&db)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+        let outcome = prune(&db, &config, NOW, || true).expect("prune");
+        let PruneOutcome::Pruned(gone) = outcome else {
+            panic!("the prune ran: {outcome:?}");
+        };
+        assert!(
+            gone <= 5_000,
+            "a stopping daemon prunes one step at most: {gone}"
+        );
+        let newer = History::open(&db)
+            .expect("open")
+            .search(
+                Filter::new(Range {
+                    from_ms: NOW - 2 * DAY,
+                    to_ms: NOW,
+                }),
+                Page {
+                    limit: 10,
+                    offset: 0,
+                },
+            )
+            .expect("search")
+            .rows
+            .len();
+        assert_eq!(newer, 3, "the newer rows stay");
     }
 }

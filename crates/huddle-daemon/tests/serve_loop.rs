@@ -248,3 +248,76 @@ async fn a_signal_during_a_drain_ends_the_drain_at_once() {
         "a clean stop with nothing in flight is fast"
     );
 }
+
+/// Counts the rows older than `cutoff_ms` on a connection of the test's own.
+fn rows_before(db: &std::path::Path, cutoff_ms: u64) -> i64 {
+    let conn = rusqlite::Connection::open(db).expect("open");
+    conn.query_row(
+        "SELECT COUNT(*) FROM requests WHERE at_ms < ?1",
+        [i64::try_from(cutoff_ms).expect("ms")],
+        |r| r.get(0),
+    )
+    .expect("count")
+}
+
+#[tokio::test]
+async fn s46_a_handover_ends_a_running_prune() {
+    const DAY: u64 = 86_400_000;
+    let home = TempHome::new();
+    let (env, paths) = fixture(&home);
+    let db = paths.state_dir.join("huddle.db");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    // 100,000 expired rows are 20 prune steps with a pause after each full one.
+    let old = 100_000u64;
+    let mut rows: Vec<huddle_history::Row> = (0..old)
+        .map(|i| huddle_history::Row {
+            at_ms: now - 200 * DAY + i,
+            ..huddle_history::Row::default()
+        })
+        .collect();
+    rows.extend((0..3).map(|i| huddle_history::Row {
+        at_ms: now - DAY + i,
+        ..huddle_history::Row::default()
+    }));
+    huddle_history::History::open(&db)
+        .expect("open")
+        .insert(&rows)
+        .expect("insert");
+
+    let listener = huddle_testkit::ports::listen();
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("addr").port();
+    let (opts, _lines) = options(env, paths, port, false);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (drain_tx, drain_rx) = tokio::sync::mpsc::unbounded_channel();
+    let worker = tokio::spawn(huddle_daemon::serve::run_worker(
+        opts, listener, stop_rx, drain_rx,
+    ));
+
+    // The drain goes only once a step has committed, so the prune is surely running.
+    let cutoff = now - 90 * DAY;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rows_before(&db, cutoff) >= old as i64 {
+        assert!(Instant::now() < deadline, "the prune never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drain_tx.send(()).expect("drain");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .expect("the worker ends")
+        .expect("join")
+        .expect("serve");
+    assert_eq!(outcome, ServeOutcome::HandedOver);
+    assert!(
+        rows_before(&db, cutoff) > 0,
+        "a handover ends the prune at its next pause"
+    );
+    assert_eq!(
+        rows_before(&db, now) - rows_before(&db, cutoff),
+        3,
+        "the newer rows stay"
+    );
+}
