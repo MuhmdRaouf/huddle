@@ -69,7 +69,7 @@ fn p1_models_set_writes_neat_names_and_the_plain_glm_5_4_id() {
     let want: Vec<(String, String)> = [
         ("glm-5.4", "GLM 5.4"),
         ("glm-5.3-flash", "GLM 5.3 Flash"),
-        ("glm-5.3-flashx", "GLM 5.3 Flashx"),
+        ("glm-5.3-flashx", "GLM 5.3 FlashX"),
     ]
     .iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))

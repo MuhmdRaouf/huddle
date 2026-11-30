@@ -74,100 +74,99 @@ impl Quota {
     }
 }
 
-// GLM 5.4's behaves-as hint and effort are not verified.
-// GLM 5.4 is written with its plain id: Claude Code drops a `[1m]` row whose behaves-as model
-// needs a 1M entitlement the account lacks.
-const GLM_5_4: ModelRef = ModelRef {
-    id: "glm-5.4",
-    claude_id: None,
-    label: "GLM 5.4",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+/// A model whose provider states a 1M-token window: it behaves as claude-opus-5-5 at xhigh.
+const fn wide(id: &'static str, label: &'static str) -> ModelRef {
+    ModelRef {
+        id,
+        claude_id: None,
+        label,
+        behaves_as: Some("claude-opus-5-5"),
+        default_effort: Some("xhigh"),
+    }
+}
 
-const GLM_5_3: ModelRef = ModelRef {
-    id: "glm-5.3",
-    claude_id: None,
-    label: "GLM 5.3",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+/// A model with a smaller or unstated window: no behaves-as hint and no default effort.
+const fn plain(id: &'static str, label: &'static str) -> ModelRef {
+    ModelRef {
+        id,
+        claude_id: None,
+        label,
+        behaves_as: None,
+        default_effort: None,
+    }
+}
 
-const GLM_5_3_FLASH: ModelRef = ModelRef {
-    id: "glm-5.3-flash",
-    claude_id: None,
-    label: "GLM 5.3 Flash",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+// Each list names every model the provider's own model or pricing page offers on the endpoint
+// the lane uses: the model setup picks first, then newest first. GLM 5.4's hints are not
+// verified, and it is written with its plain id: Claude Code drops a `[1m]` row whose behaves-as
+// model needs a 1M entitlement the account lacks.
+const ZAI: [ModelRef; 13] = [
+    wide("glm-5.4", "GLM 5.4"),
+    wide("glm-5.3", "GLM 5.3"),
+    wide("glm-5.3-flash", "GLM 5.3 Flash"),
+    wide("glm-5.3-flashx", "GLM 5.3 FlashX"),
+    wide("glm-5.3-flashx-legal", "GLM 5.3 FlashX Legal"),
+    wide("glm-5.2", "GLM 5.2"),
+    plain("glm-5.1", "GLM 5.1"),
+    plain("glm-5-turbo", "GLM 5 Turbo"),
+    plain("glm-5", "GLM 5"),
+    plain("glm-4.7", "GLM 4.7"),
+    plain("glm-4.6", "GLM 4.6"),
+    plain("glm-4.5", "GLM 4.5"),
+    plain("glm-4.5-air", "GLM 4.5 Air"),
+];
 
-const KIMI_K3: ModelRef = ModelRef {
-    id: "kimi-k3",
-    claude_id: None,
-    label: "Kimi K3",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+// The K2 models run a 262,144-token window, far below the 1M a behaves-as hint would name.
+const KIMI: [ModelRef; 6] = [
+    wide("kimi-k3", "Kimi K3"),
+    wide("kimi-k3.1-pro", "Kimi K3.1 Pro"),
+    wide("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed"),
+    plain("kimi-k2.7-code", "Kimi K2.7 Code"),
+    plain("kimi-k2.7-code-highspeed", "Kimi K2.7 Code Highspeed"),
+    plain("kimi-k2.6", "Kimi K2.6"),
+];
 
-// Moonshot publishes no effort control for kimi-k2.6, and its 262,144-token window is far below
-// the 1M a behaves-as hint would name, so those stay unset.
-const KIMI_K2_6: ModelRef = ModelRef {
-    id: "kimi-k2.6",
-    claude_id: None,
-    label: "Kimi K2.6",
-    behaves_as: None,
-    default_effort: None,
-};
-
-const DEEPSEEK_V4_PRO: ModelRef = ModelRef {
-    id: "deepseek-v4-pro",
-    claude_id: None,
-    label: "DeepSeek V4 Pro",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
-
-const DEEPSEEK_FLASH: ModelRef = ModelRef {
-    id: "deepseek-flash",
-    claude_id: None,
-    label: "DeepSeek Flash",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
-
-const MINIMAX_M3: ModelRef = ModelRef {
-    id: "MiniMax-M3",
-    claude_id: None,
-    label: "MiniMax M3",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+const DEEPSEEK: [ModelRef; 2] = [
+    wide("deepseek-v4-pro", "DeepSeek V4 Pro"),
+    wide("deepseek-flash", "DeepSeek Flash"),
+];
 
 // MiniMax-M2.7-highspeed runs a 204,800-token window, far below the 1M a behaves-as hint would
-// name.
-const MINIMAX_M2_7_HIGHSPEED: ModelRef = ModelRef {
-    id: "MiniMax-M2.7-highspeed",
-    claude_id: None,
-    label: "MiniMax M2.7 Highspeed",
-    behaves_as: None,
-    default_effort: Some("xhigh"),
-};
+// name, and keeps its xhigh effort.
+const MINIMAX: [ModelRef; 3] = [
+    wide("MiniMax-M3", "MiniMax M3"),
+    wide("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash"),
+    ModelRef {
+        default_effort: Some("xhigh"),
+        ..plain("MiniMax-M2.7-highspeed", "MiniMax M2.7 Highspeed")
+    },
+];
 
-const QWEN_3_8_MAX: ModelRef = ModelRef {
-    id: "qwen3.8-max",
-    claude_id: None,
-    label: "Qwen 3.8 Max",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
-
-const QWEN_3_8_FLASH: ModelRef = ModelRef {
-    id: "qwen3.8-flash",
-    claude_id: None,
-    label: "Qwen 3.8 Flash",
-    behaves_as: Some("claude-opus-5-5"),
-    default_effort: Some("xhigh"),
-};
+// Model Studio publishes ids only, so each label spells out its id.
+const QWEN: [ModelRef; 22] = [
+    wide("qwen3.8-max", "Qwen 3.8 Max"),
+    wide("qwen4-max", "Qwen 4 Max"),
+    wide("qwen3.8-flash", "Qwen 3.8 Flash"),
+    plain("qwen3.8-2.4t-a95b", "Qwen 3.8 2.4T A95B"),
+    plain("qwen3.8-27b", "Qwen 3.8 27B"),
+    wide("qwen3.7-max", "Qwen 3.7 Max"),
+    wide("qwen3.7-plus", "Qwen 3.7 Plus"),
+    wide("qwen3.7-flash", "Qwen 3.7 Flash"),
+    wide("qwen3.6-plus", "Qwen 3.6 Plus"),
+    wide("qwen3.6-flash", "Qwen 3.6 Flash"),
+    plain("qwen3.6-27b", "Qwen 3.6 27B"),
+    wide("qwen3.5-plus", "Qwen 3.5 Plus"),
+    wide("qwen3.5-flash", "Qwen 3.5 Flash"),
+    plain("qwen3.5-397b-a17b", "Qwen 3.5 397B A17B"),
+    plain("qwen3.5-122b-a10b", "Qwen 3.5 122B A10B"),
+    plain("qwen3.5-27b", "Qwen 3.5 27B"),
+    plain("qwen3.5-35b-a3b", "Qwen 3.5 35B A3B"),
+    plain("qwen3-vl-plus", "Qwen 3 VL Plus"),
+    wide("qwen3-coder-flash", "Qwen 3 Coder Flash"),
+    plain("qwen-plus", "Qwen Plus"),
+    plain("qwen-plus-latest", "Qwen Plus Latest"),
+    plain("qwen-flash", "Qwen Flash"),
+];
 
 /// The five providers in compiled order; lanes and lists use this order.
 static PROVIDERS: [Provider; 5] = [
@@ -184,7 +183,7 @@ static PROVIDERS: [Provider; 5] = [
         quota: Quota::Zai("https://api.z.ai/api/monitor/usage/quota/limit"),
         strip: &[],
         model_prefixes: &["glm-"],
-        builtin: &[GLM_5_4, GLM_5_3, GLM_5_3_FLASH],
+        builtin: &ZAI,
         ping: "glm-5.4",
         // Z.ai documents no list endpoint; unverified: not tried with a live key.
         models_url: Some("https://api.z.ai/api/paas/v4/models"),
@@ -202,7 +201,7 @@ static PROVIDERS: [Provider; 5] = [
         quota: Quota::Balance("https://api.moonshot.ai/v1/users/me/balance"),
         strip: &[],
         model_prefixes: &["kimi-"],
-        builtin: &[KIMI_K3, KIMI_K2_6],
+        builtin: &KIMI,
         ping: "kimi-k2.6",
         // unverified: not tried with a live key.
         models_url: Some("https://api.moonshot.ai/v1/models"),
@@ -220,7 +219,7 @@ static PROVIDERS: [Provider; 5] = [
         quota: Quota::Balance("https://api.deepseek.com/user/balance"),
         strip: &[],
         model_prefixes: &["deepseek-"],
-        builtin: &[DEEPSEEK_V4_PRO, DEEPSEEK_FLASH],
+        builtin: &DEEPSEEK,
         ping: "deepseek-flash",
         // DeepSeek documents no list endpoint; unverified: not tried with a live key.
         models_url: Some("https://api.deepseek.com/models"),
@@ -238,7 +237,7 @@ static PROVIDERS: [Provider; 5] = [
         quota: Quota::MiniMax("https://api.minimax.io/v1/token_plan/remains"),
         strip: &[],
         model_prefixes: &["MiniMax-"],
-        builtin: &[MINIMAX_M3, MINIMAX_M2_7_HIGHSPEED],
+        builtin: &MINIMAX,
         ping: "MiniMax-M3",
         // unverified: not tried with a live key.
         models_url: Some("https://api.minimax.io/v1/models"),
@@ -258,7 +257,7 @@ static PROVIDERS: [Provider; 5] = [
         strip: &["context_management"],
         // "qwen" without a dash: it also claims qwen3.8-max and qwen3.8-flash.
         model_prefixes: &["qwen"],
-        builtin: &[QWEN_3_8_MAX, QWEN_3_8_FLASH],
+        builtin: &QWEN,
         ping: "qwen3.8-flash",
         // unverified: not tried with a live key.
         models_url: Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models"),

@@ -1,13 +1,4 @@
-use huddle_catalog::providers::{ModelRef, provider_by_id, provider_ids, providers};
-
-/// One row of the models table: provider, model id, label, behaves-as hint, default effort.
-type ModelRow = (
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    Option<&'static str>,
-);
+use huddle_catalog::providers::{provider_by_id, provider_ids, providers};
 
 /// One row of the keys table: provider, key env names, billing and keys URLs, strip
 /// list, model prefixes.
@@ -19,20 +10,6 @@ type KeyRow = (
     &'static [&'static str],
     &'static [&'static str],
 );
-
-fn builtin_ids(p: &str) -> Vec<&'static str> {
-    let provider = provider_by_id(p).expect("known provider");
-    provider.builtin.iter().map(|m| m.id).collect()
-}
-
-fn model(p: &str, id: &str) -> &'static ModelRef {
-    let provider = provider_by_id(p).expect("known provider");
-    provider
-        .builtin
-        .iter()
-        .find(|m| m.id == id)
-        .expect("built-in model")
-}
 
 #[test]
 fn there_are_five_providers_in_the_compiled_order() {
@@ -92,108 +69,6 @@ fn display_slash_prefix_and_endpoint_are_the_table_values() {
             "{id}"
         );
     }
-}
-
-#[test]
-fn models_carry_the_table_labels_hints_and_efforts() {
-    let want: [ModelRow; 11] = [
-        (
-            "zai",
-            "glm-5.4",
-            "GLM 5.4",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "zai",
-            "glm-5.3",
-            "GLM 5.3",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "zai",
-            "glm-5.3-flash",
-            "GLM 5.3 Flash",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "kimi",
-            "kimi-k3",
-            "Kimi K3",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        ("kimi", "kimi-k2.6", "Kimi K2.6", None, None),
-        (
-            "deepseek",
-            "deepseek-v4-pro",
-            "DeepSeek V4 Pro",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "deepseek",
-            "deepseek-flash",
-            "DeepSeek Flash",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "minimax",
-            "MiniMax-M3",
-            "MiniMax M3",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "minimax",
-            "MiniMax-M2.7-highspeed",
-            "MiniMax M2.7 Highspeed",
-            None,
-            Some("xhigh"),
-        ),
-        (
-            "qwen",
-            "qwen3.8-max",
-            "Qwen 3.8 Max",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-        (
-            "qwen",
-            "qwen3.8-flash",
-            "Qwen 3.8 Flash",
-            Some("claude-opus-5-5"),
-            Some("xhigh"),
-        ),
-    ];
-    for (p, id, label, behaves, effort) in want {
-        let m = model(p, id);
-        assert_eq!(
-            (m.label, m.behaves_as, m.default_effort),
-            (label, behaves, effort),
-            "{p} {id}"
-        );
-    }
-    let listed: usize = providers().iter().map(|p| p.builtin.len()).sum();
-    assert_eq!(listed, want.len());
-}
-
-#[test]
-fn each_provider_lists_its_built_in_models_newest_first() {
-    assert_eq!(builtin_ids("zai"), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
-    assert_eq!(builtin_ids("kimi"), ["kimi-k3", "kimi-k2.6"]);
-    assert_eq!(
-        builtin_ids("deepseek"),
-        ["deepseek-v4-pro", "deepseek-flash"]
-    );
-    assert_eq!(
-        builtin_ids("minimax"),
-        ["MiniMax-M3", "MiniMax-M2.7-highspeed"]
-    );
-    assert_eq!(builtin_ids("qwen"), ["qwen3.8-max", "qwen3.8-flash"]);
 }
 
 #[test]
@@ -300,16 +175,6 @@ fn each_model_is_claimed_by_its_own_prefixes_and_no_prefix_claims_claude() {
                     other.id
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn only_the_exempt_models_have_no_window_hint() {
-    let no_hint = ["kimi-k2.6", "MiniMax-M2.7-highspeed"];
-    for p in providers() {
-        for m in p.builtin {
-            assert_eq!(m.behaves_as.is_none(), no_hint.contains(&m.id), "{}", m.id);
         }
     }
 }

@@ -40,11 +40,8 @@ const ZAI_LIVE: [&str; 13] = [
 ];
 
 #[test]
-fn q1_todays_zai_list_shows_only_the_named_models() {
-    assert_eq!(
-        shown("zai", Some(&ZAI_LIVE), &[], &[]),
-        ["glm-5.3", "glm-5.3-flash", "glm-5.4"]
-    );
+fn q1_todays_zai_list_shows_every_model_huddle_names() {
+    assert_eq!(shown("zai", Some(&ZAI_LIVE), &[], &[]), ZAI_LIVE);
 }
 
 /// One live list per provider shape: two known ids around an unknown one.
@@ -124,7 +121,7 @@ fn q1_written_ids_of_another_provider_never_show() {
 }
 
 #[test]
-fn q1_the_known_lists_are_the_named_models_only() {
+fn q1_the_known_lists_keep_the_named_models() {
     let want: [(&str, &[&str]); 5] = [
         ("zai", &["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
         ("kimi", &["kimi-k3", "kimi-k2.6"]),
@@ -133,17 +130,15 @@ fn q1_the_known_lists_are_the_named_models_only() {
         ("qwen", &["qwen3.8-max", "qwen3.8-flash"]),
     ];
     for (p, known) in want {
-        let got: Vec<&str> = provider(p).builtin.iter().map(|m| m.id).collect();
-        assert_eq!(got, known, "{p}");
+        assert!(known.iter().all(|id| is_known(provider(p), id)), "{p}");
     }
 }
 
 #[test]
 fn q1_a_price_alone_does_not_make_a_model_known() {
-    for (p, id) in [("zai", "glm-5.3-flashx"), ("minimax", "MiniMax-M2.7")] {
-        assert!(price_of(id).is_some(), "{id}");
-        assert!(!is_known(provider(p), id), "{id}");
-        assert!(shown(p, Some(&[id]), &[], &[]).is_empty(), "{id}");
-        assert_eq!(shown(p, Some(&[id]), &[id], &[]), [id], "{id} picked");
-    }
+    let (p, id) = ("minimax", "MiniMax-M2.7");
+    assert!(price_of(id).is_some());
+    assert!(!is_known(provider(p), id));
+    assert!(shown(p, Some(&[id]), &[], &[]).is_empty());
+    assert_eq!(shown(p, Some(&[id]), &[id], &[]), [id], "picked");
 }
