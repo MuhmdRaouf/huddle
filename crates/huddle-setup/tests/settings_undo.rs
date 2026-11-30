@@ -453,3 +453,56 @@ fn s71_the_pristine_copy_never_lands_in_a_planted_temp_file() {
     assert_eq!(fs::read_to_string(&outside).expect("outside"), "");
     fs::remove_file(&first_temp).expect("remove the planted link");
 }
+
+/// Moves the settings.json huddle created into a dotfiles folder and links it back, as stow or
+/// chezmoi do. Returns the link's target.
+fn s77_move_behind_a_link(home: &TempHome, paths: &Paths) -> std::path::PathBuf {
+    let real = home.root().join("dotfiles").join("claude-settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    fs::rename(settings_path(paths), &real).expect("move");
+    std::os::unix::fs::symlink(&real, settings_path(paths)).expect("link");
+    real
+}
+
+/// A settings.json huddle created, now a link into the user's dotfiles: undo keeps the link and
+/// writes an empty settings object through it, so a re-link brings back no proxy.
+#[test]
+fn s77_undo_empties_a_created_file_behind_a_link() {
+    let (home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let real = s77_move_behind_a_link(&home, &paths);
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    let settings = settings_path(&paths);
+    let meta = fs::symlink_metadata(&settings).expect("the link is gone");
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(fs::read_link(&settings).expect("link"), real);
+    assert_eq!(fs::read_to_string(&real).expect("target"), "{}\n");
+}
+
+/// The same file with a key the user added after the install: the key stays, huddle's go.
+#[test]
+fn s77_a_users_key_behind_the_link_stays() {
+    let (home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let real = s77_move_behind_a_link(&home, &paths);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&real).expect("read")).expect("json");
+    doc["theme"] = serde_json::json!("dark");
+    fs::write(&real, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    undo(&paths).expect("undo");
+    let settings = settings_path(&paths);
+    assert!(
+        fs::symlink_metadata(&settings)
+            .expect("the link is gone")
+            .file_type()
+            .is_symlink()
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&real).expect("read")).expect("json");
+    assert_eq!(after, serde_json::json!({"theme": "dark"}));
+}

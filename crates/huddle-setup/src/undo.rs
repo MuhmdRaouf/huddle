@@ -55,7 +55,11 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     if let Some(bytes) = &current
         && sha256_hex(bytes) == ledger.after_sha256
     {
-        if ledger.created_file {
+        if ledger.created_file && is_symlink(&settings) {
+            // The file huddle created now sits behind the user's link (dotfiles): the link and
+            // its target stay, and the target is emptied of huddle's keys.
+            restore_bytes(&settings, EMPTY_SETTINGS)?;
+        } else if ledger.created_file {
             remove_file_if_there(&settings)?;
         } else {
             let original = fs::read(&backup).map_err(|source| SettingsError::Io {
@@ -181,6 +185,13 @@ fn restore_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
         path: real.clone(),
         source,
     })
+}
+
+/// An empty settings object, as the patch writer formats it.
+const EMPTY_SETTINGS: &[u8] = b"{}\n";
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 fn drop_files(paths: &Paths) -> Result<(), SettingsError> {
