@@ -512,7 +512,7 @@ function rangeClick(e){
 function renderTzBar(){const el=$('#tzfoot');if(el)setHtml(el,tzFootHtml())}
 function setTz(utc){if(utc===TZ.utc)return;tzSet(utc);renderTzBar();applyRange();if(DR)renderDrawer(true)}
 function applyRange(){HIST.bk=HIST.tot=HIST.ser=null;HIST.err=false;HIST.picking=false;CH.focus=null;if(liveRange()&&CH.metric==='cost')CH.metric='req';
- HT.ses=HT.prj=HT.meta=null;HT.trend={};HT.mod={};
+ HT.ses=HT.prj=HT.meta=null;HT.trend={};HT.mod={};if(typeof OV==='object')OV.at=0;
  try{localStorage.setItem('huddle-range',HIST.range);if(HIST.range==='custom')localStorage.setItem('huddle-range-custom',JSON.stringify({from:HIST.from,to:HIST.to}))}catch(e){}
  if(typeof lsyncRange==='function')lsyncRange();renderRangeBar();render();loadHistory()}
 function setRange(k){if(!RANGES.some(r=>r[0]===k))return;HIST.range=k;applyRange()}
@@ -541,9 +541,9 @@ const sheetKey=()=>DR&&(DR.k==='session'||DR.k==='project')?DR:null;
 const wantTotals=()=>page==='sessions'||page==='projects'||!!sheetKey();
 /* the sessions the pages list, so the answer holds those and not every session of the range */
 const sessionIds=()=>{const ids=SESS.map(s=>s.id);if(DR&&DR.k==='session'&&!ids.includes(DR.id))ids.push(DR.id);return ids.length?'sessions='+ids.map(encodeURIComponent).join(',')+'&':''};
-function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key;
- Promise.all([hget(HQ+'totals&by=session&models=0&'+sessionIds()+rangeQuery()),hget(HQ+'totals&by=project&'+rangeQuery()),q?hget(HQ+'buckets&'+rangeQuery()+'&'+q.k+'='+encodeURIComponent(q.id)):null,q&&q.k==='session'?hget(HQ+'totals&by=session&session='+encodeURIComponent(q.id)+'&'+rangeQuery()):null]).then(([s,p,t,m])=>{
-  HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;HT.at=Date.now();paint()},()=>{HT.err=true;paint()})}
+function loadTotals(){if(!wantTotals())return;const q=sheetKey(),key=q&&q.key,rq=rangeQuery();
+ Promise.all([hget(HQ+'totals&by=session&models=0&'+sessionIds()+rangeQuery()),hget(HQ+'totals&by=project&'+rangeQuery()),q?hget(HQ+'buckets&'+rangeQuery()+'&'+q.k+'='+encodeURIComponent(q.id)):null,q&&q.k==='session'?hget(HQ+'totals&by=session&session='+encodeURIComponent(q.id)+'&'+rangeQuery()):null]).then(([s,p,t,m])=>{if(rangeQuery()!==rq)return;
+  HT.ses=hmap(s);HT.prj=hmap(p);HT.meta=s;if(t)HT.trend[key]=t;if(m)HT.mod[key]=arr(arr(m.totals)[0]&&m.totals[0].models);HT.err=false;HT.at=Date.now();paint()},()=>{if(rangeQuery()!==rq)return;HT.err=true;paint()})}
 const costCell=t=>t.priced!==false?costText(t.cost_usd,true):(n0(t.cost_usd)>0?`${costText(t.cost_usd)}<div class="cs">+ ${fmt(n0(t.unpriced_n))} unpriced</div>`:noPrice);
 const histCols=get=>[
  {k:'hreq',get label(){return `Requests (${rangeShort()})`},num:1,v:x=>n0((get(x)||HZERO).n),h:x=>hCell(get(x),t=>t.n?fmt(t.n):'<span class="faint">0</span>')},
