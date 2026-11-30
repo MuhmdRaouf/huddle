@@ -185,3 +185,51 @@ async fn x51_a_reload_changes_the_next_decision() {
     assert!(after.contains("from-anthropic"), "{after}");
     let _ = stop.send(true);
 }
+
+#[tokio::test]
+async fn s57_removing_the_last_provider_drops_its_lane() {
+    let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "from-anthropic")).await;
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "from-zai")).await;
+    let home = TempHome::new();
+    let root = home.root().to_str().expect("utf8").to_string();
+    let zai_url = zai.url();
+    let env = Env::with(&[
+        ("HOME", root.as_str()),
+        ("ZAI_ROUTER_URL", zai_url.as_str()),
+        ("ZAI_API_KEY", "test-key-test-key"),
+    ]);
+    let paths = Paths::from_env(&env).expect("paths");
+    let listener = bind(0).await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let config = RouterConfig {
+        env,
+        paths,
+        port,
+        anthropic_url: anthropic.url().parse::<Uri>().expect("uri"),
+        log: Arc::new(|_| {}),
+        history: None,
+        dashboard_hosts: Arc::new(Vec::new),
+        mcp: None,
+    };
+    let router = Router::new(config, &["zai".to_string()]);
+    let (stop, rx) = watch::channel(false);
+    let handler = router.handler(None);
+    tokio::spawn(async move {
+        serve(listener, handler, ServerLimits::default(), rx)
+            .await
+            .expect("serve")
+    });
+
+    let lane = post(port, r#"{"model":"glm-5.3","messages":[]}"#).await;
+    assert!(lane.contains("from-zai"), "{lane}");
+
+    router.reload(&[]);
+    assert!(router.providers().is_empty(), "{:?}", router.providers());
+    assert!(
+        router.held_keys().is_empty(),
+        "the removed lane's key is still held"
+    );
+    let after = post(port, r#"{"model":"glm-5.3","messages":[]}"#).await;
+    assert!(after.contains("from-anthropic"), "{after}");
+    let _ = stop.send(true);
+}

@@ -1241,7 +1241,11 @@ async fn reload_tick(
         .unwrap_or_else(|e| e.into_inner()) = hosts;
     if let ReloadAction::Swap(names) = action {
         router.reload(&names);
-        log(format!("huddle-router: now serving {}", names.join(", ")));
+        if names.is_empty() {
+            log("huddle-router: now serving no provider".to_string());
+        } else {
+            log(format!("huddle-router: now serving {}", names.join(", ")));
+        }
     }
 }
 

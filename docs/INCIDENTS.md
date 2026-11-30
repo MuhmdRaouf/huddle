@@ -1232,3 +1232,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-setup/tests/settings_patch.rs:s73_a_patch_waits_for_another_huddle_writer
 - **Rule:** every huddle command that edits settings.json holds the settings lock in the state
   folder for its whole read, compare and write.
+
+## 2026-11-30, removing the last provider kept its lane serving with the deleted key
+
+- **What happened:** a read of the code found that `huddle provider <p> remove` on the only
+  enabled provider left that provider's lane in the router. Requests for its models kept
+  signing with the key the command had just deleted from the keystore, until the router
+  restarted, while the dashboard showed the lane disabled. Removing one of two providers
+  dropped its lane as it should.
+- **Cause:** the providers.toml watch answered "keep" on an empty list, and `Router::reload`
+  returned early on one, so the old lanes and their key caches stayed.
+- **Guard:** crates/huddle-router/tests/x51_route_table.rs:s57_removing_the_last_provider_drops_its_lane,
+  crates/huddle-daemon/src/reload.rs:s57_disabling_every_provider_swaps_to_no_lanes
+- **Rule:** the lanes always follow providers.toml, an empty list included; with no lane every
+  model goes to Anthropic.

@@ -19,7 +19,8 @@ pub const POLL: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReloadAction {
     Keep,
-    /// The enabled list changed and is non-empty: swap to these providers.
+    /// The enabled list changed: swap to these providers. An empty list drops every lane, so a
+    /// removed provider's key is never used again; Anthropic requests keep going through.
     Swap(Vec<String>),
 }
 
@@ -69,13 +70,7 @@ impl ProvidersWatch {
             }
             Ok(names) => {
                 self.last_error = None;
-                if names.is_empty() {
-                    // Nothing is enabled: keep serving. Sessions still point at the router, and
-                    // an empty answer would cut them off.
-                    ReloadAction::Keep
-                } else {
-                    ReloadAction::Swap(names)
-                }
+                ReloadAction::Swap(names)
             }
         }
     }
@@ -320,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn disabling_every_provider_keeps_the_lanes() {
+    fn s57_disabling_every_provider_swaps_to_no_lanes() {
         let home = TempHome::new();
         let dir = home.root().join("router");
         let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
@@ -331,7 +326,7 @@ mod tests {
             ReloadAction::Swap(vec!["zai".to_string()])
         );
         write_providers(&dir, "providers = []\n");
-        assert_eq!(watch.tick(&log), ReloadAction::Keep);
+        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
     }
 
     #[test]

@@ -627,14 +627,11 @@ impl Router {
             .collect()
     }
 
-    /// Swaps the lanes for the given enabled providers. An empty list changes nothing: the old
-    /// lanes keep serving. A lane that stays enabled keeps its state, so its key cache
+    /// Swaps the lanes for the given enabled providers. An empty list drops every lane, so each
+    /// model goes to Anthropic. A lane that stays enabled keeps its state, so its key cache
     /// survives; only lanes for newly enabled providers are built. A request already routed
     /// keeps its lane.
     pub fn reload(self: &Arc<Self>, names: &[String]) {
-        if names.is_empty() {
-            return;
-        }
         let fresh = build_lanes(&self.env, &self.paths, &self.client, &self.log, names);
         let old = self
             .lanes
