@@ -1291,3 +1291,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   refused handover answer drops that connection and logs one line; a refused worker reaper kills
   the worker and counts as a failed start; a refused tool thread ends the tool's group and
   returns the error.
+
+## 2026-11-30, other spellings of this machine let a router chain to itself
+
+- **What happened:** with `HTTPS_PROXY` set to `http://0.0.0.0:4835`, `http://[::ffff:127.0.0.1]:4835`,
+  `http://localhost.:4835` or `http://LOCALHOST:4835`, the daemon kept the proxy and sent its
+  upstream requests through itself, each one looping until descriptors ran out: the
+  "routed through another router" fault of 2026-10-21, by another spelling.
+- **Cause:** `is_loopback` accepted only lowercase `localhost` and `IpAddr::is_loopback`, which
+  is false for `0.0.0.0`, `::` and an IPv4-mapped `::ffff:127.0.0.1`, and for a trailing dot or
+  another letter case.
+- **Guard:** crates/huddle-daemon/src/nochain.rs:s26_every_spelling_that_reaches_this_machine_is_a_router_on_its_port,
+  crates/huddle-daemon/src/nochain.rs:loopback_is_a_real_ip_or_localhost
+- **Rule:** a host counts as this machine when a connection to it lands here: `localhost` in any
+  case, with or without a trailing dot, a loopback or unspecified IP, or an IPv4-mapped loopback.

@@ -28,17 +28,29 @@ pub const PROBE_WAIT: Duration = Duration::from_millis(300);
 /// A probe stops reading past this: a health answer is small, and a flood is not a router.
 const MAX_PROBE_ANSWER: usize = 64 * 1024;
 
-/// Whether only this machine may reach the host: exactly `localhost` (lowercase), or an IP that
-/// says loopback. `127.example.com` and `LocalHost` are names, not loopback.
+/// Whether a connection to the host lands on this machine: `localhost` in any letter case, with
+/// or without a trailing dot, or an IP that is loopback, unspecified (`0.0.0.0`, `::`), or an
+/// IPv4-mapped loopback (`::ffff:127.0.0.1`). `127.example.com` is a name, not loopback.
 pub fn is_loopback(host: &str) -> bool {
-    if host == "localhost" {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.eq_ignore_ascii_case("localhost") {
         return true;
     }
     let bare = host
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
         .unwrap_or(host);
-    bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        Err(_) => false,
+    }
 }
 
 /// Whether a proxy variable's value names a router: the canonical port or `own_port` on a
@@ -212,18 +224,42 @@ mod tests {
 
     #[test]
     fn loopback_is_a_real_ip_or_localhost() {
-        for host in ["localhost", "127.0.0.1", "127.0.0.2", "::1", "[::1]"] {
+        for host in [
+            "localhost",
+            "LocalHost",
+            "localhost.",
+            "127.0.0.1",
+            "127.0.0.2",
+            "0.0.0.0",
+            "::1",
+            "[::1]",
+            "::",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(is_loopback(host), "{host}");
         }
         for host in [
             "127.example.com",
-            "LocalHost",
             "localhost.example",
-            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
             "example.com",
             "",
         ] {
             assert!(!is_loopback(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn s26_every_spelling_that_reaches_this_machine_is_a_router_on_its_port() {
+        for value in [
+            "http://0.0.0.0:4835",
+            "http://[::]:4835",
+            "http://[::ffff:127.0.0.1]:4835",
+            "http://localhost.:4835",
+            "http://LOCALHOST:4835",
+            "http://LocalHost.:4835",
+        ] {
+            assert!(is_router_proxy(value, 9), "{value}");
         }
     }
 
