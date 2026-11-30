@@ -45,7 +45,7 @@ use tokio::sync::{mpsc, watch};
 use crate::capture_boot;
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
-use crate::history_upkeep::{self, FillPlan, FillState};
+use crate::history_upkeep::{self, FillPlan};
 use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
@@ -1119,9 +1119,9 @@ pub(crate) fn write_record(
 }
 
 /// Starts one fill of the history database's missing usage from the session logs, on its own
-/// thread, unless the last one still runs. The caller never waits for it. A wide fill re-reads
-/// every log from its start on a fresh state, so a row the narrow fills gave up on gets a new
-/// hour, and logs one line of counts. A failure is one log line. Returns whether a fill started;
+/// thread, unless the last one still runs. The caller never waits for it. A wide fill asks for
+/// every missing id again and re-reads from their start only the logs that named one, so a row
+/// the narrow fills gave up on gets a new hour, and logs one line of counts. A failure is one log line. Returns whether a fill started;
 /// false when the last one still runs.
 fn fill_history(
     gate: &history_upkeep::FillGate,
@@ -1135,7 +1135,7 @@ fn fill_history(
     let log = Arc::clone(log);
     gate.start(move |state| {
         if plan.wide {
-            *state = FillState::default();
+            state.widen();
             match history_upkeep::fill_report(state, &db, &claude_dir, now, plan.window_ms) {
                 Ok(report) => log(report.log_line()),
                 Err(error) => log(format!("huddle-router: history fill: {error}")),

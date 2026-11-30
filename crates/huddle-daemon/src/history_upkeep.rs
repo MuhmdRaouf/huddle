@@ -17,7 +17,7 @@ pub const DEFAULT_KEEP_DAYS: u64 = 90;
 pub const WIDE_FILL_WINDOW_MS: u64 = 30 * 86_400_000;
 
 /// How often a wide fill runs. The fills between it look one day back, so a wide fill is what
-/// re-reads logs a state has already passed and re-asks ids past their give-up time.
+/// re-reads the logs that named a missing id and re-asks ids past their give-up time.
 pub const WIDE_FILL_EVERY_MS: u64 = 6 * 3_600_000;
 
 /// How far back the fills between wide fills look. A log changes right after its request, so a
@@ -52,14 +52,25 @@ pub fn plan_fill(last_wide_ms: Option<u64>, now_ms: u64) -> FillPlan {
 }
 
 /// What a fill thread carries from one tick to the next: how far each log was read, and when
-/// each id was first asked for. A restart and every wide fill start it empty.
+/// each id was first asked for. A restart starts it empty; a wide fill keeps the logs' places
+/// and forgets the asks.
 #[derive(Default)]
 pub struct FillState {
     reader: UsageReader,
     first_asked: HashMap<String, u64>,
+    /// Set by `widen`: the next fill re-reads, from their start, only the logs that named an id
+    /// it asks for.
+    rewind: bool,
 }
 
 impl FillState {
+    /// Readies the state for a wide fill: every missing id is asked for again, and the logs that
+    /// named one are read again from their start. Logs that named none keep their place.
+    pub fn widen(&mut self) {
+        self.first_asked.clear();
+        self.rewind = true;
+    }
+
     /// Bytes read from session logs so far.
     pub fn bytes_read(&self) -> u64 {
         self.reader.bytes_read()
@@ -140,6 +151,9 @@ pub fn fill_missing(
     let since = now_ms.saturating_sub(window_ms);
     let settled = history.settle_failed(since)?;
     let ids = state.askable(history.missing_usage(since)?, now_ms);
+    if std::mem::take(&mut state.rewind) {
+        state.reader.rewind(&ids);
+    }
     let credits: Vec<Credit> = state
         .reader
         .read(claude_dir, &ids, since)
@@ -651,8 +665,8 @@ mod tests {
 
         let plan = plan_fill(None, NOW);
         assert!(plan.wide, "the fill that follows is wide");
-        // A wide fill starts from a fresh state, the way serve.rs's work closure does.
-        state = FillState::default();
+        // A wide fill widens the state first, the way serve.rs's work closure does.
+        state.widen();
         let wide =
             fill_missing(&mut history, &mut state, home.root(), NOW, plan.window_ms).expect("fill");
 
@@ -666,6 +680,46 @@ mod tests {
             .expect("filled row");
         assert_eq!(filled.tokens_out, Some(11));
         assert_eq!(filled.tokens_in, Some(15));
+    }
+
+    #[test]
+    fn s21_a_wide_fill_does_not_re_read_logs_that_hold_no_missing_id() {
+        let home = TempHome::new();
+        write_log(home.root());
+        let mut history = History::open(&home.root().join("huddle.db")).expect("open");
+        // A row no log names: its usage stays unknown, so every wide fill asks for it.
+        history
+            .insert(&[row(NOW - DAY / 2, Some("req_in_no_log"))])
+            .expect("insert");
+        let mut state = FillState::default();
+        state.widen();
+        fill_missing(
+            &mut history,
+            &mut state,
+            home.root(),
+            NOW,
+            WIDE_FILL_WINDOW_MS,
+        )
+        .expect("first wide fill");
+        let first = state.bytes_read();
+        assert!(first > 0, "the first wide fill reads the log");
+
+        state.widen();
+        let before = state.bytes_read();
+        fill_missing(
+            &mut history,
+            &mut state,
+            home.root(),
+            NOW,
+            WIDE_FILL_WINDOW_MS,
+        )
+        .expect("second wide fill");
+
+        assert_eq!(
+            state.bytes_read() - before,
+            0,
+            "the second wide fill re-read logs that hold no missing id"
+        );
     }
 
     #[test]

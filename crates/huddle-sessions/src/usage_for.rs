@@ -34,7 +34,10 @@ pub fn usage_for(claude_dir: &Path, ids: &[String], since_ms: u64) -> Vec<LogUsa
 /// `usage_for` that remembers how far it read each log, so a later call reads only the bytes
 /// appended since. A log whose modified time and length are unchanged is skipped, and a log that
 /// became shorter is read from its start. Only a requested id found in the newly read bytes is
-/// credited: a line read before its id was asked for is not read again.
+/// credited: a line read before its id was asked for is read again only after [`rewind`].
+/// A log's cursor is kept while the log exists, also through calls whose window leaves it out.
+///
+/// [`rewind`]: UsageReader::rewind
 #[derive(Default)]
 pub struct UsageReader {
     cursors: HashMap<PathBuf, Cursor>,
@@ -49,12 +52,25 @@ struct Cursor {
     /// The end of the last whole line read.
     offset: u64,
     summary: Summary,
+    /// Every request id the read lines named, so a rewind knows which logs hold an id.
+    ids: HashSet<Box<str>>,
 }
 
 impl UsageReader {
     /// Every byte read from a log so far, counting a partial last line each time it is read.
     pub fn bytes_read(&self) -> u64 {
         self.bytes_read
+    }
+
+    /// Sets every log that named one of `ids` to be read from its start by the next call, so an
+    /// id first asked for after its line was read can still be credited. Other logs keep their
+    /// place.
+    pub fn rewind(&mut self, ids: &[String]) {
+        for cursor in self.cursors.values_mut() {
+            if ids.iter().any(|id| cursor.ids.contains(id.as_str())) {
+                *cursor = Cursor::default();
+            }
+        }
     }
 
     /// The requests in `ids` named by lines appended to the logs since the last call.
@@ -65,7 +81,8 @@ impl UsageReader {
         let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let logs = logs_since(&claude_dir.join("projects"), since_ms);
         let live: HashSet<&Path> = logs.iter().map(|log| log.path.as_path()).collect();
-        self.cursors.retain(|path, _| live.contains(path.as_path()));
+        self.cursors
+            .retain(|path, _| live.contains(path.as_path()) || path.exists());
         let mut found = Vec::new();
         let mut repos = Repos::default();
         for log in &logs {
@@ -130,6 +147,11 @@ fn read_appended(path: &Path, cursor: &mut Cursor, wanted: &HashSet<&str>) -> u6
         cursor.offset += n as u64;
         if let Ok(text) = std::str::from_utf8(&line) {
             cursor.summary.feed(text);
+            for (id, ..) in &cursor.summary.requests {
+                if !cursor.ids.contains(&**id) {
+                    cursor.ids.insert(Box::from(&**id));
+                }
+            }
             cursor
                 .summary
                 .requests
