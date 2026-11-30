@@ -7,6 +7,7 @@ pub mod capture;
 pub mod connect;
 pub mod crashlog;
 pub mod dial;
+pub mod discard;
 pub mod dispatch;
 pub mod finished;
 pub mod health;

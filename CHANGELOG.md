@@ -47,6 +47,7 @@ After the upgrade, `/huddle:<provider>:models` no longer opens a browser: it lis
 - `huddle router stop` after a handover ends the old router and its draining worker too.
 - Removing the last provider drops its lane at once, so no request goes out with the deleted key.
 - A body whose `Content-Length` is over the limit gets its 413 before the body is read.
+- A client still sending a body over the limit reads its 413 instead of a connection reset: the router reads and drops the rest of the body, at most 64 KiB past the limit and at most 2 s, before it closes.
 - A shared HTTP/2 connection to a provider stays open until its last answer ends.
 - Every spelling of this machine's address, such as `localhost.`, `127.0.0.2` or `::ffff:127.0.0.1`, counts as loopback when the router checks that it does not call itself.
 - The prompt hook starts a stopped router at most once a minute.

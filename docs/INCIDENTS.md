@@ -1548,3 +1548,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   the key only when it is a plain word, never a value. The words that edit the file refuse a
   broken one, change nothing, and keep every comment of a good one. A read of providers.toml made
   to end a hold that finds the file broken keeps the lanes held.
+
+## 2026-11-30, a client still sending its body lost the 413 to a connection reset
+
+- **What happened:** the gate's `x49_a_body_over_the_limit_is_still_413` failed now and then with
+  a broken pipe or a connection reset. A client that wrote a whole over-limit body and only then
+  read got a reset in 49 of 50 runs, never the 413 it was owed.
+- **Cause:** the router answered 413 from the `Content-Length` before reading the body and closed
+  the connection. Closing a socket with unread bytes in its receive buffer makes the kernel send
+  a reset, which throws away the 413 still on its way to the client.
+- **Guard:** crates/huddle-router/tests/g07_refused_body.rs:g07_a_client_still_sending_reads_the_413,
+  crates/huddle-router/tests/g07_refused_body.rs:g07_the_discard_stops_at_its_byte_bound,
+  crates/huddle-router/tests/g07_refused_body.rs:g07_the_discard_stops_at_its_time_bound
+- **Rule:** a refused body is read and dropped beside its answer before the connection closes,
+  never without a bound: at most the body limit plus 64 KiB and at most 2 s, holding no permit
+  and no lock. Nothing read is kept, parsed, logged or recorded.

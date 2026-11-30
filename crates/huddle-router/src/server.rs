@@ -22,6 +22,7 @@ use tokio::sync::{oneshot, watch};
 use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
+use crate::discard::{DISCARD_SLACK, DISCARD_TIME, discard};
 use crate::health::{FdGauge, HEALTH_PATH, HealthFault, health_answer};
 use crate::live::HistorySink;
 use crate::models_guard::{PickerRefusal, picker_refusal};
@@ -192,7 +193,7 @@ pub async fn receive(
 }
 
 /// Reads the whole body, or answers why it could not be: a bad path 400, over the limit 413 (at
-/// once, unread, when the Content-Length says so), a client that sends nothing for `idle` 504, a
+/// once, with the rest of the body discarded within bounds, when the Content-Length says so), a client that sends nothing for `idle` 504, a
 /// body that errors cuts the connection.
 // The err side is the whole answer; the 128-byte move only happens on a failure path.
 #[allow(clippy::result_large_err)]
@@ -214,9 +215,15 @@ pub async fn receive_within(
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    // A length past the limit already proves the body cannot be taken: answer at once and close,
-    // without reading it.
+    // A length past the limit already proves the body cannot be taken: answer at once and close.
+    // The rest of the body is discarded beside the answer, within its bounds, so a client still
+    // uploading reads the 413 instead of a reset.
     if length.is_some_and(|len| len > limit) {
+        tokio::spawn(discard(
+            body,
+            limit.saturating_add(DISCARD_SLACK),
+            DISCARD_TIME,
+        ));
         return Err(too_large_answer());
     }
     // The buffer holds only what has arrived: an announced length reserves at most
