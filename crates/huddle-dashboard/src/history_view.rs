@@ -219,8 +219,9 @@ fn window_of(
 }
 
 /// The rows a totals question keeps: `session=<id>` or `sessions=<id>,<id>` when grouped by
-/// session, `project=<name>` when grouped by project.
-fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Narrow {
+/// session, `project=<name>` when grouped by project. The two session keys together name at
+/// most `MAX_VALUES` ids.
+fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Result<Narrow, Refusal> {
     let mut narrow = Narrow::default();
     match by {
         GroupBy::Session | GroupBy::Agent => {
@@ -229,13 +230,17 @@ fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Narrow 
                 get("sessions")
                     .into_iter()
                     .flat_map(|ids| ids.split(','))
+                    .take(MAX_VALUES + 1)
                     .map(str::to_owned),
             );
+            if narrow.sessions.len() > MAX_VALUES {
+                return Err(bad(format!("sessions takes at most {MAX_VALUES} values")));
+            }
         }
         GroupBy::Project => narrow.projects.extend(get("project").map(str::to_owned)),
         _ => {}
     }
-    narrow
+    Ok(narrow)
 }
 
 /// The most values one key may list.
@@ -462,7 +467,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             };
             let shape = TotalsShape {
                 models: get("models") != Some("0"),
-                narrow: narrow_of(by, &get),
+                narrow: narrow_of(by, &get)?,
                 tz_offset_min,
             };
             Ok(Query::Totals(window, by, shape))
@@ -903,5 +908,39 @@ mod tests {
         let second_pass = concat!("ttft_", "percentiles(");
         let calls = include_str!("history_view.rs").matches(second_pass).count();
         assert_eq!(calls, 0, "the totals answer reads the range a second time");
+    }
+
+    #[test]
+    fn s45_a_sessions_list_past_the_value_cap_is_refused() {
+        let ids = |n: usize| {
+            (0..n)
+                .map(|i| format!("s{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let now = 1_800_000_000_000;
+        let at_cap = format!(
+            "view=totals&by=session&range=24h&sessions={}",
+            ids(MAX_VALUES)
+        );
+        assert!(parse(&at_cap, now, 90).is_ok());
+        let past = format!(
+            "view=totals&by=session&range=24h&sessions={}",
+            ids(MAX_VALUES + 1)
+        );
+        assert_eq!(
+            parse(&past, now, 90).err(),
+            Some(Refusal::Bad(format!(
+                "sessions takes at most {MAX_VALUES} values"
+            ))),
+        );
+        let with_one = format!(
+            "view=totals&by=session&range=24h&session=x&sessions={}",
+            ids(MAX_VALUES)
+        );
+        assert!(
+            parse(&with_one, now, 90).is_err(),
+            "session and sessions count together"
+        );
     }
 }
