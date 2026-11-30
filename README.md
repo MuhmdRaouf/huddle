@@ -377,9 +377,10 @@ A request or answer sent with a `content-encoding` other than `identity` stores 
 record shows as lost: huddle has no decoder.
 `huddle capture forget` tells the running router first, so a request still running then stores no text; its
 byte and token counts in `huddle.db` stay.
-The router prunes stored text every hour past `[capture] keep_days` (7) or `max_mb` (2048), with capture on or
-off. At each start it also deletes, once, every stored message part no stored request uses, so text an older
-router left behind never outlives its keep; the start does not wait for it, and the log line holds counts only.
+The router prunes stored text past `[capture] keep_days` (7) or `max_mb` (2048), with capture on or off: once at
+each start and then every hour. At each start it first deletes, once, every stored message part no stored request
+uses, so text an older router left behind never outlives its keep; the start does not wait for either, and the log
+lines hold counts only.
 
 Before a text is stored, huddle replaces with `[redacted]` the provider keys it holds — a lane's key is held once
 huddle has used it, so a key pasted before its provider's first request is stored as written — and anything that

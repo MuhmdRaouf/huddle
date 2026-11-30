@@ -1451,6 +1451,21 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   start scans once for unused parts, so parts an older build left behind go the first time a
   new router runs, with capture on or off.
 
+## 2026-11-30, a router that lived under an hour never pruned captured text
+
+- **What happened:** a review found that once the hourly text prune was moved one period past
+  start (so it no longer raced the start's orphan scan for the write lock), a router that lived
+  under an hour never pruned `text.db`. Restarts after a crash, a memory handover, a setup or an
+  update, or a laptop shut down each session would keep captured text past the 7-day keep and
+  the 2048 MB cap.
+- **Cause:** the start step only scanned for unused parts; the prune by age and size had one
+  caller, the hourly timer.
+- **Guard:** crates/huddle-daemon/src/serve.rs:c05_the_start_prunes_text_past_its_keep,
+  crates/huddle-daemon/src/serve.rs:c05_the_first_text_prune_waits_a_period
+- **Rule:** every router start prunes captured text by `[capture] keep_days` and `max_mb` right
+  after its orphan scan, in the same blocking task, so the two never race; the hourly timer
+  takes over one period later.
+
 ## 2026-11-30, a panic message went to router.log unmasked
 
 - **What happened:** the crash hook wrote a panic's message straight to `router.log` (mode

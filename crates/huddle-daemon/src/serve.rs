@@ -673,7 +673,11 @@ async fn engine(
     ));
     let tunnels = router.tunnels();
     // Serving has started: the scan for unused text parts runs beside it and never delays it.
-    tokio::spawn(scan_text_at_start(paths.clone(), Arc::clone(&log)));
+    tokio::spawn(scan_text_at_start(
+        paths.clone(),
+        capture_now.settings(),
+        Arc::clone(&log),
+    ));
 
     // The reload, the RSS check, the open-file sample and the prune share one schedule: the
     // loop awaits each due job before it waits again, so one blocking read runs at a time.
@@ -688,7 +692,7 @@ async fn engine(
 
     let mut stop = stop;
     let mut fill_timer = tokio::time::interval(FILL_EVERY);
-    let mut text_timer = tokio::time::interval(text_upkeep::EVERY);
+    let mut text_timer = text_prune_timer();
     let mut last_wide: Option<u64> = None;
     let fill_gate = history_upkeep::FillGate::default();
     let mut rss_watch = RssWatch::new(ceiling_of(&cleaned), rss_interval);
@@ -1355,15 +1359,28 @@ async fn prune_history(
     }
 }
 
-/// The start's one scan of the captured text for parts no text uses, off the async runtime.
-/// A failure is one log line; a missing store is skipped.
-async fn scan_text_at_start(paths: Paths, log: Logger) {
+/// The start's one scan of the captured text for parts no text uses, then one prune under
+/// `settings`, in order in one task off the async runtime, so the two never race for the write
+/// lock. Each failure is one log line; a missing store is skipped.
+async fn scan_text_at_start(paths: Paths, settings: CaptureSettings, log: Logger) {
     let path = huddle_history::text_path(&paths.state_dir);
-    match tokio::task::spawn_blocking(move || text_upkeep::start_scan(&path)).await {
-        Ok(Ok(Some(line))) => log(line),
-        Ok(Ok(None)) => {}
-        Ok(Err(error)) => log(format!("huddle-router: text start scan: {error}")),
-        Err(error) => log(format!("huddle-router: text start scan: {error}")),
+    let now = now_ms();
+    let task_log = Arc::clone(&log);
+    let done = tokio::task::spawn_blocking(move || {
+        match text_upkeep::start_scan(&path) {
+            Ok(Some(line)) => task_log(line),
+            Ok(None) => {}
+            Err(error) => task_log(format!("huddle-router: text start scan: {error}")),
+        }
+        match text_upkeep::prune_once(&path, settings, now) {
+            Ok(Some(line)) => task_log(line),
+            Ok(None) => {}
+            Err(error) => task_log(format!("huddle-router: text prune: {error}")),
+        }
+    })
+    .await;
+    if let Err(error) = done {
+        log(format!("huddle-router: text start scan: {error}"));
     }
 }
 
@@ -1479,10 +1496,65 @@ pub(crate) fn singleton_line(error: &SingletonError) -> String {
     }
 }
 
+/// The hourly text prune's timer. Its first tick comes one period after start: the start's
+/// scan-then-prune covers the first hour, and the timer never races it for the write lock.
+fn text_prune_timer() -> tokio::time::Interval {
+    tokio::time::interval_at(
+        tokio::time::Instant::now() + text_upkeep::EVERY,
+        text_upkeep::EVERY,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use huddle_testkit::temp_home::TempHome;
+
+    #[tokio::test]
+    async fn c05_the_start_prunes_text_past_its_keep() {
+        use huddle_history::{StoredPart, StoredText, TextStore, text_path};
+        let home = TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        let path = text_path(&paths.state_dir);
+        let day_ms = 86_400_000;
+        let old = StoredText {
+            capture: 1,
+            at_ms: now_ms() - 8 * day_ms,
+            messages: vec![[1; 32]],
+            parts: vec![([1; 32], StoredPart::plain(b"old".to_vec()))],
+            ..StoredText::default()
+        };
+        TextStore::open(&path)
+            .expect("open")
+            .put(&old)
+            .expect("old");
+        let settings = CaptureSettings {
+            enabled: false,
+            keep_days: 7,
+            max_mb: 2048,
+        };
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&lines);
+        let log: Logger = Arc::new(move |line| sink.lock().expect("lines").push(line));
+        scan_text_at_start(paths, settings, log).await;
+        let store = TextStore::open_read(&path).expect("open");
+        assert!(store.get(1).expect("get").is_none(), "the old text stayed");
+        let lines = lines.lock().expect("lines").clone();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("huddle-router: text prune: ")),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn c05_the_first_text_prune_waits_a_period() {
+        let mut timer = text_prune_timer();
+        let first = tokio::time::timeout(Duration::from_millis(200), timer.tick()).await;
+        assert!(first.is_err(), "the first text prune ran at start");
+    }
 
     /// Runs one prune against a home whose `config.toml` holds `config`, and answers the lines
     /// it logged.

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use huddle_history::{Credit, LazyHistory, Row, Writer};
 use huddle_router::live::HistorySink;
 
+use crate::output::redact;
 use crate::serve::Logger;
 
 /// How many credit batches wait for the filler before `credited` drops one. A dropped batch is
@@ -18,6 +19,7 @@ pub struct HistoryBridge {
     writer: Writer,
     credits: Option<SyncSender<Vec<Credit>>>,
     filler: Option<JoinHandle<()>>,
+    log: Box<dyn Fn(String) + Send + Sync>,
 }
 
 impl HistoryBridge {
@@ -26,14 +28,16 @@ impl HistoryBridge {
     pub fn start(path: &Path, log: &Logger) -> HistoryBridge {
         let (credits, queue) = sync_channel(CREDIT_QUEUE);
         let mut store = LazyHistory::new(path.to_path_buf(), "history fill", routed(log));
+        let fill_log = routed(log);
         let filler = thread::Builder::new()
             .name("history-fill".into())
-            .spawn(move || fill_loop(&mut store, &queue))
+            .spawn(move || fill_loop(&mut store, &queue, &fill_log))
             .ok();
         HistoryBridge {
             writer: Writer::spawn(path, routed(log)),
             credits: Some(credits),
             filler,
+            log: Box::new(routed(log)),
         }
     }
 }
@@ -48,7 +52,7 @@ impl HistorySink for HistoryBridge {
             return;
         };
         if queue.try_send(credits).is_err() {
-            eprintln!("history: credits dropped");
+            (self.log)(redact("history: credits dropped"));
         }
     }
 
@@ -67,19 +71,19 @@ impl Drop for HistoryBridge {
 }
 
 /// The daemon's logger, with its line prefix.
-fn routed(log: &Logger) -> impl Fn(String) + Send + 'static {
+fn routed(log: &Logger) -> impl Fn(String) + Send + Sync + 'static {
     let log = std::sync::Arc::clone(log);
     move |line| log(format!("huddle-router: {line}"))
 }
 
-fn fill_loop(store: &mut LazyHistory, queue: &Receiver<Vec<Credit>>) {
+fn fill_loop(store: &mut LazyHistory, queue: &Receiver<Vec<Credit>>, log: &dyn Fn(String)) {
     store.get();
     for credits in queue {
         let Some(history) = store.get() else {
             continue;
         };
         if let Err(error) = history.fill(&credits) {
-            eprintln!("history: fill: {error}");
+            log(redact(&format!("history: fill: {error}")));
         }
     }
 }
@@ -129,6 +133,42 @@ mod tests {
         );
         assert!(
             lines[1].starts_with("huddle-router: history writer: rows dropped until it opens: "),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn c05_a_failed_fill_is_a_router_log_line() {
+        let home = TempHome::new();
+        let db = home.root().join("huddle.db");
+        drop(History::open(&db).expect("open"));
+        // The schema version stays, so the filler's open succeeds and its fill fails.
+        rusqlite::Connection::open(&db)
+            .expect("open raw")
+            .execute_batch("DROP TABLE requests;")
+            .expect("drop");
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log: Logger = {
+            let lines = Arc::clone(&lines);
+            Arc::new(move |line| lines.lock().expect("lines").push(line))
+        };
+        let bridge = HistoryBridge::start(&db, &log);
+        bridge.credited(vec![Credit {
+            upstream_id: "req_1".into(),
+            agent: None,
+            project: None,
+            usage: (1, 2, 3, 4),
+            stop: None,
+        }]);
+        drop(bridge);
+        let lines = lines.lock().expect("lines").clone();
+        let fills: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("history: fill:"))
+            .collect();
+        assert_eq!(fills.len(), 1, "{lines:?}");
+        assert!(
+            fills[0].starts_with("huddle-router: history: fill: "),
             "{lines:?}"
         );
     }

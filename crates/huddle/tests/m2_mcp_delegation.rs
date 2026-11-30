@@ -23,12 +23,18 @@ struct Session {
 
 impl Session {
     fn start(r: &Rig, harness_bin: &str) -> Session {
+        Session::start_with(r, harness_bin, &[])
+    }
+
+    /// `start`, with more variables in the server's environment.
+    fn start_with(r: &Rig, harness_bin: &str, vars: &[(&str, &std::path::Path)]) -> Session {
         let mut child = r
             .home
             .command(env!("CARGO_BIN_EXE_huddle"))
             .arg("mcp")
             .current_dir(&r.repo)
             .env("HUDDLE_OPENCODE_BIN", harness_bin)
+            .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -406,6 +412,50 @@ fn g1_stdio_still_uses_its_folder() {
     assert_eq!(status["jobs"][0]["id"], id.as_str(), "{status}");
     let result = session.ok("huddle_result", json!({"id": id}));
     assert!(result["text"].as_str().unwrap().contains("Renamed foo"));
+    session.finish();
+    wait_drivers_done(r.home.root());
+}
+
+#[test]
+fn c05_mcp_accept_runs_the_gates_on_the_login_path() {
+    let r = rig();
+    let tools = r.home.root().join("login-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    huddle_testkit::script::write_executable(&tools.join("s07-gate"), "#!/bin/sh\nexit 0\n")
+        .unwrap();
+    let shell = r.home.root().join("login-shell");
+    huddle_testkit::script::write_executable(
+        &shell,
+        &format!("#!/bin/sh\nprintf %s '{}:/usr/bin:/bin'\n", tools.display()),
+    )
+    .unwrap();
+    let env = fake_harness_env(&r, REPORT, 0);
+    let bin = harness_path(&env);
+    // The run tool takes no gate: the job starts from the CLI, and MCP accepts it.
+    let out = r
+        .home
+        .command(env!("CARGO_BIN_EXE_huddle"))
+        .args(["run", "opencode", "--gate", "s07-gate", "Do", "it"])
+        .current_dir(&r.repo)
+        .env("HUDDLE_OPENCODE_BIN", &bin)
+        .env("SHELL", &shell)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let id = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("huddle job "))
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_else(|| panic!("no id in {text}"))
+        .to_string();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    wait_for_state(&store, &id, JobState::AwaitingReview);
+
+    let mut session = Session::start_with(&r, &bin, &[("SHELL", shell.as_path())]);
+    let accepted = session.call("huddle_result", json!({"id": id, "action": "accept"}));
+    assert_ne!(accepted["isError"], true, "{accepted}");
+    wait_for_state(&store, &id, JobState::Accepted);
     session.finish();
     wait_drivers_done(r.home.root());
 }
