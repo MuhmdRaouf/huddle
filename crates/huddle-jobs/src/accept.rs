@@ -7,6 +7,7 @@ use crate::model::{Decision, Job, JobState, wrong_state_text};
 use crate::store::{JobStore, StoreError};
 use crate::verify;
 use huddle_config::clock::now_ms;
+use huddle_config::env::Env;
 use std::fmt;
 use std::path::Path;
 
@@ -102,18 +103,23 @@ impl From<GitError> for AcceptError {
 /// on the branch checked out there, and the decision is recorded. A folder that had uncommitted
 /// changes at start commits only the paths the job changed; the user's own work stays
 /// uncommitted and unstaged, and a file holding both is refused before anything is staged. `id` is a full id or a unique
-/// prefix. Nothing changed: no commit.
-pub fn accept(store: &JobStore, id: &str) -> Result<AcceptOutcome, AcceptError> {
+/// prefix. Nothing changed: no commit. The commands run with `env`, which carries the search path
+/// the job's run used.
+pub fn accept(store: &JobStore, id: &str, env: &Env) -> Result<AcceptOutcome, AcceptError> {
     let job = open_job(store, id)?;
-    prove(store, &job)?;
+    prove(store, &job, env)?;
     let commit = commit_pending(&job)?;
     decide(store, job, commit)
 }
 
 /// As accept, but the change stays in the folder, uncommitted. commit is None.
-pub fn accept_no_commit(store: &JobStore, id: &str) -> Result<AcceptOutcome, AcceptError> {
+pub fn accept_no_commit(
+    store: &JobStore,
+    id: &str,
+    env: &Env,
+) -> Result<AcceptOutcome, AcceptError> {
     let job = open_job(store, id)?;
-    prove(store, &job)?;
+    prove(store, &job, env)?;
     decide(store, job, None)
 }
 
@@ -149,14 +155,14 @@ fn decide(
 
 /// Runs the job's setup and gates in its folder; a failure refuses the accept and leaves the
 /// folder as it is. Scope and forbid findings are evidence the reviewer weighs, not a refusal.
-fn prove(store: &JobStore, job: &Job) -> Result<(), AcceptError> {
+fn prove(store: &JobStore, job: &Job, env: &Env) -> Result<(), AcceptError> {
     let checks = checks::read_checks(&store.job_dir(&job.id)).map_err(|error| {
         AcceptError::Checks(format!("the job's checks cannot be read: {error}"))
     })?;
     if checks.setup.is_empty() && checks.gates.is_empty() {
         return Ok(());
     }
-    let env = huddle_harness::env::harness_env(&huddle_config::env::Env::from_process(), &[]);
+    let env = huddle_harness::env::harness_env(env, &[]);
     match verify::run_commands(&checks, Path::new(&job.dir), &env, &|_| {})
         .into_iter()
         .find(|gate| gate.failed())

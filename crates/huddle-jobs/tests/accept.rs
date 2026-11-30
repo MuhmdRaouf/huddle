@@ -36,7 +36,7 @@ fn accept_commits_on_the_current_branch_of_the_folder() {
     let r = rig();
     let (store, _) = ready_job(&r, "j1");
     write(&r.repo, "a.txt", "changed\n");
-    let outcome = accept(&store, "j1").unwrap();
+    let outcome = accept(&store, "j1", &r.env).unwrap();
     let head = git::head_sha(&r.repo).unwrap();
     assert_eq!(outcome.commit.as_deref(), Some(head.as_str()));
     assert_eq!(
@@ -60,7 +60,7 @@ fn the_commit_message_carries_no_attribution_trailer() {
     let r = rig();
     let (store, _) = ready_job(&r, "j2");
     write(&r.repo, "a.txt", "changed\n");
-    accept(&store, "j2").unwrap();
+    accept(&store, "j2", &r.env).unwrap();
     let body = run(&r.repo, &["log", "-1", "--format=%B"]);
     assert!(!body.contains("Worked-by"), "{body}");
     assert!(!body.contains("Co-authored"), "{body}");
@@ -88,7 +88,7 @@ fn t3_accept_commits_in_a_linked_worktree_the_session_made() {
     job.base_branch = Some("session".into());
     store.create(&job).unwrap();
     write(&wt, "from-job.txt", "job\n");
-    let outcome = accept(&store, "j3").unwrap();
+    let outcome = accept(&store, "j3", &r.env).unwrap();
     assert_eq!(outcome.commit, Some(git::head_sha(&wt).unwrap()));
     assert_eq!(run(&wt, &["log", "-1", "--format=%s"]), "Do the thing");
     assert!(!r.repo.join("from-job.txt").exists());
@@ -101,7 +101,7 @@ fn after_a_clean_start_a_file_the_job_did_not_name_is_committed_with_the_rest() 
     let (store, _) = ready_job(&r, "j5");
     write(&r.repo, "other.txt", "from job\n");
     write(&r.repo, "a.txt", "dirty before the job\n");
-    accept(&store, "j5").unwrap();
+    accept(&store, "j5", &r.env).unwrap();
     assert_eq!(run(&r.repo, &["status", "--porcelain"]), "");
 }
 
@@ -111,7 +111,7 @@ fn accept_refuses_when_the_user_switched_branches() {
     let (store, _) = ready_job(&r, "j7");
     write(&r.repo, "a.txt", "from job\n");
     run(&r.repo, &["checkout", "-q", "-b", "other"]);
-    let err = accept(&store, "j7").unwrap_err();
+    let err = accept(&store, "j7", &r.env).unwrap_err();
     assert_eq!(
         err,
         AcceptError::Git(GitError::WrongBranch {
@@ -127,7 +127,7 @@ fn accept_of_a_job_that_changed_nothing_records_no_commit() {
     let r = rig();
     let (store, _job) = ready_job(&r, "j8");
     let head = git::head_sha(&r.repo).unwrap();
-    let outcome = accept(&store, "j8").unwrap();
+    let outcome = accept(&store, "j8", &r.env).unwrap();
     assert_eq!(outcome.commit, None);
     assert_eq!(git::head_sha(&r.repo).unwrap(), head);
     assert_eq!(outcome.job.state, JobState::Accepted);
@@ -140,7 +140,7 @@ fn accept_only_works_on_a_job_awaiting_review() {
     let store = JobStore::for_repo(&r.paths, &r.repo);
     let job = sample_job(&r, "j9", Access::Write, JobState::Running);
     store.create(&job).unwrap();
-    let err = accept(&store, "j9").unwrap_err();
+    let err = accept(&store, "j9", &r.env).unwrap_err();
     assert_eq!(
         err,
         AcceptError::WrongState {
@@ -170,7 +170,7 @@ fn a_commit_hook_failure_leaves_the_job_awaiting_review() {
         &["config", "core.hooksPath", hooks.to_str().unwrap()],
     );
     write(&r.repo, "a.txt", "changed\n");
-    let err = accept(&store, "j10").unwrap_err();
+    let err = accept(&store, "j10", &r.env).unwrap_err();
     match err {
         AcceptError::Git(GitError::Failed { command, stderr }) => {
             assert!(command.starts_with("git commit"), "{command}");
@@ -186,7 +186,7 @@ fn accept_takes_a_unique_id_prefix() {
     let r = rig();
     let (store, _) = ready_job(&r, "261109-abcdef");
     write(&r.repo, "a.txt", "changed\n");
-    let outcome = accept(&store, "261109-a").unwrap();
+    let outcome = accept(&store, "261109-a", &r.env).unwrap();
     assert_eq!(outcome.job.id, "261109-abcdef");
 }
 
@@ -219,7 +219,7 @@ fn s04_a_dirty_start_commits_only_the_jobs_files() {
     write(&r.repo, "scratch.sh", "echo mine\n");
     let (store, job) = submitted_ready(&r, "261130-s04a01");
     write(&r.repo, "job.txt", "from the job\n");
-    let outcome = accept(&store, &job.id).unwrap();
+    let outcome = accept(&store, &job.id, &r.env).unwrap();
     assert!(outcome.commit.is_some());
     assert_eq!(
         run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
@@ -244,7 +244,7 @@ fn s04_a_file_with_the_users_and_the_jobs_edits_is_refused_and_nothing_staged() 
     write(&r.repo, "a.txt", "the user's edit\nand the job's\n");
     write(&r.repo, "job.txt", "from the job\n");
     let head = git::head_sha(&r.repo).unwrap();
-    let error = accept(&store, &job.id).unwrap_err().to_string();
+    let error = accept(&store, &job.id, &r.env).unwrap_err().to_string();
     assert!(error.contains("a.txt"), "{error}");
     assert!(!error.contains("job.txt"), "{error}");
     assert!(error.contains("--accept --no-commit"), "{error}");
@@ -259,7 +259,7 @@ fn s04_a_clean_start_commits_every_change_as_before() {
     let (store, job) = submitted_ready(&r, "261130-s04a03");
     write(&r.repo, "a.txt", "changed\n");
     write(&r.repo, "new.txt", "new\n");
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(run(&r.repo, &["status", "--porcelain"]), "");
 }
 
@@ -273,7 +273,7 @@ fn s04_a_dirty_start_in_a_subfolder_commits_only_the_jobs_files() {
     let (store, job) = submitted_ready_in(&r, "261130-s04a04", &r.repo.join("docs"));
     write(&r.repo, "README.md", "the job's edit\n");
     write(&r.repo, "docs/job.txt", "from the job\n");
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(
         run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
         "README.md\ndocs/job.txt"
@@ -302,7 +302,7 @@ fn s04_commit_hooks_do_not_see_literal_pathspecs() {
     write(&r.repo, "a.txt", "the user's edit\n");
     let (store, job) = submitted_ready(&r, "261130-s04a05");
     write(&r.repo, "job.txt", "from the job\n");
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "unset");
 }
 
@@ -315,7 +315,7 @@ fn s04_a_dirty_start_job_that_deletes_a_file_commits_the_deletion() {
     write(&r.repo, "a.txt", "the user's edit\n");
     let (store, job) = submitted_ready(&r, "261130-s04a06");
     std::fs::remove_file(r.repo.join("gone.txt")).unwrap();
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(
         run(&r.repo, &["show", "--name-status", "--format=", "HEAD"]),
         "D\tgone.txt"
@@ -330,7 +330,7 @@ fn s04_a_path_the_user_staged_stays_staged_and_out_of_the_commit() {
     run(&r.repo, &["add", "u.txt"]);
     let (store, job) = submitted_ready(&r, "261130-s04a07");
     write(&r.repo, "job.txt", "from the job\n");
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(
         run(&r.repo, &["show", "--name-only", "--format=", "HEAD"]),
         "job.txt"
@@ -347,7 +347,7 @@ fn s04_a_start_snapshot_git_no_longer_has_points_to_no_commit() {
     let job = store.update(&job).unwrap();
     write(&r.repo, "job.txt", "from the job\n");
     let head = git::head_sha(&r.repo).unwrap();
-    let error = accept(&store, &job.id).unwrap_err().to_string();
+    let error = accept(&store, &job.id, &r.env).unwrap_err().to_string();
     assert!(error.contains("--accept --no-commit"), "{error}");
     assert_eq!(git::head_sha(&r.repo).unwrap(), head);
 }
@@ -363,7 +363,7 @@ fn s04_a_dirty_start_job_that_git_rms_and_git_mvs_commits_both() {
     let (store, job) = submitted_ready(&r, "261130-s04a09");
     run(&r.repo, &["rm", "-q", "gone.txt"]);
     run(&r.repo, &["mv", "old.txt", "new.txt"]);
-    accept(&store, &job.id).unwrap();
+    accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(
         run(
             &r.repo,
@@ -389,7 +389,7 @@ fn s04_a_refused_commit_over_many_paths_names_their_count_not_each_path() {
     for n in 0..200 {
         write(&r.repo, &format!("gen/file-{n:03}.txt"), "generated\n");
     }
-    let error = accept(&store, &job.id).unwrap_err();
+    let error = accept(&store, &job.id, &r.env).unwrap_err();
     let AcceptError::Git(GitError::Failed { command, .. }) = &error else {
         panic!("{error:?}");
     };

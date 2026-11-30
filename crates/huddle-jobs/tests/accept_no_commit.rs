@@ -20,7 +20,7 @@ fn no_commit_leaves_the_change_in_the_folder_uncommitted() {
     let head = git::head_sha(&r.repo).unwrap();
     write(&r.repo, "a.txt", "changed\n");
     write(&r.repo, "dir/new.txt", "new\n");
-    let outcome = accept_no_commit(&store, "n1").unwrap();
+    let outcome = accept_no_commit(&store, "n1", &r.env).unwrap();
     assert_eq!(outcome.commit, None);
     assert_eq!(outcome.job.state, JobState::Accepted);
     assert_eq!(support::read(&r.repo, "a.txt"), "changed\n");
@@ -37,7 +37,9 @@ fn no_commit_refuses_when_another_branch_is_checked_out() {
     let r = rig();
     let (store, _) = ready_job(&r, "n2");
     run(&r.repo, &["checkout", "-q", "-b", "elsewhere"]);
-    let err = accept_no_commit(&store, "n2").unwrap_err().to_string();
+    let err = accept_no_commit(&store, "n2", &r.env)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("elsewhere"), "{err}");
     assert_eq!(store.get("n2").unwrap().state, JobState::AwaitingReview);
 }

@@ -68,7 +68,7 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     }
     let id = &parsed.positionals[0];
     if parsed.has("accept") {
-        return accept_job(&store, id, parsed.has("no-commit"), parsed.has("json"));
+        return accept_job(&store, id, parsed.has("no-commit"), parsed.has("json"), env);
     }
     if let Some(feedback) = parsed.value("return") {
         return return_to_harness(&store, id, feedback, parsed.has("json"), env);
@@ -76,12 +76,14 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     show_report(&store, id, parsed.has("diff"), parsed.has("json"))
 }
 
-/// Accepts the job in its folder (a commit, or the change left uncommitted under --no-commit).
-fn accept_job(store: &JobStore, id: &str, no_commit: bool, json: bool) -> i32 {
+/// Accepts the job in its folder (a commit, or the change left uncommitted under --no-commit). The
+/// gates run on the login shell's PATH, as the job's run did.
+fn accept_job(store: &JobStore, id: &str, no_commit: bool, json: bool, env: &Env) -> i32 {
+    let gate_env = with_search_path(env, read_login_path(env).as_deref());
     let outcome = if no_commit {
-        accept::accept_no_commit(store, id)
+        accept::accept_no_commit(store, id, &gate_env)
     } else {
-        accept::accept(store, id)
+        accept::accept(store, id, &gate_env)
     };
     let outcome = match outcome {
         Ok(outcome) => outcome,

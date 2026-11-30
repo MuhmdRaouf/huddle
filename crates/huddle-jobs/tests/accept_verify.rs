@@ -39,7 +39,7 @@ fn a_gate_that_passes_in_the_folder_commits_the_change() {
     let r = rig();
     let (store, job) = ready_job(&r, "261109-acv001", gates(&["test -f job.txt"]));
     write(&r.repo, "job.txt", "x\n");
-    let out = accept(&store, &job.id).unwrap();
+    let out = accept(&store, &job.id, &r.env).unwrap();
     assert_eq!(out.commit, Some(git::head_sha(&r.repo).unwrap()));
 }
 
@@ -49,7 +49,7 @@ fn a_gate_that_fails_commits_nothing_and_leaves_the_folder() {
     let (store, job) = ready_job(&r, "261109-acv002", gates(&["echo broken; exit 1"]));
     write(&r.repo, "job.txt", "x\n");
     let before = git::head_sha(&r.repo).unwrap();
-    let err = accept(&store, &job.id).unwrap_err().to_string();
+    let err = accept(&store, &job.id, &r.env).unwrap_err().to_string();
     assert!(
         err.contains("nothing was accepted") && err.contains("broken"),
         "{err}"
@@ -73,6 +73,6 @@ fn a_scope_or_forbid_finding_does_not_block_the_accept() {
     let (store, job) = ready_job(&r, "261109-acv003", checks);
     write(&r.repo, "other.txt", "x\n");
     write(&r.repo, "deps.lock", "x\n");
-    let out = accept(&store, &job.id).unwrap();
+    let out = accept(&store, &job.id, &r.env).unwrap();
     assert!(out.commit.is_some());
 }

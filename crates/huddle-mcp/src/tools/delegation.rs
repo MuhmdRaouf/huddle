@@ -301,9 +301,9 @@ pub fn result(ctx: &Context, input: ResultInput) -> Result<ResultOutput, ToolErr
         Some(action @ (ResultAction::Accept | ResultAction::AcceptNoCommit)) => {
             let no_commit = matches!(action, ResultAction::AcceptNoCommit);
             let outcome = if no_commit {
-                accept::accept_no_commit(&store, id)
+                accept::accept_no_commit(&store, id, &ctx.env)
             } else {
-                accept::accept(&store, id)
+                accept::accept(&store, id, &ctx.env)
             }
             .map_err(|error| accept_failed(id, &error))?;
             Ok(ResultOutput {
