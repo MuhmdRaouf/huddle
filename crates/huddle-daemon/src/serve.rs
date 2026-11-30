@@ -671,6 +671,8 @@ async fn engine(
         Arc::clone(&log),
     ));
     let tunnels = router.tunnels();
+    // Serving has started: the scan for unused text parts runs beside it and never delays it.
+    tokio::spawn(scan_text_at_start(paths.clone(), Arc::clone(&log)));
 
     // The reload, the RSS check, the open-file sample and the prune share one schedule: the
     // loop awaits each due job before it waits again, so one blocking read runs at a time.
@@ -1340,6 +1342,18 @@ async fn prune_history(
         Ok(Ok(history_upkeep::PruneOutcome::Skipped(skip))) => log(skip.log_line().to_string()),
         Ok(Err(error)) => log(format!("huddle-router: history prune: {error}")),
         Err(error) => log(format!("huddle-router: history prune: {error}")),
+    }
+}
+
+/// The start's one scan of the captured text for parts no text uses, off the async runtime.
+/// A failure is one log line; a missing store is skipped.
+async fn scan_text_at_start(paths: Paths, log: Logger) {
+    let path = huddle_history::text_path(&paths.state_dir);
+    match tokio::task::spawn_blocking(move || text_upkeep::start_scan(&path)).await {
+        Ok(Ok(Some(line))) => log(line),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => log(format!("huddle-router: text start scan: {error}")),
+        Err(error) => log(format!("huddle-router: text start scan: {error}")),
     }
 }
 

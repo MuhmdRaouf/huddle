@@ -457,34 +457,43 @@ impl TextStore {
             .optional()?)
     }
 
-    /// Deletes the texts older than `cutoff_ms`, then every part no remaining text references,
-    /// then the oldest texts (with the parts they leave unused) until the data fits `max_bytes`.
-    /// Each step is one transaction. Only a delete that removed a text is followed by the
-    /// orphan scan, since `put` never leaves a part unreferenced. The freed pages go back to the
-    /// disk at the end.
+    /// Deletes the texts older than `cutoff_ms` with every part no remaining text references,
+    /// clears the parts of a store that holds no text, then deletes the oldest texts (with the
+    /// parts they leave unused) until the data fits `max_bytes`. Each text delete and its orphan
+    /// scan are one transaction, so a failed scan also undoes the delete and the next prune
+    /// does both again: no part outlives the texts that used it. Only a delete that removed a
+    /// text is followed by the scan, since `put` never leaves a part unreferenced. The freed
+    /// pages go back to the disk at the end.
     pub fn prune(&mut self, cutoff_ms: i64, max_bytes: u64) -> Result<PruneReport, HistoryError> {
         let start = self.used_bytes()?;
         let mut report = PruneReport::default();
-        let expired =
-            self.delete_texts("DELETE FROM texts WHERE at_ms < ?1", params![cutoff_ms])?;
-        report.texts += expired;
-        if expired > 0 {
-            report.parts += self.delete_orphans()?;
-            report.orphan_scans += 1;
+        self.delete_texts(
+            "DELETE FROM texts WHERE at_ms < ?1",
+            params![cutoff_ms],
+            &mut report,
+        )?;
+        // The check and the delete share one immediate transaction, so no `put` comes between
+        // them; with texts present this is one index step, not a walk over `parts`.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let empty: bool =
+            tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM texts)", [], |r| r.get(0))?;
+        if empty {
+            report.parts += tx.execute("DELETE FROM parts", [])?;
         }
+        tx.commit()?;
         while self.used_bytes()? > max_bytes {
+            // The parts hold the bytes: each step frees its orphans before the size is read again.
             let step = self.delete_texts(
                 "DELETE FROM texts WHERE capture IN
                  (SELECT capture FROM texts ORDER BY at_ms, capture LIMIT ?1)",
                 params![SIZE_STEP],
+                &mut report,
             )?;
             if step == 0 {
                 break;
             }
-            // The parts hold the bytes: each step frees its orphans before the size is read again.
-            report.parts += self.delete_orphans()?;
-            report.orphan_scans += 1;
-            report.texts += step;
         }
         // Each freed page is one step of the pragma, so the rows are drained to free them all.
         let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
@@ -508,52 +517,71 @@ impl TextStore {
         Ok(in_use * pages("PRAGMA page_size")?)
     }
 
-    fn delete_texts(
-        &mut self,
-        sql: &str,
-        args: impl rusqlite::Params,
-    ) -> Result<usize, HistoryError> {
-        let tx = self.conn.transaction()?;
-        let deleted = tx.execute(sql, args)?;
+    /// Deletes every part no text uses, in one immediate transaction; answers how many went.
+    /// The router runs it once at start, so parts an older build left unused do not wait for a
+    /// text to expire.
+    pub fn delete_unused_parts(&mut self) -> Result<usize, HistoryError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let deleted = delete_orphans(&tx)?;
         tx.commit()?;
         Ok(deleted)
     }
 
-    /// Deletes the parts no text lists in any of its four hash lists.
-    fn delete_orphans(&mut self) -> Result<usize, HistoryError> {
+    /// Deletes the texts `sql` selects and, when it removed any, the parts they leave unused,
+    /// in one transaction; adds both counts to `report` and answers the texts deleted.
+    fn delete_texts(
+        &mut self,
+        sql: &str,
+        args: impl rusqlite::Params,
+        report: &mut PruneReport,
+    ) -> Result<usize, HistoryError> {
         let tx = self.conn.transaction()?;
-        let mut used: HashSet<Hash> = HashSet::new();
-        {
-            let mut lists = tx.prepare("SELECT system, tools, messages, answer FROM texts")?;
-            let mut rows = lists.query([])?;
-            while let Some(row) = rows.next()? {
-                for column in 0..4 {
-                    let blob: Vec<u8> = row.get(column)?;
-                    used.extend(blob.as_chunks::<HASH_LEN>().0.iter().copied());
-                }
-            }
-        }
-        let mut orphans: Vec<Vec<u8>> = Vec::new();
-        {
-            let mut parts = tx.prepare("SELECT hash FROM parts")?;
-            let mut rows = parts.query([])?;
-            while let Some(row) = rows.next()? {
-                let hash: Vec<u8> = row.get(0)?;
-                let referenced = <Hash>::try_from(hash.as_slice()).is_ok_and(|h| used.contains(&h));
-                if !referenced {
-                    orphans.push(hash);
-                }
-            }
-        }
-        {
-            let mut delete = tx.prepare("DELETE FROM parts WHERE hash = ?1")?;
-            for hash in &orphans {
-                delete.execute([hash.as_slice()])?;
-            }
-        }
+        let deleted = tx.execute(sql, args)?;
+        let parts = if deleted > 0 { delete_orphans(&tx)? } else { 0 };
         tx.commit()?;
-        Ok(orphans.len())
+        report.texts += deleted;
+        if deleted > 0 {
+            report.parts += parts;
+            report.orphan_scans += 1;
+        }
+        Ok(deleted)
     }
+}
+
+/// Deletes, inside `tx`, the parts no text lists in any of its four hash lists.
+fn delete_orphans(tx: &rusqlite::Transaction<'_>) -> Result<usize, HistoryError> {
+    let mut used: HashSet<Hash> = HashSet::new();
+    {
+        let mut lists = tx.prepare("SELECT system, tools, messages, answer FROM texts")?;
+        let mut rows = lists.query([])?;
+        while let Some(row) = rows.next()? {
+            for column in 0..4 {
+                let blob: Vec<u8> = row.get(column)?;
+                used.extend(blob.as_chunks::<HASH_LEN>().0.iter().copied());
+            }
+        }
+    }
+    let mut orphans: Vec<Vec<u8>> = Vec::new();
+    {
+        let mut parts = tx.prepare("SELECT hash FROM parts")?;
+        let mut rows = parts.query([])?;
+        while let Some(row) = rows.next()? {
+            let hash: Vec<u8> = row.get(0)?;
+            let referenced = <Hash>::try_from(hash.as_slice()).is_ok_and(|h| used.contains(&h));
+            if !referenced {
+                orphans.push(hash);
+            }
+        }
+    }
+    {
+        let mut delete = tx.prepare("DELETE FROM parts WHERE hash = ?1")?;
+        for hash in &orphans {
+            delete.execute([hash.as_slice()])?;
+        }
+    }
+    Ok(orphans.len())
 }
 
 /// Fails when `path` is a symlink.

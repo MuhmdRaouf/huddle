@@ -140,3 +140,59 @@ fn s58_the_size_cap_reads_the_hash_lists_once_per_step_that_deleted() {
     assert_eq!(report.parts, 2);
     assert_eq!(report.orphan_scans, 1, "{report:?}");
 }
+
+fn raw(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).expect("raw open")
+}
+
+fn parts_left(path: &std::path::Path) -> i64 {
+    raw(path)
+        .query_row("SELECT count(*) FROM parts", [], |r| r.get(0))
+        .expect("count parts")
+}
+
+#[test]
+fn s85_a_failed_orphan_scan_leaves_no_expired_part_behind() {
+    let home = TempHome::new();
+    let (mut store, path) = open(&home);
+    store.put(&text(1, 1_000, &[1], 10)).expect("old");
+    store.put(&text(2, 5_000, &[2], 10)).expect("kept");
+    // The orphan scan fails once: a delete of a part is refused.
+    raw(&path)
+        .execute_batch(
+            "CREATE TRIGGER s85_refuse BEFORE DELETE ON parts
+             BEGIN SELECT RAISE(FAIL, 's85: the scan fails'); END;",
+        )
+        .expect("trigger");
+    assert!(store.prune(3_000, NO_CAP).is_err(), "the scan failed");
+    raw(&path)
+        .execute_batch("DROP TRIGGER s85_refuse;")
+        .expect("drop trigger");
+    // Later prunes: text 1 stays past the cutoff in this test's time, text 2 is kept.
+    store.prune(3_000, NO_CAP).expect("prune");
+    store.prune(3_000, NO_CAP).expect("prune");
+    assert!(
+        store.get(1).expect("get").is_none(),
+        "the expired text is gone"
+    );
+    assert!(store.get(2).expect("get").is_some(), "the kept text stays");
+    assert_eq!(parts_left(&path), 1, "only the kept text's part remains");
+}
+
+#[test]
+fn s85_parts_left_with_no_text_go_at_the_next_prune() {
+    let home = TempHome::new();
+    let (mut store, path) = open(&home);
+    store.put(&text(1, 5_000, &[1, 2], 10)).expect("put");
+    // A store whose texts are gone but whose parts are not, as an older router could leave it.
+    raw(&path)
+        .execute_batch("DELETE FROM texts;")
+        .expect("delete texts");
+    let report = store.prune(1_000, NO_CAP).expect("prune");
+    assert_eq!(report.parts, 2, "{report:?}");
+    assert_eq!(
+        report.orphan_scans, 0,
+        "no hash list needs reading: {report:?}"
+    );
+    assert_eq!(parts_left(&path), 0);
+}

@@ -321,3 +321,66 @@ async fn s46_a_handover_ends_a_running_prune() {
         "the newer rows stay"
     );
 }
+
+fn parts_in(path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .expect("raw open")
+        .query_row("SELECT count(*) FROM parts", [], |r| r.get(0))
+        .expect("count parts")
+}
+
+#[tokio::test]
+async fn s85_a_start_removes_orphan_text_parts_with_capture_off() {
+    use huddle_history::{StoredPart, StoredText, TextStore, text_path};
+    let home = TempHome::new();
+    let (env, paths) = fixture(&home);
+    let text = text_path(&paths.state_dir);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    {
+        let mut store = TextStore::open(&text).expect("open");
+        for (capture, id) in [(1u64, 1u8), (2, 2)] {
+            store
+                .put(&StoredText {
+                    capture,
+                    at_ms: now_ms,
+                    messages: vec![[id; 32]],
+                    parts: vec![([id; 32], StoredPart::plain(vec![id; 16]))],
+                    ..StoredText::default()
+                })
+                .expect("put");
+        }
+    }
+    // Text 2's row is gone and its part is not, as a 0.0.11 prune could leave it. Text 1 is
+    // recent, so no hourly prune deletes a text and scans.
+    rusqlite::Connection::open(&text)
+        .expect("raw open")
+        .execute("DELETE FROM texts WHERE capture = 2", [])
+        .expect("orphan a part");
+    assert_eq!(parts_in(&text), 2);
+    let port = free_port();
+    let (opts, lines) = options(env, paths, port, false);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let task = tokio::spawn(run(opts, stop_rx));
+    wait_for_health(port).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while parts_in(&text) != 1 {
+        assert!(
+            Instant::now() < deadline,
+            "the orphan part outlived the start; log: {:?}",
+            lines.lock().expect("lines")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop_tx.send(true).expect("stop");
+    task.await.expect("join").expect("serve");
+    let logged = lines.lock().expect("lines").clone();
+    assert!(
+        logged
+            .iter()
+            .any(|line| line == "huddle-router: text start scan: parts 1"),
+        "{logged:?}"
+    );
+}

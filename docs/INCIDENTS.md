@@ -1430,3 +1430,20 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a bulk delete on a database a writer shares commits in steps of at most 5000 rows,
   pauses between steps, longer than SQLite's longest busy-handler sleep, and ends at the next
   pause when the daemon is stopping or handing over.
+
+## 2026-11-30, a failed orphan scan could keep captured text past its keep
+
+- **What happened:** a review found that once the text prune scanned for unused parts only
+  after a delete, a prune whose text delete committed but whose orphan scan then failed left
+  those texts' parts (captured message text) behind until some later prune deleted a text. If
+  no text was left to expire, the parts stayed past the 7-day keep until a forget. A store a
+  0.0.11 router left with unused parts and capture off kept them up to one more keep period.
+- **Cause:** the text delete and the orphan scan were two transactions, and nothing remembered
+  that a scan was still owed.
+- **Guard:** crates/huddle-history/tests/x110_text_prune.rs:s85_a_failed_orphan_scan_leaves_no_expired_part_behind,
+  crates/huddle-history/tests/x110_text_prune.rs:s85_parts_left_with_no_text_go_at_the_next_prune,
+  crates/huddle-daemon/tests/serve_loop.rs:s85_a_start_removes_orphan_text_parts_with_capture_off
+- **Rule:** a delete and the cleanup it makes necessary are one transaction, so a failure undoes
+  both and the next run does both again; a store with no text keeps no part; and each router
+  start scans once for unused parts, so parts an older build left behind go the first time a
+  new router runs, with capture on or off.
