@@ -73,7 +73,7 @@ fn the_write_prompt_has_the_folder_commit_secret_and_report_lines() {
     let p = initial_prompt("Fix the bug\n", Access::Write);
     assert!(
         p.starts_with(
-            "Fix the bug\n\n## huddle job\n\nYou work in the repository folder you were started in"
+            "## Task\n\nFix the bug\n\n## huddle job\n\nYou work in the repository folder you were started in"
         ),
         "{p}"
     );
@@ -108,4 +108,34 @@ fn a_returned_prompt_fences_the_feedback_past_any_backticks_inside() {
     let p = review_fix_prompt("Also ```code``` here");
     assert!(p.starts_with("The reviewer returned your work with this feedback:\n\n````text\nAlso ```code``` here\n````\n\n"), "{p}");
     assert!(p.ends_with("End your run with the final report described in your first message."));
+}
+
+#[test]
+fn s03_a_task_that_starts_with_a_dash_never_reaches_argv_as_an_option() {
+    use huddle_harness::table::{Access as HarnessAccess, Brief, SessionRef};
+    for task in ["- add the test\n- run it", "--help"] {
+        let prompt = initial_prompt(task, Access::Write);
+        for id in ["codex", "droid", "cursor-agent"] {
+            let launch = huddle_harness::argv::build(
+                &huddle_harness::entries::find(id).unwrap(),
+                &Brief {
+                    prompt: prompt.clone(),
+                    access: HarnessAccess::Write,
+                    effort: None,
+                    session: SessionRef::New {
+                        key: "11111111-1111-4111-8111-111111111111".into(),
+                    },
+                },
+                std::path::Path::new("/work"),
+                std::path::Path::new("/work/log"),
+            )
+            .unwrap();
+            let carried = launch.args.last().unwrap();
+            assert!(carried.contains(task), "{id}: the prompt is the last arg");
+            assert!(
+                !carried.starts_with('-'),
+                "{id}: {carried:?} reads as an option"
+            );
+        }
+    }
 }

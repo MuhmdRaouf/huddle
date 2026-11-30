@@ -58,15 +58,20 @@ Do not create, edit or delete any file.\n\
 Do not commit, stage, stash or switch branches.\n\
 Never print, log or write secrets: API keys, tokens, passwords, private keys.";
 
-/// The first prompt of a job: the task, then the footer. The runner appends the report
-/// contract after it.
+/// The first prompt of a job: a `## Task` heading, the task, then the footer. The heading comes
+/// first so a task that starts with `-` never reaches a harness's argv as an option. The runner
+/// appends the report contract after it.
 pub fn initial_prompt(task: &str, access: Access) -> String {
     let lines = match access {
         Access::Write => WRITE_LINES,
         Access::Exec => EXEC_LINES,
         Access::Readonly => READONLY_LINES,
     };
-    format!("{}\n\n## huddle job\n\n{}", task.trim_end(), lines)
+    format!(
+        "## Task\n\n{}\n\n## huddle job\n\n{}",
+        task.trim_end(),
+        lines
+    )
 }
 
 /// The prompt of a returned job. The feedback rides in a fenced block whose fence is longer
