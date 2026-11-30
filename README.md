@@ -187,7 +187,7 @@ The plugin gives Claude Code the huddle tools as an MCP server, so it can call t
 | `huddle_providers` | Each provider's lane, whether a key is stored (never the key), models, agents and next step |
 | `huddle_router_status` | Whether the router answers, its pid, version, lanes and Anthropic path, or the last exit line and the start command |
 | `huddle_errors` | Failed requests grouped by provider, model, status and plain reason |
-| `huddle_router_log` | The router's event and request lines, like `huddle router log` |
+| `huddle_router_log` | The router's event and request lines, like `huddle router log`: the last 40, or `lines` of them; a `since` window answers up to 2000 lines |
 | `huddle_version` | The huddle version, whether the router is up and the binary's path |
 
 - **`dir`**: the router has no caller folder, so `huddle_run`, `huddle_status` (without `all_repos`), `huddle_result` and `huddle_cancel` need `dir` and answer a tool error naming it when it is missing.

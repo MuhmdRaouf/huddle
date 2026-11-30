@@ -6,7 +6,7 @@ use std::io::Write;
 use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_mcp::router_log::{Kind, Query, lines_of, window_ms};
+use huddle_mcp::router_log::{Kind, LAST_LINES, Query, lines_of, window_ms};
 
 const USAGE: &str = "usage: huddle router log [--since <n>m|<n>h] [--requests | --all]";
 
@@ -45,7 +45,9 @@ fn parse(args: &[String], now: u64) -> Option<Query> {
             _ => return None,
         }
     }
-    Some(Query { kind, since })
+    // A terminal prints a whole window; without one, the last lines.
+    let keep = since.is_none().then_some(LAST_LINES);
+    Some(Query { kind, since, keep })
 }
 
 #[cfg(test)]

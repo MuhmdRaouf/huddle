@@ -11,7 +11,7 @@ use rmcp::{ErrorData, Json, tool, tool_router};
 use serde::{Deserialize, Serialize};
 
 use super::usage::{RangeInfo, UsageArgs, range_of};
-use crate::router_log::{Kind, Query, lines_of, window_ms};
+use crate::router_log::{Kind, LAST_LINES, Query, lines_of, window_ms};
 use crate::server::HuddleServer;
 use crate::sources::Sources;
 use huddle_config::clock::now_ms;
@@ -172,6 +172,7 @@ fn last_exit(state_dir: &std::path::Path) -> Option<String> {
     let query = Query {
         kind: Kind::Events,
         since: None,
+        keep: Some(LAST_LINES),
     };
     lines_of(state_dir, &query)
         .into_iter()
@@ -336,7 +337,8 @@ pub struct LogArgs {
     pub kind: Option<LogKind>,
     /// Only lines from the last window: `30m` or `2h`. Without it, the last 40 lines.
     pub since: Option<String>,
-    /// Keep only the newest this many lines.
+    /// Keep only the newest this many lines (2000 at most). Without it: 40 lines, or up to
+    /// 2000 lines of the `since` window.
     pub lines: Option<usize>,
 }
 
@@ -346,6 +348,10 @@ pub struct LogAnswer {
     /// Oldest first, as `huddle router log` prints them.
     pub lines: Vec<String>,
 }
+
+/// The most lines one answer carries: a wide window over every rotated file would otherwise be
+/// tens of megabytes.
+const MAX_LINES: usize = 2_000;
 
 pub fn router_log(args: &LogArgs, now_ms: u64, sources: &dyn Sources) -> Result<LogAnswer, String> {
     let since = match args.since.as_deref() {
@@ -362,10 +368,18 @@ pub fn router_log(args: &LogArgs, now_ms: u64, sources: &dyn Sources) -> Result<
         LogKind::Requests => Kind::Requests,
         LogKind::All => Kind::All,
     };
-    let mut lines = lines_of(&sources.state_dir(), &Query { kind, since });
-    if let Some(keep) = args.lines {
-        lines.drain(..lines.len().saturating_sub(keep));
+    let keep = match (args.lines, &since) {
+        (Some(lines), _) => lines,
+        (None, Some(_)) => MAX_LINES,
+        (None, None) => LAST_LINES,
     }
+    .min(MAX_LINES);
+    let query = Query {
+        kind,
+        since,
+        keep: Some(keep),
+    };
+    let lines = lines_of(&sources.state_dir(), &query);
     Ok(LogAnswer { lines })
 }
 
@@ -437,6 +451,53 @@ mod tests {
         assert!(!status.up);
         assert_eq!(status.start_command.as_deref(), Some(START_COMMAND));
         assert!(status.anthropic_path.is_none());
+    }
+
+    /// A temp machine whose events log holds `count` event lines, one second apart, ending at
+    /// 2026-11-30T12:00:00Z.
+    fn with_events(
+        name: &str,
+        count: usize,
+    ) -> (
+        crate::machine::fixtures::TempHome,
+        crate::sources::DiskSources,
+    ) {
+        let home = crate::machine::fixtures::TempHome::new(name);
+        let machine = crate::machine::fixtures::machine(&home, 1);
+        std::fs::create_dir_all(&machine.paths.state_dir).unwrap();
+        let end = 1_795_953_600_000u64;
+        let text: String = (0..count)
+            .map(|n| {
+                let at = huddle_jobs::id::iso_ms(end - (count - n) as u64 * 1_000);
+                format!("{at} huddle-router: event {n}\n")
+            })
+            .collect();
+        std::fs::write(machine.paths.state_dir.join("router-events.log"), text).unwrap();
+        (home, crate::sources::DiskSources { machine })
+    }
+
+    #[test]
+    fn s29_a_wide_window_answers_at_most_two_thousand_lines() {
+        let (_home, sources) = with_events("s29-wide", 3_000);
+        let args = LogArgs {
+            since: Some("9999h".into()),
+            ..LogArgs::default()
+        };
+        let answer = router_log(&args, 1_795_953_600_000, &sources).unwrap();
+        assert_eq!(answer.lines.len(), 2_000);
+        assert!(answer.lines.last().unwrap().ends_with("event 2999"));
+    }
+
+    #[test]
+    fn s29_lines_raises_the_default_without_a_window() {
+        let (_home, sources) = with_events("s29-lines", 300);
+        let args = LogArgs {
+            lines: Some(100),
+            ..LogArgs::default()
+        };
+        let answer = router_log(&args, 1_795_953_600_000, &sources).unwrap();
+        assert_eq!(answer.lines.len(), 100);
+        assert!(answer.lines.last().unwrap().ends_with("event 299"));
     }
 
     #[test]

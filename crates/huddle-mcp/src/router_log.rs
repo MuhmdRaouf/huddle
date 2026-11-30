@@ -23,6 +23,9 @@ pub struct Query {
     pub kind: Kind,
     /// Oldest ISO timestamp wanted; ISO UTC strings order like the times they name.
     pub since: Option<String>,
+    /// The newest this many lines; none keeps every line of the window. Older rotated files
+    /// are not read once this many lines are found.
+    pub keep: Option<usize>,
 }
 
 /// `30m` or `2h` in milliseconds.
@@ -56,8 +59,8 @@ pub fn lines_of(state_dir: &Path, query: &Query) -> Vec<String> {
             merged
         }
     };
-    if query.since.is_none() && lines.len() > LAST_LINES {
-        lines.drain(..lines.len() - LAST_LINES);
+    if let Some(keep) = query.keep {
+        lines.drain(..lines.len().saturating_sub(keep));
     }
     lines
 }
@@ -88,7 +91,7 @@ fn tail(path: &Path, query: &Query, wanted: impl Fn(&str) -> bool) -> Vec<String
             .collect();
         chosen.append(&mut found);
         found = chosen;
-        if reaches_back || (query.since.is_none() && found.len() >= LAST_LINES) {
+        if reaches_back || query.keep.is_some_and(|keep| found.len() >= keep) {
             break;
         }
     }
