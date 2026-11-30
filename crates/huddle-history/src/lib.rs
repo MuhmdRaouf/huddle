@@ -29,7 +29,7 @@ pub use text::{
     text_path,
 };
 pub use unknown::UnknownCounts;
-pub use writer::Writer;
+pub use writer::{LazyHistory, Writer};
 
 #[cfg(test)]
 mod p13_same_answers;

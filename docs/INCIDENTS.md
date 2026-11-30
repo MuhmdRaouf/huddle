@@ -1117,3 +1117,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-procs/tests/run_tool.rs:s18_the_budget_kill_ends_the_whole_group
 - **Rule:** a timed-out tool's group gets SIGTERM, then SIGKILL 2 s later. The budget kill
   SIGKILLs the whole group. Neither signals once the leader is reaped.
+
+## 2026-11-30, a history database that would not open stopped history for good
+
+- **What happened:** a read of the code found that the history writer and fill threads returned
+  when their first open failed, so every later row and credit was dropped while the router kept
+  serving, and nothing said why.
+- **Cause:** both threads opened the database once, before their loop, and ended on an error
+  (a schema written by a newer huddle, a lock held past the 5 s busy wait, a full disk, a
+  read-only state folder) without a log line.
+- **Guard:** crates/huddle-history/src/writer.rs:s40_a_writer_that_cannot_open_the_database_retries_on_the_next_row,
+  crates/huddle-daemon/src/history_sink.rs:s40_both_threads_log_a_database_they_cannot_open
+- **Rule:** a thread that owns a database connection logs a failed open and opens again on its
+  next batch; it never ends while its queue is open.

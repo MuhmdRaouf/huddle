@@ -526,7 +526,7 @@ async fn engine(
         Ok(Err(error)) => log(format!("huddle-router: history: {error}")),
         Err(error) => log(format!("huddle-router: history: {error}")),
     }
-    let history = Arc::new(HistoryBridge::start(&history_db));
+    let history = Arc::new(HistoryBridge::start(&history_db, &log));
     let http2 = tokio::task::spawn_blocking({
         let config = dashboard_hosts::config_path(&paths);
         move || router_settings::http2_enabled(&config)

@@ -104,7 +104,7 @@ fn t4_no_column_holds_prompt_key_or_header_data() {
 fn t4_writer_batches_rows_off_the_callers_thread() {
     let home = TempHome::new();
     let path = db_path(&home);
-    let writer = Writer::spawn(&path);
+    let writer = Writer::spawn(&path, |_| {});
     let started = Instant::now();
     for i in 0..500 {
         writer.send(row(i, "glm-5.3"));
