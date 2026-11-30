@@ -170,3 +170,86 @@ fn b3_a_pump_that_stops_gives_the_streams_back() {
     std::io::Read::read_to_string(&mut fs::File::from(target_reader), &mut text).expect("read");
     assert_eq!(text, "after\n");
 }
+
+#[test]
+fn s22_a_bearer_token_in_compact_shapes_is_redacted() {
+    for (line, secret) in [
+        (
+            r#"{"authorization":"Bearer abc.defSECRET"}"#,
+            "abc.defSECRET",
+        ),
+        ("Authorization:Bearer abc.defSECRET", "abc.defSECRET"),
+        ("authorization=Bearer abc.defSECRET", "abc.defSECRET"),
+        ("Authorization: Bearer:abc.defSECRET", "abc.defSECRET"),
+        (
+            r#"{"authorization":"Bearer:eyJhbGci.payloadSECRET"}"#,
+            "payloadSECRET",
+        ),
+    ] {
+        let redacted = redact(line);
+        assert!(!redacted.contains(secret), "{line} -> {redacted}");
+    }
+    assert_eq!(redact("the bearers sent abc"), "the bearers sent abc");
+}
+
+#[test]
+fn s22_an_authorization_value_without_a_scheme_is_redacted() {
+    for line in [
+        "authorization: FAKE-TOKEN-0000",
+        r#"{"authorization":"FAKE-TOKEN-0000"}"#,
+        "Authorization: Basic FAKE-TOKEN-0000",
+        "authorization:bearerFAKE-TOKEN-0000",
+        "Proxy-Authorization: FAKE-TOKEN-0000",
+    ] {
+        let redacted = redact(line);
+        assert!(
+            !redacted.contains("FAKE-TOKEN-0000"),
+            "{line} -> {redacted}"
+        );
+    }
+    assert_eq!(
+        redact("authorization failed for req_0000"),
+        "authorization failed for req_0000"
+    );
+}
+
+#[test]
+fn s22_two_secret_headers_in_one_compact_token_are_both_redacted() {
+    for line in [
+        r#"{"x-api-key":"FAKE-TOKEN-0000","authorization":"Bearer FAKE-TOKEN-0001"}"#,
+        r#"{"authorization":"Bearer:FAKE-TOKEN-0000","x-api-key":"FAKE-TOKEN-0001"}"#,
+    ] {
+        let redacted = redact(line);
+        assert!(
+            !redacted.contains("FAKE-TOKEN-0000"),
+            "{line} -> {redacted}"
+        );
+        assert!(
+            !redacted.contains("FAKE-TOKEN-0001"),
+            "{line} -> {redacted}"
+        );
+    }
+}
+
+#[test]
+fn s22_an_authorization_value_after_spaced_separators_is_redacted() {
+    for line in [
+        "authorization = FAKE-TOKEN-0000",
+        "Authorization : FAKE-TOKEN-0000",
+        "authorization =FAKE-TOKEN-0000",
+        "Authorization\t: FAKE-TOKEN-0000",
+        "Authorization : Bearer FAKE-TOKEN-0000",
+    ] {
+        let redacted = redact(line);
+        assert!(
+            !redacted.contains("FAKE-TOKEN-0000"),
+            "{line} -> {redacted}"
+        );
+    }
+    for line in [
+        "authorization failed for req_0000",
+        "authorization denied: retry",
+    ] {
+        assert_eq!(redact(line), line);
+    }
+}

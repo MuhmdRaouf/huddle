@@ -24,51 +24,200 @@ const WINDOW: Duration = Duration::from_secs(1);
 
 const MASK: &str = "[redacted]";
 
-/// Hides the secrets a line can carry: the value after `Bearer` or `x-api-key`, and any
-/// `sk-` key.
+/// Hides the secrets a line can carry: the value of an `authorization`, `proxy-authorization`
+/// or `x-api-key` header, the token after `Bearer`, and any `sk-` key.
 pub fn redact(line: &str) -> String {
     mask_sk_keys(&mask_header_values(line))
 }
 
-/// Masks the token after `Bearer` and the value of an `x-api-key` header, in `name: value`,
-/// `name=value`, `"name":"value"` and `name value` shapes.
+/// What a header's value is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Want {
+    /// A secret value.
+    Value,
+    /// An `authorization` value: a scheme word (`Bearer`, `Basic`) and its token, or the value.
+    SchemeOrValue,
+}
+
+/// What the next space-separated token holds after this one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Pending {
+    Nothing,
+    /// A header name ended the token: the next token holds the value only when it starts with a
+    /// separator, so `authorization failed` stays readable.
+    Separator(Want),
+    /// The value starts in the next token.
+    Start(Want),
+}
+
+/// One header whose value is a secret.
+struct Header {
+    name: &'static str,
+    want: Want,
+    /// Whether the name alone, with no separator anywhere, already means the next word is the
+    /// value (`x-api-key value`).
+    bare_name_masks_next: bool,
+}
+
+/// Every header whose value is masked. `authorization` also matches `proxy-authorization`.
+const HEADERS: [Header; 2] = [
+    Header {
+        name: "x-api-key",
+        want: Want::Value,
+        bare_name_masks_next: true,
+    },
+    Header {
+        name: "authorization",
+        want: Want::SchemeOrValue,
+        bare_name_masks_next: false,
+    },
+];
+
+/// Masks header values in `name: value`, `name=value`, `name = value`, `"name":"value"` and
+/// `name value` shapes, and the token after `Bearer` wherever that word stands on its own.
+/// Every match in a token counts: the mask runs from the earliest value start to the token's end,
+/// and a value that starts in the next token masks that one too.
 fn mask_header_values(line: &str) -> String {
-    let mut masking = false;
+    let mut pending = Pending::Nothing;
     let tokens: Vec<String> = line
         .split(' ')
         .map(|token| {
-            let lower = token.to_ascii_lowercase();
-            if masking {
-                if token.chars().all(is_separator) {
-                    return token.to_string();
+            if pending != Pending::Nothing && token.chars().all(is_gap) {
+                // An empty or separators-only token between a name and its value.
+                if let Pending::Separator(want) = pending
+                    && token.chars().any(is_separator)
+                {
+                    pending = Pending::Start(want);
                 }
-                masking = false;
-                return MASK.to_string();
+                return token.to_string();
             }
-            if let Some(at) = lower.find("x-api-key") {
-                let name_end = at + "x-api-key".len();
-                let value_at = token[name_end..]
-                    .find(|c| !is_separator(c))
-                    .map(|offset| name_end + offset);
-                return match value_at {
-                    Some(value_at) => format!("{}{MASK}", &token[..value_at]),
-                    None => {
-                        masking = true;
-                        token.to_string()
-                    }
-                };
+            let (start, next) = secret_in(token, pending);
+            pending = next;
+            match start {
+                Some(at) => format!("{}{MASK}", &token[..at]),
+                None => token.to_string(),
             }
-            if lower.trim_matches(|c: char| !c.is_ascii_alphabetic()) == "bearer" {
-                masking = true;
-            }
-            token.to_string()
         })
         .collect();
     tokens.join(" ")
 }
 
+/// Where the secret in one token starts, if it holds one, and what the next token holds.
+fn secret_in(token: &str, pending: Pending) -> (Option<usize>, Pending) {
+    let lower = token.to_ascii_lowercase();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut next = Pending::Nothing;
+    let mut take = |found: Result<usize, Pending>| match found {
+        Ok(at) => starts.push(at),
+        Err(later) => next = next.max(later),
+    };
+    match pending {
+        Pending::Nothing => {}
+        Pending::Start(want) => take(value_from(&lower, skip_gaps(&lower, 0), want)),
+        Pending::Separator(want) => {
+            if lower.starts_with(is_separator) {
+                take(value_from(&lower, skip_gaps(&lower, 0), want));
+            }
+        }
+    }
+    for header in &HEADERS {
+        for found in header_values(&lower, header) {
+            take(found);
+        }
+    }
+    if let Some(end) = bearer_end(&lower) {
+        take(token_after(&lower, end).ok_or(Pending::Start(Want::Value)));
+    }
+    (starts.into_iter().min(), next)
+}
+
+/// The one scan for every header name: each `name` in a lowercased token that no letter or digit
+/// comes before, followed by tabs and then a separator, or ending the token. Each match answers
+/// where its value starts in this token, or what the next token holds.
+fn header_values(lower: &str, header: &Header) -> Vec<Result<usize, Pending>> {
+    lower
+        .match_indices(header.name)
+        .filter(|(at, _)| {
+            !lower[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        })
+        .filter_map(|(at, name)| {
+            let end = at + name.len();
+            let rest = &lower[end..];
+            let after_tabs = rest.trim_start_matches('\t');
+            if after_tabs.is_empty() {
+                return Some(Err(if header.bare_name_masks_next {
+                    Pending::Start(header.want)
+                } else {
+                    Pending::Separator(header.want)
+                }));
+            }
+            after_tabs
+                .starts_with(is_separator)
+                .then(|| value_from(lower, skip_gaps(lower, end), header.want))
+        })
+        .collect()
+}
+
+/// The value that starts at `at` in a lowercased token: past a scheme word when `want` allows
+/// one. `Err` names what the next token holds when the value is not in this one.
+fn value_from(lower: &str, at: Option<usize>, want: Want) -> Result<usize, Pending> {
+    let at = at.ok_or(Pending::Start(want))?;
+    if want == Want::SchemeOrValue
+        && let Some(end) = scheme_end(lower, at)
+    {
+        return token_after(lower, end).ok_or(Pending::Start(Want::Value));
+    }
+    Ok(at)
+}
+
+/// The first byte at or past `from` that is no separator and no tab; none when the token ends
+/// first.
+fn skip_gaps(lower: &str, from: usize) -> Option<usize> {
+    lower[from..]
+        .find(|c| !is_gap(c))
+        .map(|offset| from + offset)
+}
+
+/// The first letter or digit past `from`: where a scheme's token starts.
+fn token_after(lower: &str, from: usize) -> Option<usize> {
+    lower[from..]
+        .find(|c: char| c.is_ascii_alphanumeric())
+        .map(|offset| from + offset)
+}
+
+/// The end of a scheme word (`bearer`, `basic`) that starts at `at` and stands on its own.
+fn scheme_end(lower: &str, at: usize) -> Option<usize> {
+    ["bearer", "basic"].iter().find_map(|word| {
+        let end = at + word.len();
+        let after = lower.get(end..)?.chars().next();
+        (lower[at..].starts_with(word) && !after.is_some_and(|c| c.is_ascii_alphanumeric()))
+            .then_some(end)
+    })
+}
+
+/// The byte just past the first `bearer` in a lowercased token that stands as its own word:
+/// no letter or digit on either side, so `"authorization":"bearer` matches and `bearers` does
+/// not.
+fn bearer_end(lower: &str) -> Option<usize> {
+    lower.match_indices("bearer").find_map(|(at, word)| {
+        let end = at + word.len();
+        let before = lower[..at].chars().next_back();
+        let after = lower[end..].chars().next();
+        let free = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
+        (free(before) && free(after)).then_some(end)
+    })
+}
+
 fn is_separator(c: char) -> bool {
     matches!(c, ':' | '=' | '"' | '\'')
+}
+
+/// A separator or a tab: what may stand between a header name and its value inside a token.
+fn is_gap(c: char) -> bool {
+    is_separator(c) || c == '\t'
 }
 
 /// Masks each `sk-` key that starts a word: `sk-` and the run of key characters after it.

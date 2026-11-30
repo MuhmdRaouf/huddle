@@ -1257,3 +1257,24 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-router/tests/x106_recorder.rs:s59_an_answer_that_streams_past_end_wait_is_still_stored
 - **Rule:** a wait for a stream's end counts from the stream's latest bytes, so only a stalled
   stream is cut.
+
+## 2026-11-30, a compact bearer header reached router.log unmasked
+
+- **What happened:** a line printed to the daemon's output in a compact shape such as
+  `{"authorization":"Bearer abc.def"}` or `Authorization:Bearer abc.def` was filed in
+  `router.log` (mode 0644) with the token whole. A Z.ai `id.secret` key or a MiniMax JWT has no
+  `sk-` prefix, so the key mask did not catch it either.
+  The same held for an `authorization: <key>` header with no scheme, the shape huddle uses for
+  Z.ai, and for a second secret header in the same space-free token.
+- **Cause:** the output redactor split lines on spaces and matched `bearer` only as a whole
+  token after trimming non-letters, so `authorization":"bearer` never matched. It masked no
+  `authorization` value by name, and stopped at the first header it found in a token.
+- **Guard:** crates/huddle-daemon/tests/b3_output.rs:s22_a_bearer_token_in_compact_shapes_is_redacted,
+  crates/huddle-daemon/tests/b3_output.rs:s22_an_authorization_value_without_a_scheme_is_redacted,
+  crates/huddle-daemon/tests/b3_output.rs:s22_two_secret_headers_in_one_compact_token_are_both_redacted,
+  crates/huddle-daemon/tests/b3_output.rs:s22_an_authorization_value_after_spaced_separators_is_redacted
+- **Rule:** the redactor masks `authorization`, `proxy-authorization` and `x-api-key` values by
+  name through one shared scan: the name, then tabs or spaces, then a separator (`authorization
+  = T` counts; `authorization failed` does not). It also masks the token after `Bearer` wherever
+  that word stands on its own. Every match in a token counts: the mask runs from the earliest value to the
+  token's end, and a value that starts in the next token masks that one too.
