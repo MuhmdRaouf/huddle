@@ -534,12 +534,9 @@ impl LiveState {
     /// Everything a snapshot reads from the live state: the counters are copied under one hold
     /// of the mutex, the event lines after it is released.
     pub fn copy(&self, now_ms: u64, lane_metas: &[LaneMeta]) -> LiveCopy {
-        let cutoff = now_ms.saturating_sub(ERROR_WINDOW_MS);
         let now_second = now_ms / 1000;
         let mut inner = lock(&self.inner);
-        while inner.error_times.front().is_some_and(|at| *at <= cutoff) {
-            inner.error_times.pop_front();
-        }
+        trim_errors(&mut inner.error_times, now_ms);
         let per_second = (0..SECONDS as u64)
             .map(|back| {
                 let Some(second) = (now_second + back).checked_sub(SECONDS as u64) else {
@@ -603,6 +600,15 @@ impl LiveState {
 
     fn bump(&self) {
         self.changes.send_modify(|count| *count += 1);
+    }
+}
+
+/// Drops the error times that fell out of the `errors_5m` window at `now_ms`, so the list stays
+/// bounded whether or not a dashboard reads it.
+fn trim_errors(times: &mut VecDeque<u64>, now_ms: u64) {
+    let cutoff = now_ms.saturating_sub(ERROR_WINDOW_MS);
+    while times.front().is_some_and(|at| *at <= cutoff) {
+        times.pop_front();
     }
 }
 
@@ -690,6 +696,7 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
     stats.tokens_out += tokens_out.unwrap_or(0);
     if failed {
         stats.errors += 1;
+        trim_errors(&mut inner.error_times, finish.now_ms);
         inner.error_times.push_back(finish.now_ms);
         inner.last_error = Some(LastError {
             at_ms: finish.now_ms,
@@ -820,6 +827,24 @@ pub(crate) mod tests {
             output_tokens: Some(output),
             ..Usage::default()
         }
+    }
+
+    #[test]
+    fn s60_error_times_stay_in_the_window_with_no_reader() {
+        let live = LiveState::new(T0);
+        // One failure a minute for a day, and no dashboard ever copies the state.
+        for minute in 0..1440u64 {
+            let at = T0 + minute * 60_000;
+            let id = begin(&live, "zai", "glm-5.3", at);
+            live.finish(id, end(500, Some("upstream"), at + 10));
+        }
+        let held = live
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .error_times
+            .len();
+        assert!(held <= 6, "kept {held} error times for a 5-minute window");
     }
 
     #[test]
