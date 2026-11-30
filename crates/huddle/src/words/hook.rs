@@ -172,7 +172,11 @@ fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
             );
             let _ = huddle_setup::agent_files::sync_provider(paths, provider);
         }
-        if !key_present(env, paths, provider) {
+        if !key_present(
+            env,
+            huddle_keystore::port::platform_default(paths).as_ref(),
+            provider,
+        ) {
             let enter = match provider.key_env.first() {
                 Some(name) => format!(
                     "Run {slash}setup to enter it or export {name} before starting Claude Code.",
@@ -191,7 +195,11 @@ fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
 }
 
 /// The key comes from the environment first, then the keystore.
-fn key_present(env: &Env, paths: &Paths, provider: &huddle_catalog::providers::Provider) -> bool {
+fn key_present(
+    env: &Env,
+    store: &dyn huddle_keystore::port::Keystore,
+    provider: &huddle_catalog::providers::Provider,
+) -> bool {
     if provider
         .key_env
         .iter()
@@ -199,10 +207,8 @@ fn key_present(env: &Env, paths: &Paths, provider: &huddle_catalog::providers::P
     {
         return true;
     }
-    matches!(
-        huddle_keystore::port::platform_default(paths).get(provider.id),
-        Ok(Some(_))
-    )
+    // Asks whether a key is stored without reading it: the key never enters the hook.
+    matches!(store.has(provider.id), Ok(true))
 }
 
 fn start_router_detached(exe: &Path, by: &str) {
@@ -215,4 +221,42 @@ fn start_router_detached(exe: &Path, by: &str) {
         .stderr(Stdio::null())
         .process_group(0);
     let _ = cmd.spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huddle_keystore::port::{Keystore, KeystoreError, SecretString};
+    use std::sync::Mutex;
+
+    /// A store holding one key that records which of its calls ran.
+    #[derive(Default)]
+    struct Recording {
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl Keystore for Recording {
+        fn get(&self, _provider: &str) -> Result<Option<SecretString>, KeystoreError> {
+            self.calls.lock().unwrap().push("get");
+            Ok(Some(SecretString::new("k".repeat(32))))
+        }
+        fn has(&self, _provider: &str) -> Result<bool, KeystoreError> {
+            self.calls.lock().unwrap().push("has");
+            Ok(true)
+        }
+        fn set(&self, _provider: &str, _key: &SecretString) -> Result<(), KeystoreError> {
+            Ok(())
+        }
+        fn delete(&self, _provider: &str) -> Result<(), KeystoreError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn s13_the_session_hook_asks_whether_a_key_exists_and_never_reads_it() {
+        let store = Recording::default();
+        let provider = huddle_catalog::providers::provider_by_id("zai").unwrap();
+        assert!(key_present(&Env::with(&[]), &store, provider));
+        assert_eq!(*store.calls.lock().unwrap(), vec!["has"]);
+    }
 }
