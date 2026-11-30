@@ -19,13 +19,16 @@ use huddle_jobs::model::{Access, JobState};
 use huddle_jobs::preflight::PreflightError;
 use huddle_jobs::render;
 use huddle_jobs::review;
-use huddle_jobs::store::JobStore;
+use huddle_jobs::store::{JobStore, StoreError};
 
 const USAGE: &str = "usage: huddle run <harness> [--background] [--readonly|--exec|--write] [--dir <path>] [--effort <e>] [--setup <cmd>]... [--gate <cmd>]... [--scope <glob>]... [--forbid <glob>]... <task>";
 
 /// The wait polls at this delay first, doubling up to MAX_POLL_MS.
 const FIRST_POLL_MS: u64 = 1_000;
 const MAX_POLL_MS: u64 = 5_000;
+/// The wait gives up after this many reads of the job record in a row fail; a record that is
+/// gone ends it at once.
+const MAX_READ_FAILURES: u32 = 3;
 
 pub fn run(args: &[String], env: &Env) -> i32 {
     if args.first().map(String::as_str) == Some("--drive") {
@@ -170,16 +173,27 @@ fn drive_job(args: &[String], env: &Env) -> i32 {
 
 /// Sleeps and polls until the job settles, sweeping each round so a dead driver fails its
 /// job, then prints the result packet. The exit carries the state: 0 for a review or a clean
-/// completion, 3 otherwise.
+/// completion, 3 otherwise; 1 when the job record is gone or cannot be read MAX_READ_FAILURES
+/// times in a row.
 fn wait_and_report(store: &JobStore, job_id: &str) -> i32 {
     let mut delay = Duration::from_millis(FIRST_POLL_MS);
+    let mut failures = 0;
     loop {
         thread::sleep(delay);
         delay = (delay * 2).min(Duration::from_millis(MAX_POLL_MS));
         let _ = liveness::sweep(store, now_ms());
-        let Ok(job) = store.get(job_id) else {
-            continue;
+        let job = match store.get(job_id) {
+            Ok(job) => job,
+            Err(error) => {
+                failures += 1;
+                if failures >= MAX_READ_FAILURES || matches!(error, StoreError::NotFound { .. }) {
+                    let _ = writeln!(std::io::stderr(), "huddle: {error}");
+                    return 1;
+                }
+                continue;
+            }
         };
+        failures = 0;
         if job.state.is_active() {
             continue;
         }

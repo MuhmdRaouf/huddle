@@ -268,3 +268,70 @@ fn t3_a_readonly_run_that_changes_a_file_fails_with_exit_3() {
     );
     wait_drivers_done(r.home.root());
 }
+
+/// Starts a waiting `huddle run` whose harness sleeps first, breaks its job record with
+/// `break_record` once the record exists, and answers the run's exit code and stderr, or None
+/// when it was still waiting after 40 s (then it is killed).
+fn s10_run_with_a_broken_record(break_record: fn(&std::path::Path)) -> Option<(i32, String)> {
+    let r = rig();
+    let real = fake(&r, REPORT, 0);
+    let slow = r.home.root().join("slow-harness");
+    huddle_testkit::script::write_executable(
+        &slow,
+        &format!("#!/bin/sh\nsleep 6\nexec '{real}' \"$@\"\n"),
+    )
+    .unwrap();
+    let mut child = r
+        .home
+        .command(env!("CARGO_BIN_EXE_huddle"))
+        .args(["run", "opencode", "Rename", "foo"])
+        .current_dir(&r.repo)
+        .env("HUDDLE_OPENCODE_BIN", &slow)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let job = loop {
+        if let Some(job) = store.list().unwrap().into_iter().next() {
+            break job;
+        }
+        assert!(Instant::now() < deadline, "no job record appeared");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    break_record(&store.job_dir(&job.id).join("job.toml"));
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let result = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut err = String::new();
+            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut err).unwrap();
+            break Some((status.code().unwrap_or(-1), err));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    wait_drivers_done(r.home.root());
+    result
+}
+
+#[test]
+fn s10_a_waiting_run_whose_job_record_is_gone_exits_1() {
+    let (code, err) = s10_run_with_a_broken_record(|path| std::fs::remove_file(path).unwrap())
+        .expect("the run kept waiting for a record that is gone");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.starts_with("huddle: "), "{err}");
+}
+
+#[test]
+fn s10_a_waiting_run_whose_job_record_cannot_be_read_exits_1() {
+    let (code, err) =
+        s10_run_with_a_broken_record(|path| std::fs::write(path, "not toml [[[").unwrap())
+            .expect("the run kept waiting for a record it cannot read");
+    assert_eq!(code, 1, "{err}");
+    assert!(err.starts_with("huddle: "), "{err}");
+}
