@@ -714,9 +714,12 @@ checks that the tag is `v` plus the committed `VERSION`, that the tagged commit
 is on `main` and that CI passed on that exact commit, then builds
 `huddle-linux-amd64`, `huddle-linux-arm64`, `huddle-darwin-amd64` and
 `huddle-darwin-arm64`, each checked against `release/size-limit`, attests them in
-a job of its own that runs no `cargo`, then writes `SHA256SUMS` and publishes the
-GitHub release `huddle <version>` with the version's
-`CHANGELOG.md` section, the checksums and the commit as its notes.
+a job of its own that runs no `cargo`, builds the notes (the version's
+`CHANGELOG.md` section, the checksums and the commit) in a job that can write
+nothing, then writes `SHA256SUMS` and publishes the GitHub release
+`huddle <version>` from a job that runs no repository code. That job refuses
+binaries whose sha256 differs from the digests the attest job recorded, and notes
+whose checksums differ from the binaries'.
 
 ### Versioning
 

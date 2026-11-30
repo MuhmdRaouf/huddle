@@ -14,7 +14,8 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-# Read only by default; the attest job and the publish job each ask for the one write scope they need.
+# Read only by default; the attest job and the publish job each ask for the one write scope they need, and neither
+# runs repo code.
 permissions:
   contents: read
 
@@ -79,6 +80,8 @@ jobs:
       ASSET: ${{ matrix.asset }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # cargo runs here: no token in .git/config
       - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
         with:
           targets: ${{ matrix.target }}
@@ -118,26 +121,42 @@ jobs:
       id-token: write # the build-provenance attestation
       attestations: write
     timeout-minutes: 10
+    # The sha256 of each binary as attested: publish refuses a binary that differs.
+    outputs:
+      digests: ${{ steps.digests.outputs.sums }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
+      - name: Record the digests of the binaries it attests
+        id: digests
+        working-directory: dist
+        run: |
+          {
+            echo 'sums<<SUMS_END'
+            sha256sum huddle-* | LC_ALL=C sort -k2,2
+            echo 'SUMS_END'
+          } >> "$GITHUB_OUTPUT"
       - name: Attest the assets' build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/huddle-*
 
-  publish:
-    name: "Release: huddle"
-    needs: attest
+  # The notes are built from our crates in a job that can write nothing; publish takes them as an artifact.
+  notes:
+    name: "Release: the notes"
+    # After attest: no cargo runs while attest downloads and attests the binaries.
+    needs: [build, attest]
     runs-on: ubuntu-26.04
     permissions:
-      contents: write # the release
+      contents: read
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # cargo runs here: no token in .git/config
       - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -147,11 +166,56 @@ jobs:
       - name: Write SHA256SUMS
         working-directory: dist
         run: sha256sum huddle-* | LC_ALL=C sort -k2,2 > SHA256SUMS
+      - name: Write the release notes
+        run: |
+          version=$(cat VERSION)
+          cargo run -q --locked -p huddle-release -- notes "$version" CHANGELOG.md dist/SHA256SUMS "$GITHUB_SHA" > dist/NOTES.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: dist/NOTES.md
+          if-no-files-found: error
+
+  # Publish runs no repo code: it downloads the attested binaries and the notes and creates the release.
+  publish:
+    name: "Release: huddle"
+    needs: [attest, notes]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write # the release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: dist
+      # A binary replaced after the attestation, or notes with other checksums, stop the release.
+      - name: Write SHA256SUMS and check it against the attested digests and the notes
+        working-directory: dist
+        env:
+          ATTESTED: ${{ needs.attest.outputs.digests }}
+        run: |
+          sha256sum huddle-* | LC_ALL=C sort -k2,2 > SHA256SUMS
+          if ! printf '%s\n' "$ATTESTED" | cmp -s - SHA256SUMS; then
+            echo "the binaries differ from the ones the attest job attested" >&2
+            exit 1
+          fi
+          while read -r line; do
+            if ! grep -qxF "$line" NOTES.md; then
+              echo "NOTES.md does not carry the checksum line: $line" >&2
+              exit 1
+            fi
+          done < SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        # The guard job proved the tag is v + VERSION.
         run: |
-          version=$(cat VERSION)
-          cargo run -q --locked -p huddle-release -- notes "$version" CHANGELOG.md dist/SHA256SUMS "$GITHUB_SHA" > dist/NOTES.md
-          gh release create "$TAG" dist/huddle-* dist/SHA256SUMS --title "huddle $version" --notes-file dist/NOTES.md
+          version=${TAG#v}
+          gh release create "$TAG" dist/huddle-* dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "huddle $version" --notes-file dist/NOTES.md
