@@ -1405,3 +1405,13 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-jobs/tests/driver.rs:s08_a_readonly_or_exec_job_is_refused_beside_a_running_write_job
 - **Rule:** one job per tree: any job is refused beside an active write job in the same folder or
   one nested either way, and a write job is refused beside any active job there.
+
+## 2026-11-30, a job read as dead in the moment before its driver record
+
+- **What happened:** the read-only sweep found that the driver moved a job to Running and only
+  then wrote its `driver.toml`. A sweep in that gap marked the job "worker died" while the
+  harness went on to edit the folder, so a second write job was let into the same folder, and a
+  cancel in the gap wrote no stop file and left the harness running.
+- **Cause:** `drive` called `claim` (the store update to Running) before `write_driver_record`.
+- **Guard:** crates/huddle-jobs/tests/driver.rs:s02_a_job_is_never_running_without_its_driver_record
+- **Rule:** a job moves to Running only after its driver's record is on disk.
