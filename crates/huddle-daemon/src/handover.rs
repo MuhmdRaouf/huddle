@@ -32,6 +32,9 @@ pub type Logger = Arc<dyn Fn(String) + Send + Sync>;
 
 /// What every handover connection shares: the socket file's path, the claim and retirement
 /// flags, and the listener whose descriptor a winning taker receives.
+/// How long the accept loop waits after an accept error before it tries again.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+
 struct HandoverServer {
     path: PathBuf,
     stop: AtomicBool,
@@ -115,7 +118,7 @@ pub fn serve_handover(
     let loop_server = Arc::clone(&server);
     let accept_thread = match thread::Builder::new()
         .name("huddle-handover".into())
-        .spawn(move || accept_loop(loop_server, unix))
+        .spawn(move || accept_loop(loop_server, || unix.accept().map(|(stream, _)| stream)))
     {
         Ok(handle) => Some(handle),
         Err(source) => {
@@ -137,18 +140,29 @@ fn cannot_serve(source: io::Error, log: Logger) -> HandoverListener {
     }
 }
 
-fn accept_loop(server: Arc<HandoverServer>, unix: UnixListener) {
+/// Answers each connection on its own thread until `stop`. An accept error (out of descriptors,
+/// an aborted connection) is logged once per run of errors and retried after
+/// `ACCEPT_RETRY`: only `stop` ends the loop, so a taker always finds the socket answering.
+fn accept_loop(server: Arc<HandoverServer>, mut accept: impl FnMut() -> io::Result<UnixStream>) {
+    let mut failing = false;
     loop {
         if server.stop.load(Ordering::SeqCst) {
             return;
         }
-        match unix.accept() {
-            Ok((stream, _addr)) => {
+        match accept() {
+            Ok(stream) => {
+                failing = false;
                 let server = Arc::clone(&server);
                 thread::spawn(move || answer(&server, stream));
             }
             Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(source) => {
+                if !failing {
+                    (server.log)(format!("huddle-router: handover accept: {source}"));
+                    failing = true;
+                }
+                thread::sleep(ACCEPT_RETRY);
+            }
         }
     }
 }
@@ -752,6 +766,40 @@ mod tests {
             "{store:?}"
         );
         handover.stop();
+    }
+
+    #[test]
+    fn s24_an_accept_error_is_logged_and_the_loop_keeps_serving() {
+        let (tcp, port) = listener();
+        let (handed, _seen) = mpsc::unbounded_channel();
+        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&lines);
+        let server = Arc::new(HandoverServer {
+            path: PathBuf::from("unused"),
+            stop: AtomicBool::new(false),
+            claimed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            port,
+            listener: tcp,
+            handed,
+            log: Arc::new(move |line| sink.lock().expect("lines").push(line)),
+        });
+        let mut calls = 0;
+        let stopper = Arc::clone(&server);
+        accept_loop(Arc::clone(&server), || {
+            calls += 1;
+            if calls == 1 {
+                return Err(io::Error::from_raw_os_error(libc::EMFILE));
+            }
+            stopper.stop.store(true, Ordering::SeqCst);
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        });
+        assert_eq!(calls, 2, "the loop ended on the first accept error");
+        let lines = lines.lock().expect("lines");
+        assert!(
+            lines.iter().any(|line| line.contains("handover accept")),
+            "{lines:?}"
+        );
     }
 
     #[test]
