@@ -3,6 +3,8 @@
 //! answers with the same text. All of them block, so the server runs them off the async tasks.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -38,7 +40,26 @@ pub struct Context {
     pub env: Env,
     pub exe: PathBuf,
     pub folder: Option<PathBuf>,
+    /// Set when the caller is gone (an MCP cancel, a closed connection): a wait stops on it.
+    pub cancelled: Arc<AtomicBool>,
 }
+
+/// How a wait polls a job: the first delay, the longest, and how many reads of its record may
+/// fail in a row before the wait gives up.
+#[derive(Clone, Copy)]
+struct Poll {
+    first: Duration,
+    max: Duration,
+    failed_gets: u32,
+}
+
+/// One read of a record every 1 s, doubling up to 5 s; twelve failed reads in a row (about a
+/// minute) end the wait.
+const POLL: Poll = Poll {
+    first: Duration::from_millis(FIRST_POLL_MS),
+    max: Duration::from_millis(MAX_POLL_MS),
+    failed_gets: 12,
+};
 
 /// Why a tool did not do its work, in the CLI's words. The server turns it into a tool error.
 pub type ToolError = String;
@@ -170,25 +191,62 @@ pub fn run(ctx: &Context, input: RunInput) -> Result<RunOutput, ToolError> {
     if background {
         return Ok(run_output(&job, None));
     }
-    wait_for_report(&store, &job.id)
+    wait_for_report(&store, &job.id, POLL, &ctx.cancelled)
 }
 
+/// How often a sleeping wait looks at the cancel flag.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
+
 /// Sleeps and polls until the job settles, sweeping each round so a dead driver fails its job.
-fn wait_for_report(store: &JobStore, job_id: &str) -> Result<RunOutput, ToolError> {
-    let mut delay = Duration::from_millis(FIRST_POLL_MS);
+/// The wait ends early when the caller is gone (the job keeps running) or when the job's record
+/// cannot be read `poll.failed_gets` times in a row.
+fn wait_for_report(
+    store: &JobStore,
+    job_id: &str,
+    poll: Poll,
+    cancelled: &AtomicBool,
+) -> Result<RunOutput, ToolError> {
+    let mut delay = poll.first;
+    let mut failed = 0u32;
     loop {
-        thread::sleep(delay);
-        delay = (delay * 2).min(Duration::from_millis(MAX_POLL_MS));
+        if !sleep_unless(delay, cancelled) {
+            return Err(format!(
+                "the caller left; job {job_id} keeps running (huddle_status shows it)"
+            ));
+        }
+        delay = (delay * 2).min(poll.max);
         let _ = liveness::sweep(store, now_ms());
-        let Ok(job) = store.get(job_id) else {
-            continue;
+        let job = match store.get(job_id) {
+            Ok(job) => job,
+            Err(error) => {
+                failed += 1;
+                if failed >= poll.failed_gets {
+                    return Err(format!("job {job_id}: its record cannot be read: {error}"));
+                }
+                continue;
+            }
         };
+        failed = 0;
         if job.state.is_active() {
             continue;
         }
         let packet = packet_of(store, &job, false)?;
         return Ok(run_output(&job, Some(packet)));
     }
+}
+
+/// Sleeps `delay` in short steps; false as soon as `cancelled` is set.
+fn sleep_unless(delay: Duration, cancelled: &AtomicBool) -> bool {
+    let mut left = delay;
+    while !left.is_zero() {
+        if cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        let step = left.min(CANCEL_CHECK);
+        thread::sleep(step);
+        left -= step;
+    }
+    !cancelled.load(Ordering::SeqCst)
 }
 
 fn run_output(job: &Job, report: Option<String>) -> RunOutput {
@@ -351,5 +409,54 @@ fn accept_failed(id: &str, error: &AcceptError) -> ToolError {
             "{error}\nthe job still awaits review: fix it, or return it with feedback (huddle_result {id}, action \"return\")."
         ),
         _ => error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod s27_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    const FAST: Poll = Poll {
+        first: Duration::from_millis(5),
+        max: Duration::from_millis(10),
+        failed_gets: 3,
+    };
+
+    fn wait_in_thread(cancelled: Arc<AtomicBool>) -> mpsc::Receiver<Result<RunOutput, ToolError>> {
+        let home = crate::machine::fixtures::TempHome::new("s27-wait");
+        let (told, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let store = JobStore::at_root(home.join("jobs"));
+            let _ = told.send(wait_for_report(&store, "no-such-job", FAST, &cancelled));
+            drop(home);
+        });
+        answer
+    }
+
+    #[test]
+    fn s27_a_job_whose_record_cannot_be_read_ends_the_wait() {
+        let answer = wait_in_thread(Arc::default());
+        let out = answer.recv_timeout(Duration::from_secs(10));
+        let error = out.expect("the wait gives up").expect_err("an error");
+        assert!(error.contains("no-such-job"), "{error}");
+    }
+
+    #[test]
+    fn s27_a_caller_that_left_ends_the_wait() {
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let poll = Poll {
+            failed_gets: u32::MAX,
+            ..FAST
+        };
+        let home = crate::machine::fixtures::TempHome::new("s27-wait");
+        let (told, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let store = JobStore::at_root(home.join("jobs"));
+            let _ = told.send(wait_for_report(&store, "no-such-job", poll, &cancelled));
+            drop(home);
+        });
+        let out = answer.recv_timeout(Duration::from_secs(10));
+        assert!(out.expect("the wait stops").is_err());
     }
 }

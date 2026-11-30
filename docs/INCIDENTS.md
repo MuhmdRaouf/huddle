@@ -1305,3 +1305,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-daemon/src/nochain.rs:loopback_is_a_real_ip_or_localhost
 - **Rule:** a host counts as this machine when a connection to it lands here: `localhost` in any
   case, with or without a trailing dot, a loopback or unspecified IP, or an IPv4-mapped loopback.
+
+## 2026-11-30, an abandoned huddle_run wait held a router thread for good
+
+- **What happened:** a `huddle_run` call that waited for its report held one blocking-pool
+  thread of the router, polling every 5 s, until a restart. That happened when the client
+  cancelled the call or closed the connection, and when the job's record could no longer be
+  read (its folder removed, the record unreadable).
+- **Cause:** `wait_for_report` looped with no end. It `continue`d on every failed read, and
+  dropping the async call does not stop its blocking thread.
+- **Guard:** crates/huddle-mcp/src/tools/delegation.rs:s27_a_job_whose_record_cannot_be_read_ends_the_wait,
+  crates/huddle-mcp/src/tools/delegation.rs:s27_a_caller_that_left_ends_the_wait
+- **Rule:** a blocking tool gets a cancel flag that its call sets when it is dropped. The wait
+  checks it every 100 ms and also ends after twelve failed reads of the record in a row. The
+  job itself keeps running.

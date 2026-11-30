@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use huddle_config::env::Env;
 use huddle_harness::search_path::{read_login_path, with_search_path};
@@ -72,17 +73,31 @@ impl HuddleServer {
         let factory = Arc::clone(&self.sources);
         let env = self.env.clone();
         let folder = self.folder.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        // Dropping this future (an MCP cancel, a closed connection) cannot stop the blocking
+        // thread; the guard sets the flag the work watches instead.
+        let _left = SetOnDrop(Arc::clone(&cancelled));
         tokio::task::spawn_blocking(move || {
             let ctx = Context {
                 exe: factory().binary_path(),
                 env,
                 folder,
+                cancelled,
             };
             work(&ctx)
         })
         .await
         .map_err(|err| err.to_string())?
         .map(Json)
+    }
+}
+
+/// Sets its flag when dropped: the caller of a blocking tool is gone, or the call is done.
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

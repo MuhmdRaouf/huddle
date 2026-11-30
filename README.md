@@ -178,7 +178,7 @@ The plugin gives Claude Code the huddle tools as an MCP server, so it can call t
 
 | Tool | What it does |
 |---|---|
-| `huddle_run` | Starts a task on a harness in a folder; waits for the report, or returns the job id with `background` |
+| `huddle_run` | Starts a task on a harness in a folder; waits for the report, or returns the job id with `background`. A cancelled call, or a job record unreadable for about a minute, ends the wait; the job keeps running |
 | `huddle_status` | Lists the delegated jobs of the repository in `dir` (`dir` is required), or every repository's live jobs, with why one is stuck or failed |
 | `huddle_result` | Reads a job's report and diff; `accept`, `accept_no_commit` or `return` with feedback decides it |
 | `huddle_cancel` | Stops a job and leaves its folder as it is |
