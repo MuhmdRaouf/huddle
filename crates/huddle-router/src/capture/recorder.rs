@@ -197,7 +197,24 @@ pub struct RecorderSink {
     /// The history file the shape numbers are written to; none means they are not written.
     history: Option<PathBuf>,
     limits: Limits,
-    tx: OnceLock<Option<SyncSender<Msg>>>,
+    /// The queue to the running thread; set once a start succeeds.
+    tx: OnceLock<SyncSender<Msg>>,
+    /// Held while a start is tried, so two callers never start two threads. A start that
+    /// fails leaves `tx` unset and the next message tries again; the bool says the failure
+    /// was logged.
+    starting: Mutex<bool>,
+    /// Starts the recorder thread; tests swap in one that fails.
+    spawn: Spawn,
+}
+
+/// Starts the recorder thread with the given body.
+type Spawn = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn_recorder(body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("huddle-capture-recorder".into())
+        .spawn(body)
+        .map(drop)
 }
 
 impl RecorderSink {
@@ -222,6 +239,8 @@ impl RecorderSink {
             history: None,
             limits,
             tx: OnceLock::new(),
+            starting: Mutex::new(false),
+            spawn: spawn_recorder,
         }
     }
 
@@ -231,28 +250,40 @@ impl RecorderSink {
         self
     }
 
-    /// The queue to the thread, which the first call starts.
+    /// The queue to the thread, which the first call starts. A thread that cannot start (the
+    /// process is at its thread limit) is logged once, and the next call tries again.
     fn queue(&self) -> Option<&SyncSender<Msg>> {
-        self.tx
-            .get_or_init(|| {
-                let (tx, rx) = sync_channel(self.limits.queue);
-                let (shared, path, history, limits) = (
-                    Arc::clone(&self.shared),
-                    self.path.clone(),
-                    self.history.clone(),
-                    self.limits,
-                );
-                thread::Builder::new()
-                    .name("huddle-capture-recorder".into())
-                    .spawn(move || {
-                        Recorder::new(shared, path, limits)
-                            .with_history(history)
-                            .run(&rx)
-                    })
-                    .ok()
-                    .map(|_| tx)
-            })
-            .as_ref()
+        if let Some(tx) = self.tx.get() {
+            return Some(tx);
+        }
+        let mut warned = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(tx) = self.tx.get() {
+            return Some(tx);
+        }
+        let (tx, rx) = sync_channel(self.limits.queue);
+        let (shared, path, history, limits) = (
+            Arc::clone(&self.shared),
+            self.path.clone(),
+            self.history.clone(),
+            self.limits,
+        );
+        let started = (self.spawn)(Box::new(move || {
+            Recorder::new(shared, path, limits)
+                .with_history(history)
+                .run(&rx)
+        }));
+        match started {
+            Ok(()) => Some(self.tx.get_or_init(|| tx)),
+            Err(error) => {
+                if !*warned {
+                    *warned = true;
+                    (self.shared.log)(format!(
+                        "huddle-router: capture: the recorder thread could not start ({error}); texts are not stored until a later request starts it"
+                    ));
+                }
+                None
+            }
+        }
     }
 
     /// A history sink that tells the recorder each captured row's own time, then passes the row
@@ -769,6 +800,77 @@ mod tests {
 
     use huddle_testkit::temp_home::TempHome;
     use std::path::Path;
+
+    static S62_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Refuses the first start, as a process at its thread limit would, then starts normally.
+    fn s62_refuse_once(body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        if !S62_REFUSED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        }
+        spawn_recorder(body)
+    }
+
+    #[test]
+    fn s62_a_recorder_thread_that_fails_to_start_is_logged_and_started_again() {
+        let home = TempHome::new();
+        let path = home.root().join("text/text.db");
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&lines);
+        let log: Logger = Arc::new(move |line| seen.lock().unwrap().push(line));
+        let mut sink = RecorderSink::with_limits(path.clone(), log, Limits::default());
+        sink.spawn = s62_refuse_once;
+        let sink = Arc::new(sink);
+        // The first message meets the refused start: it is lost, and the log says why.
+        assert!(sink.shared.budget.take(2));
+        sink.send(CaptureMsg::Request {
+            capture: 1,
+            data: Bytes::from_static(b"{}"),
+        });
+        assert_eq!(sink.shared.budget.used(), 0, "the lost bytes came back");
+        // A later request starts the thread and its text is stored.
+        assert!(sink.shared.budget.take(2));
+        sink.send(CaptureMsg::Request {
+            capture: 2,
+            data: Bytes::from_static(b"{}"),
+        });
+        sink.send(CaptureMsg::End {
+            capture: 2,
+            bytes: 0,
+            sse: false,
+            status: 200,
+        });
+        sink.tee(None).finished(Row {
+            at_ms: 1_000,
+            capture: Some(2),
+            ..Row::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let stored = TextStore::open_read(&path)
+                .ok()
+                .and_then(|store| store.get(2).ok().flatten());
+            if stored.is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "capture never recovered from the refused start; log: {:?}",
+                lines.lock().unwrap()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let logged = lines.lock().unwrap().clone();
+        let refused: Vec<_> = logged
+            .iter()
+            .filter(|line| line.contains("recorder thread"))
+            .collect();
+        assert_eq!(
+            refused.len(),
+            1,
+            "one line for the refused start: {logged:?}"
+        );
+    }
 
     fn shared(limit: u64) -> (Arc<Shared>, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));

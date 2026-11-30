@@ -1334,3 +1334,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-setup/tests/settings_undo.rs:s76_an_old_address_on_huddles_own_port_is_dropped
 - **Rule:** undo never writes back a huddle router address (the default port or huddle's own); a loopback address on another port
   is the user's and stays.
+
+## 2026-11-30, a recorder thread that could not start turned capture off silently
+
+- **What happened:** a read of the code found that when the first captured request could not
+  start the recorder thread (the process at its thread limit), capture stayed off for the life
+  of the router: every later text was dropped and nothing was logged, while the dashboard said
+  capture was on.
+- **Cause:** the thread was started inside `OnceLock::get_or_init`, which kept the failed
+  start's `None` for good, and the failure was never logged.
+- **Guard:** crates/huddle-router/src/capture/recorder.rs:s62_a_recorder_thread_that_fails_to_start_is_logged_and_started_again
+- **Rule:** a background thread that fails to start is logged once and started again by the
+  next caller; only a started thread is kept.
