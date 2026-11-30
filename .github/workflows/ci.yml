@@ -54,7 +54,12 @@ jobs:
               - mise.toml
               - 'crates/**'
               - 'crates/huddle-release/**'
-              - 'release/size-limit'
+              - 'release/**'
+              - 'plugin/**'
+              - 'scripts/**'
+              - 'docs/**'
+              - README.md
+              - CHANGELOG.md
               - .github/workflows/ci.yml
       - id: pick
         env:
