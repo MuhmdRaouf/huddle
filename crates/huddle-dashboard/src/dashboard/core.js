@@ -84,7 +84,13 @@ const tzOff=t=>TZ.utc?0:-new Date(t).getTimezoneOffset();
 const tzSign=m=>`UTC${m<0?'-':'+'}${Math.floor(Math.abs(m)/60)}${Math.abs(m)%60?':'+p2(Math.abs(m)%60):''}`;
 const tzLocal=()=>`Local (${tzSign(-new Date().getTimezoneOffset())})`;
 const tzLabel=()=>TZ.utc?'UTC':tzLocal();
-const tzQuery=()=>'tz_offset_min='+tzOff(Date.now());
+/* the zone offsets in force over [from,to], checked at each day edge: one offset is sent as tz_offset_min, and a
+   clock change as tz=<from_ms>:<offset_min>,... (at most 8, from_ms rising), each offset from the instant it starts,
+   found by bisection; the history view reads the first offset for any time before its from_ms */
+const tzQuery=(from,to)=>{const t1=to??Date.now(),t0=Math.min(from??t1,t1),z=[[t0,tzOff(t0)]];
+ for(let a=t0;a<t1&&z.length<8;){const b=Math.min(a+864e5,t1),o=tzOff(b);
+  if(o!==z[z.length-1][1]){let lo=a,hi=b;while(hi-lo>1){const m=Math.floor((lo+hi)/2);if(tzOff(m)===o)hi=m;else lo=m}z.push([hi,o])}a=b}
+ return z.length<2?'tz_offset_min='+z[0][1]:'tz='+z.map(([t,o])=>t+':'+o).join(',')};
 /* a Date moved by the zone's offset, read with the getUTC* accessors */
 const zd=t=>new Date(t+tzOff(t)*6e4);
 /* the instant of a wall-clock time in the zone */
@@ -196,7 +202,7 @@ function buildModels(){
   MODELS=Object.entries(g).map(([id,rs])=>{const tt=rs.filter(r=>r.ttft!=null).map(r=>r.ttft);return {id,lane:rs[0].lane,n:rs.length,err:rs.filter(isErr).length,p50:pct(tt,.5),p95:pct(tt,.95),speed:null,tin:tokInOf(rs),fresh:sum(rs.map(r=>n0(r.in))),cw:sum(rs.map(r=>n0(r.cw))),cr:sum(rs.map(r=>n0(r.cr))),out:tokOutOf(rs),sess:new Set(rs.map(r=>r.sess).filter(Boolean)).size,last:rs[rs.length-1].t}})}
  const b=SNAP.buckets&&typeof SNAP.buckets==='object'?SNAP.buckets:{};
  BW=num(b.width_ms)||3e4;const end=num(b.end_ms)||NOW;
- BK=Array.from({length:30},(_,i)=>({n:0,tok:0,err:0,p50:null,w:0,tw:0,byM:{},t:end-(30-i)*BW}));
+ BK=Array.from({length:30},(_,i)=>({n:0,tok:0,err:0,p50:null,w:0,tw:0,byM:Object.create(null),t:end-(30-i)*BW}));
  const names=new Set(MODELS.map(m=>m.id));
  for(const [m,list] of Object.entries(b.models&&typeof b.models==='object'?b.models:{})){
   names.add(m);const l=arr(list).slice(-30),off=30-l.length;
@@ -358,18 +364,19 @@ const rangeShort=()=>HIST.range==='custom'?'custom':RANGES.find(x=>x[0]===HIST.r
 const rangeText=()=>HIST.range==='custom'?when(HIST.from)+' to '+when(HIST.to):RANGES.find(x=>x[0]===HIST.range)[2];
 /* the time button's text: the long label, capitalised, or custom from and to */
 const rangeButtonText=()=>{const t=rangeText();return HIST.range==='custom'?t:t[0].toUpperCase()+t.slice(1)};
-function rangeQuery(){return (HIST.range==='custom'?'from='+HIST.from+'&to='+HIST.to:'range='+HIST.range)+'&'+tzQuery()}
+function rangeQuery(){const c=HIST.range==='custom',t=c?HIST.to:Date.now(),f=c?HIST.from:t-(RANGE_MIN[HIST.range]||0)*6e4;
+ return (c?'from='+HIST.from+'&to='+HIST.to:'range='+HIST.range)+'&'+tzQuery(f,t)}
 /* rs:end */
 const usd=v=>num(v)==null?'—':'$'+(v>0&&v<0.01?v.toFixed(4):v.toFixed(2));
 const noPrice='<span class="faint">no price</span>';
 const costText=(cost,priced)=>priced===false?noPrice:`<span class="mono">${usd(cost)}</span>`;
-const SER0={b:[0,1].map(i=>Object.assign({byM:{},t:i,w:0},EMPTY)),mn:[],bw:3e4};
+const SER0={b:[0,1].map(i=>Object.assign({byM:Object.create(null),t:i,w:0},EMPTY)),mn:[],bw:3e4};
 const ser=()=>liveRange()?{b:BK,mn:MN,bw:BW}:(HIST.ser||SER0);
 const rangeMin=()=>HIST.range==='custom'?Math.max(1,(HIST.to-HIST.from)/6e4):RANGE_MIN[HIST.range];
 const longBuckets=()=>ser().bw>=72e5;
 const tickLabel=t=>longBuckets()?shortDay(t):clock(t).slice(0,5);
 function histSeries(d){const w=Math.max(1,num(d.width_ms)||3e5),s0=Math.floor(d.from_ms/w)*w,N=Math.max(2,Math.floor((d.to_ms-s0)/w)+1);
- const b=Array.from({length:N},(_,i)=>Object.assign({byM:{},t:s0+i*w,w:0,tw:0},EMPTY)),names=new Set();
+ const b=Array.from({length:N},(_,i)=>Object.assign({byM:Object.create(null),t:s0+i*w,w:0,tw:0},EMPTY)),names=new Set();
  arr(d.buckets).forEach(x=>{const k=b[Math.min(N-1,Math.max(0,Math.floor((x.start_ms-s0)/w)))],o={n:n0(x.n),err:n0(x.err),tok:n0(x.tok_in)+n0(x.tok_out),p50:num(x.ttft_p50),cost:n0(x.cost_usd)};
   k.byM[x.model]=o;k.n+=o.n;k.err+=o.err;k.tok+=o.tok;k.cost+=o.cost;if(o.p50!=null){k.w+=o.p50*o.n;k.tw+=o.n}names.add(x.model)});
  /* unknown is never 0: a bucket's p50 weighs only the models that have one */

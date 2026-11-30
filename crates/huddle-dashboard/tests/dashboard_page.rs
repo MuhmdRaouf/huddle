@@ -1729,7 +1729,7 @@ fn x71_the_error_rate_comes_from_the_history_totals_not_the_ring() {
         "loadOvCost asks the lane totals"
     );
     assert!(
-        block.contains("totals&by=model&from=") && block.contains("tzQuery()"),
+        block.contains("totals&by=model&from=") && block.contains("tzQuery(startOfDay(NOW),NOW)"),
         "loadOvCost asks today's totals with the zone offset"
     );
     for ring in ["RCNT", "BK", "recent"] {
@@ -2318,7 +2318,7 @@ fn k1_switch_reaches_every_view_and_refetches() {
         .and_then(|s| s.split('}').next())
         .expect("rangeQuery");
     assert!(
-        query.contains("tzQuery()"),
+        query.contains("tzQuery(f,t)"),
         "every history fetch carries the offset"
     );
     let set = PAGE

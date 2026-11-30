@@ -30,7 +30,20 @@ pub fn line(needle: &str) -> &'static str {
 
 /// Runs `script` in bun and answers the JSON it prints on its last line.
 pub fn run(script: &str) -> Value {
-    let mut child = Command::new("bun")
+    spawn(script, None)
+}
+
+/// Runs `script` in bun with the machine zone `zone` (an IANA name such as `Europe/Berlin`).
+pub fn run_in_zone(script: &str, zone: &str) -> Value {
+    spawn(script, Some(zone))
+}
+
+fn spawn(script: &str, zone: Option<&str>) -> Value {
+    let mut bun = Command::new("bun");
+    if let Some(zone) = zone {
+        bun.env("TZ", zone);
+    }
+    let mut child = bun
         .args(["run", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

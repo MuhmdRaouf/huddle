@@ -1199,7 +1199,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_project_named_like_an_object_method_is_listed,
   crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_hash_naming_an_object_method_opens_the_overview,
   crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_list_link_naming_an_object_method_is_ignored,
-  crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_session_header_named_like_an_object_method_is_counted
+  crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_session_header_named_like_an_object_method_is_counted,
+  crates/huddle-dashboard/tests/s38_zone_changes_in_range.rs:s38_a_model_named_like_an_object_method_is_counted
 - **Rule:** a map keyed by a name from outside the page (a folder, a repository, a session, a
   model, a lane, a hash key) has no inherited keys (`Object.create(null)`), and a page is opened
   only when `PAGES` has it as its own key.

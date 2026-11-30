@@ -24,7 +24,7 @@ function planCards(){const ps=SNAP.providers&&typeof SNAP.providers==='object'?S
 const OV={lane:null,laneBad:false,cost:null,costBad:false,at:0};
 function loadOvCost(){if(page!=='overview'||rfFresh(OV.at))return;OV.at=Date.now();
  hget(HQ+'totals&by=lane&range=15m').then(d=>{OV.lane=d;refresh()},()=>{OV.lane=null;OV.laneBad=true;refresh()});
- hget(HQ+'totals&by=model&from='+startOfDay(NOW)+'&to='+NOW+'&'+tzQuery()).then(d=>{OV.cost=d;refresh()},()=>{OV.cost=null;OV.costBad=true;refresh()})}
+ hget(HQ+'totals&by=model&from='+startOfDay(NOW)+'&to='+NOW+'&'+tzQuery(startOfDay(NOW),NOW)).then(d=>{OV.cost=d;refresh()},()=>{OV.cost=null;OV.costBad=true;refresh()})}
 function ovRows(){
  const items=attnItems(),needs=needsCount(),top=items[0];
  const bad=provRows().filter(x=>x.status[0]==='bad');
