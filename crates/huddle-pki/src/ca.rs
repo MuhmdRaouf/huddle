@@ -367,14 +367,23 @@ struct Loaded {
     key: KeyPair,
 }
 
-/// Makes `dir` (0700 when created, its missing parents 0755; an existing dir keeps its mode) and refuses one other users
-/// can write into.
+/// Makes `dir` (0700, its missing parents 0755) and refuses one other users can write into. An existing dir of ours
+/// that others can only read or enter is tightened to 0700.
 fn ensure_dir(dir: &Path) -> Result<(), PkiError> {
     if let Some(parent) = dir.parent() {
         create_dir(parent, DIR_MODE).map_err(|e| io_error(parent, e))?;
     }
     create_dir(dir, PRIVATE_DIR_MODE).map_err(|e| io_error(dir, e))?;
-    check_owned_private(dir, 0o022)
+    check_owned_private(dir, 0o022)?;
+    let mode = fs::symlink_metadata(dir)
+        .map_err(|e| io_error(dir, e))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+            .map_err(|e| io_error(dir, e))?;
+    }
+    Ok(())
 }
 
 /// Reads `huddle-ca-key.pem`: `Ok(None)` when it is missing, the parsed CA when it holds one.

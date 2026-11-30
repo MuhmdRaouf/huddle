@@ -189,3 +189,15 @@ fn a_file_that_is_not_a_ca_is_refused() {
     let err = load(&dir).err().expect("refused");
     assert!(matches!(err, PkiError::Invalid { .. }));
 }
+
+/// An existing CA folder of ours that others can read (made by hand, an older install, a
+/// restore) is tightened to 0700, the mode the folder rule names.
+#[test]
+fn s74_an_existing_ca_folder_others_can_read_is_tightened_to_0700() {
+    let home = TempHome::new();
+    let dir = ca_dir(&home);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+    load(&dir).expect("ca");
+    assert_eq!(mode(&dir), 0o700);
+}
