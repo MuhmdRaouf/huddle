@@ -270,8 +270,11 @@ fn t3_a_readonly_run_that_changes_a_file_fails_with_exit_3() {
 }
 
 /// Starts a waiting `huddle run` whose harness sleeps first, breaks its job record with
-/// `break_record` once the record exists, and answers the run's exit code and stderr, or None
-/// when it was still waiting after 40 s (then it is killed).
+/// `break_record` once the driver has moved it to running, and answers the run's exit code and
+/// stderr, or None when it was still waiting after 40 s (then it is killed). The driver's claim
+/// rewrites the record it read, so a record broken while the job is still queued can be
+/// written back and the job then finishes normally; once it runs, the driver writes the record
+/// again only after the harness exits.
 fn s10_run_with_a_broken_record(break_record: fn(&std::path::Path)) -> Option<(i32, String)> {
     let r = rig();
     let real = fake(&r, REPORT, 0);
@@ -294,10 +297,15 @@ fn s10_run_with_a_broken_record(break_record: fn(&std::path::Path)) -> Option<(i
     let store = JobStore::for_repo(&r.paths, &r.repo);
     let deadline = Instant::now() + Duration::from_secs(10);
     let job = loop {
-        if let Some(job) = store.list().unwrap().into_iter().next() {
+        if let Some(job) = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.state == JobState::Running)
+        {
             break job;
         }
-        assert!(Instant::now() < deadline, "no job record appeared");
+        assert!(Instant::now() < deadline, "the job did not start running");
         std::thread::sleep(Duration::from_millis(50));
     };
     break_record(&store.job_dir(&job.id).join("job.toml"));
