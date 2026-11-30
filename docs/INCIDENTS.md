@@ -1092,3 +1092,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s16_a_config_that_does_not_parse_skips_the_prune
 - **Rule:** a prune runs only on a `config.toml` that is missing or parses. A file that cannot be
   read or does not parse skips the prune and writes one log line per pass.
+
+## 2026-11-30, after a handover, stop left the old router draining
+
+- **What happened:** after a handover, `huddle router stop` reported Stopped while the old
+  supervisor and its draining worker kept running for up to the 600 s drain, still holding open
+  tunnels and the old binary; `huddle uninstall` left them behind too.
+- **Cause:** at the handover the supervisor dropped the router lock with the listener, before it
+  waited for its worker. The taker then took the lock and wrote the record, so `stop` could prove
+  only the taker.
+- **Guard:** crates/huddle/tests/s17_handover_stop.rs:s17_stop_after_a_handover_ends_the_old_supervisor_and_its_draining_worker
+- **Rule:** a router that hands over keeps the router lock until its own drain ends; only the
+  listener goes at once. `stop` ends the lock holder after the record's router.

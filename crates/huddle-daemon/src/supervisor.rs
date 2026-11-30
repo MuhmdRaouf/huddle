@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::handover::serve_handover;
 use crate::serve::{
-    RECORD_FILE, Refused, STOP_BUDGET, ServeError, ServeOptions, ServeOutcome, Workers, acquire,
-    anthropic_url, drain_limit, lock_path, make_run_dir, write_record,
+    Acquired, RECORD_FILE, Refused, STOP_BUDGET, ServeError, ServeOptions, ServeOutcome, Workers,
+    acquire, anthropic_url, drain_limit, lock_path, make_run_dir, write_record,
 };
 
 /// The descriptor number the worker finds the listening socket on.
@@ -304,8 +304,15 @@ pub async fn run(
     handover.stop();
     if outcome == ServeOutcome::HandedOver {
         // The taker owns the port: this process lets go of the listener while the worker
-        // drains.
-        drop(held);
+        // drains, and keeps the router lock until the worker is gone, so `stop` can still prove
+        // this process and end it. The taker waits for the lock.
+        let Acquired {
+            listener,
+            lock_guard,
+            lock_release,
+            ..
+        } = held;
+        drop(listener);
         if let State::Running { pid, .. } = &state {
             // The worker stops accepting, closes its idle connections and finishes the
             // requests in flight; a signal to the parent ends the drain at once.
@@ -316,6 +323,8 @@ pub async fn run(
                 }
             }
         }
+        drop(lock_guard);
+        drop(lock_release);
     }
     let reason = match outcome {
         ServeOutcome::HandedOver => "handover",
