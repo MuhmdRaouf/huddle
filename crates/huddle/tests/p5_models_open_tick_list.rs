@@ -1,6 +1,6 @@
-//! P5: `huddle provider <p> models` off a terminal (how `/huddle:<p>:models` runs it in Claude
-//! Code) prints the list and opens the dashboard's tick list for that provider. The real binary
-//! runs in a temp home; the browser is a script that records the link it was handed.
+//! P5: `huddle provider <p> models --open` opens the dashboard's tick list for that provider, and
+//! no other word opens a browser. The real binary runs in a temp home; the browser is a script
+//! that records the link it was handed.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -78,34 +78,6 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn p5_off_a_terminal_the_list_prints_and_opens_the_tick_list() {
-    let world = World::new();
-    let out = world.run(&["provider", "kimi", "models"]);
-    let stdout = text(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
-    assert!(
-        stdout.ends_with(&format!("opened in your browser: {}\n", world.tick_list())),
-        "{stdout}"
-    );
-    assert_eq!(world.handed(), Some(world.tick_list()));
-}
-
-#[test]
-fn p5_no_open_prints_the_list_only() {
-    let world = World::new();
-    let out = world.run(&["provider", "kimi", "models", "--no-open"]);
-    let stdout = text(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(
-        stdout.ends_with("pick: huddle provider kimi models add <id>\n"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("browser"), "{stdout}");
-    assert_eq!(world.handed(), None);
-}
-
-#[test]
 fn p5_add_remove_and_set_never_open_the_browser() {
     let world = World::new();
     for args in [
@@ -124,7 +96,7 @@ fn p5_add_remove_and_set_never_open_the_browser() {
 fn p5_a_browser_that_cannot_start_still_prints_the_link_and_exits_0() {
     let world = World::new();
     let out = world
-        .command(&["provider", "kimi", "models"])
+        .command(&["provider", "kimi", "models", "--open"])
         .env("HUDDLE_BROWSER", world.home.root().join("no-such-browser"))
         .output()
         .expect("run huddle");

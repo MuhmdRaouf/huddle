@@ -1,9 +1,10 @@
 //! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models huddle
 //! knows (`shown_ids`) with the picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
 //! the pick in models.toml, then makes `/model` and the agent files follow it at once. The list is asked here, in the CLI process, never through the router.
-//! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`; with
-//! stdout not a terminal (how `/huddle:<p>:models` runs it in Claude Code) it prints the list and
-//! opens the dashboard's tick list for the provider in the browser, unless `--no-open`.
+//! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`; off a
+//! terminal (how `/huddle:<p>:models` runs it in Claude Code) it prints the list and the link to
+//! the dashboard's tick list for the provider, and opens nothing. `--open` opens that tick list in
+//! the browser; `--json` prints the shown rows for Claude's dialog.
 //! An id is never echoed: it may be a pasted key.
 
 use std::io::Write;
@@ -21,6 +22,7 @@ use huddle_router::keycache::sources_for;
 use huddle_router::upstream::{IDLE_TIMEOUT, UpstreamClient, UpstreamConfig};
 use huddle_setup::model_pick::{CheckedIds, PickState, apply_pick, checked_ids};
 use huddle_setup::settings::{load_doc, settings_path};
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::browser::{Browser, SystemBrowser};
@@ -51,20 +53,33 @@ impl Terminal {
 enum Show {
     /// Both ends a terminal: the checkbox list.
     Checkboxes,
-    /// The printed list only.
-    Print,
+    /// The printed list, then the link to the dashboard's tick list.
+    PrintWithLink,
     /// The printed list, then the dashboard's tick list in the browser.
     PrintAndOpen,
+    /// The shown rows as one JSON array.
+    Json,
 }
 
-/// `--no-open` always prints only. Otherwise a terminal on both ends gets the checkbox list, and
-/// a stdout that is not a terminal gets the tick list opened too.
-fn show(terminal: Terminal, no_open: bool) -> Show {
-    match (no_open, terminal.stdin && terminal.stdout, terminal.stdout) {
-        (true, _, _) => Show::Print,
-        (false, true, _) => Show::Checkboxes,
-        (false, false, false) => Show::PrintAndOpen,
-        (false, false, true) => Show::Print,
+/// The flag of the bare word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    /// No flag.
+    Plain,
+    /// `--open`.
+    Open,
+    /// `--json`.
+    Json,
+}
+
+/// `--open` and `--json` show the same way anywhere. With no flag a terminal on both ends gets
+/// the checkbox list, and anything else the printed list with the tick list's link.
+fn show(terminal: Terminal, mode: ListMode) -> Show {
+    match mode {
+        ListMode::Open => Show::PrintAndOpen,
+        ListMode::Json => Show::Json,
+        ListMode::Plain if terminal.stdin && terminal.stdout => Show::Checkboxes,
+        ListMode::Plain => Show::PrintWithLink,
     }
 }
 
@@ -78,8 +93,47 @@ fn open_line(browser: &dyn Browser, url: &str) -> String {
     if browser.open(url) {
         format!("opened in your browser: {url}")
     } else {
-        format!("open in your browser: {url}")
+        link_line(url)
     }
+}
+
+/// The tick list's link, for the user to open.
+fn link_line(url: &str) -> String {
+    format!("open in your browser: {url}")
+}
+
+/// One shown model for Claude's dialog: `name` is the catalog's name for a known model and the
+/// id for any other, `written` is whether `/model` holds it, `price` is USD per 1M tokens.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct JsonRow {
+    id: String,
+    name: String,
+    picked: bool,
+    written: bool,
+    price: Option<JsonPrice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+struct JsonPrice {
+    input: f64,
+    output: f64,
+}
+
+/// The shown rows as `--json` prints them. `written` is the model ids in `/model`, or `None`
+/// when the provider is not set up.
+fn json_rows(rows: &[ListRow], written: Option<&[String]>) -> Vec<JsonRow> {
+    rows.iter()
+        .map(|row| JsonRow {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            picked: row.state != RowState::Unpicked,
+            written: written.unwrap_or_default().contains(&row.claude_id),
+            price: price_of(&row.id).map(|price| JsonPrice {
+                input: price.input,
+                output: price.output,
+            }),
+        })
+        .collect()
 }
 
 /// What the user asked the word to do.
@@ -120,17 +174,20 @@ struct Listed {
     live: bool,
 }
 
-/// One model of the list: the id `set` takes, the text after the box, and where it stands.
+/// One model of the list: the id `set` takes, its `/model` id, its name (the id for a model
+/// huddle does not know), the text after the box, and where it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ListRow {
     id: String,
+    claude_id: String,
+    name: String,
     text: String,
     state: RowState,
 }
 
 /// `terminal` is decided by the caller.
 pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Terminal) -> i32 {
-    let Some((action, no_open)) = parse(args) else {
+    let Some((action, mode)) = parse(args) else {
         return usage(provider.id);
     };
     let paths = match Paths::from_env(env) {
@@ -149,8 +206,11 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Te
             .collect();
         let written = written_ids(provider, &paths);
         let rows = list_rows(provider, &listed, &picked, written.as_deref());
+        let show = show(terminal, mode);
+        if show == Show::Json {
+            return print_json(&json_rows(&rows, written.as_deref()));
+        }
         let lines = render(provider, &listed, &rows);
-        let show = show(terminal, no_open);
         if show == Show::Checkboxes {
             print_lines(&lines[..1]);
             return match checklist::run(rows.iter().map(checkbox).collect()) {
@@ -166,15 +226,18 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Te
             };
         }
         print_lines(&lines);
-        if show == Show::PrintAndOpen {
-            match router_port(env) {
-                Ok(port) => print_lines(&[open_line(
-                    &SystemBrowser { env },
-                    &tick_list_url(port, provider.id),
-                )]),
-                Err(error) => {
-                    let _ = writeln!(std::io::stderr(), "{error}");
-                }
+        match router_port(env) {
+            Ok(port) => {
+                let url = tick_list_url(port, provider.id);
+                let line = if show == Show::PrintAndOpen {
+                    open_line(&SystemBrowser { env }, &url)
+                } else {
+                    link_line(&url)
+                };
+                print_lines(&[line]);
+            }
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "{error}");
             }
         }
         return 0;
@@ -208,18 +271,19 @@ fn checkbox(row: &ListRow) -> Row {
     }
 }
 
-/// `[]` lists and `[--no-open]` lists without the browser (the second value);
+/// `[]`, `[--open]` and `[--json]` list (the second value says how);
 /// `add`/`remove` take one id or more; `set` takes any number, none included.
-fn parse(args: &[String]) -> Option<(Action, bool)> {
+fn parse(args: &[String]) -> Option<(Action, ListMode)> {
     let Some((word, ids)) = args.split_first() else {
-        return Some((Action::List, false));
+        return Some((Action::List, ListMode::Plain));
     };
     let ids = ids.to_vec();
     match word.as_str() {
-        "--no-open" if ids.is_empty() => Some((Action::List, true)),
-        "add" if !ids.is_empty() => Some((Action::Add(ids), false)),
-        "remove" if !ids.is_empty() => Some((Action::Remove(ids), false)),
-        "set" => Some((Action::Set(ids), false)),
+        "--open" if ids.is_empty() => Some((Action::List, ListMode::Open)),
+        "--json" if ids.is_empty() => Some((Action::List, ListMode::Json)),
+        "add" if !ids.is_empty() => Some((Action::Add(ids), ListMode::Plain)),
+        "remove" if !ids.is_empty() => Some((Action::Remove(ids), ListMode::Plain)),
+        "set" => Some((Action::Set(ids), ListMode::Plain)),
         _ => None,
     }
 }
@@ -337,16 +401,25 @@ fn list_rows(
             let is_picked = picked.iter().any(|p| base_id(p) == id);
             let state = row_state(&info.claude_id, is_picked, written);
             let mut text = info.claude_id.clone();
-            if is_known(provider, &id) {
+            let name = if is_known(provider, &id) {
                 text.push_str(&format!("  {}", info.label));
-            }
+                info.label
+            } else {
+                id.clone()
+            };
             if price_of(&info.id).is_none() {
                 text.push_str("  no price");
             }
             if state == RowState::NotWritten {
                 text.push_str("  not in /model yet");
             }
-            ListRow { id, text, state }
+            ListRow {
+                id,
+                claude_id: info.claude_id,
+                name,
+                text,
+                state,
+            }
         })
         .collect()
 }
@@ -426,6 +499,17 @@ fn pick(
     if outcome.state.failed() { 1 } else { 0 }
 }
 
+/// The rows as one line of JSON.
+fn print_json(rows: &[JsonRow]) -> i32 {
+    match serde_json::to_string(rows) {
+        Ok(json) => {
+            print_lines(&[json]);
+            0
+        }
+        Err(error) => fail(&format!("could not write the list as JSON: {error}")),
+    }
+}
+
 fn print_lines(lines: &[String]) {
     let mut out = std::io::stdout();
     for line in lines {
@@ -445,7 +529,8 @@ fn usage(provider: &str) -> i32 {
         "huddle provider {provider} models: unknown action (not shown, in case it is a key).
 
   huddle provider {provider} models                 list the models; [x] is in /model unless marked
-  huddle provider {provider} models --no-open       list them without opening the dashboard
+  huddle provider {provider} models --open          list them and open the dashboard's tick list
+  huddle provider {provider} models --json          list them as JSON
   huddle provider {provider} models add <id>...     show these too
   huddle provider {provider} models remove <id>...  stop showing these
   huddle provider {provider} models set <id>...     show exactly these
@@ -689,7 +774,7 @@ mod tests {
         );
         assert_eq!(
             parse(&strings(&["set"])),
-            Some((Action::Set(Vec::new()), false))
+            Some((Action::Set(Vec::new()), ListMode::Plain))
         );
         assert_eq!(parse(&strings(&["add"])), None);
         let zai = provider_by_id("zai").expect("zai");
@@ -698,26 +783,71 @@ mod tests {
     }
 
     #[test]
-    fn p5_no_open_lists_only_and_takes_no_other_word() {
-        assert_eq!(parse(&[]), Some((Action::List, false)));
-        assert_eq!(parse(&strings(&["--no-open"])), Some((Action::List, true)));
-        assert_eq!(parse(&strings(&["--no-open", "kimi-k3"])), None);
+    fn q2_open_and_json_list_and_take_no_other_word() {
+        assert_eq!(parse(&[]), Some((Action::List, ListMode::Plain)));
         assert_eq!(
-            parse(&strings(&["add", "--no-open"])).map(|p| p.1),
-            Some(false)
+            parse(&strings(&["--open"])),
+            Some((Action::List, ListMode::Open))
+        );
+        assert_eq!(
+            parse(&strings(&["--json"])),
+            Some((Action::List, ListMode::Json))
+        );
+        assert_eq!(parse(&strings(&["--no-open"])), None);
+        assert_eq!(parse(&strings(&["--open", "kimi-k3"])), None);
+        assert_eq!(parse(&strings(&["--json", "kimi-k3"])), None);
+        assert_eq!(
+            parse(&strings(&["add", "--open"])).map(|p| p.1),
+            Some(ListMode::Plain)
         );
     }
 
     #[test]
-    fn p5_only_a_stdout_off_a_terminal_opens_the_tick_list() {
+    fn q2_only_open_opens_the_tick_list() {
         let at = |stdin, stdout| Terminal { stdin, stdout };
-        assert_eq!(show(at(true, true), false), Show::Checkboxes);
-        assert_eq!(show(at(false, false), false), Show::PrintAndOpen);
-        assert_eq!(show(at(true, false), false), Show::PrintAndOpen);
-        assert_eq!(show(at(false, true), false), Show::Print);
-        for (stdin, stdout) in [(true, true), (false, false), (true, false), (false, true)] {
-            assert_eq!(show(at(stdin, stdout), true), Show::Print);
+        assert_eq!(show(at(true, true), ListMode::Plain), Show::Checkboxes);
+        for (stdin, stdout) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(
+                show(at(stdin, stdout), ListMode::Plain),
+                Show::PrintWithLink
+            );
         }
+        for (stdin, stdout) in [(true, true), (false, false), (true, false), (false, true)] {
+            assert_eq!(show(at(stdin, stdout), ListMode::Open), Show::PrintAndOpen);
+            assert_eq!(show(at(stdin, stdout), ListMode::Json), Show::Json);
+        }
+    }
+
+    #[test]
+    fn q2_the_json_rows_are_the_shown_rows() {
+        let listed = Listed {
+            ids: strings(&["kimi-k9", "kimi-k3", "kimi-k2.6"]),
+            live: true,
+        };
+        let picked = strings(&["kimi-k9", "kimi-k3"]);
+        let written = strings(&["kimi-k3"]);
+        let rows = list_rows(kimi(), &listed, &picked, Some(&written));
+        let json = serde_json::to_value(json_rows(&rows, Some(&written))).expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"id": "kimi-k9", "name": "kimi-k9", "picked": true, "written": false,
+                 "price": null},
+                {"id": "kimi-k3", "name": "Kimi K3", "picked": true, "written": true,
+                 "price": {"input": 3.0, "output": 15.0}},
+                {"id": "kimi-k2.6", "name": "Kimi K2.6", "picked": false, "written": false,
+                 "price": {"input": 0.95, "output": 4.0}},
+            ])
+        );
+        let unset = serde_json::to_value(json_rows(&rows, None)).expect("json");
+        assert!(
+            unset
+                .as_array()
+                .expect("rows")
+                .iter()
+                .all(|row| row["written"] == false),
+            "a provider not set up has nothing in /model"
+        );
     }
 
     /// A browser that records the links it is handed and answers `starts`.

@@ -42,12 +42,15 @@ fn settings(home: &TempHome) -> PathBuf {
     home.root().join(".claude/settings.json")
 }
 
-/// The listing's lines, after checking it ran cleanly.
+/// The listing's lines without the tick list's link, after checking it ran cleanly.
 fn listing(home: &TempHome, url: &str) -> Vec<String> {
-    let out = huddle(home, &["provider", "zai", "models", "--no-open"], url);
+    let out = huddle(home, &["provider", "zai", "models"], url);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    stdout.lines().map(str::to_owned).collect()
+    let mut lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
+    let link = lines.pop().unwrap_or_default();
+    assert!(link.starts_with("open in your browser: "), "{stdout}");
+    lines
 }
 
 #[test]

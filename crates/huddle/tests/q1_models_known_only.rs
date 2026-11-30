@@ -59,11 +59,7 @@ fn q1_the_printed_list_shows_known_ids_and_a_picked_unknown_one() {
     );
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
 
-    let out = huddle(
-        &home,
-        &["provider", "kimi", "models", "--no-open"],
-        &fake.url(),
-    );
+    let out = huddle(&home, &["provider", "kimi", "models"], &fake.url());
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
     let rows: Vec<&str> = stdout.lines().filter(|l| l.starts_with('[')).collect();

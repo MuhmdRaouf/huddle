@@ -86,9 +86,41 @@ fn x239_every_provider_has_a_models_command() {
             "{provider} models must call its word with the arguments"
         );
         assert!(
-            text.contains("Show the report above to the user as it is, without reformatting. Add nothing else."),
+            text.contains("Show the report above to the user as it is, without reformatting."),
             "{provider}"
         );
+    }
+}
+
+#[test]
+fn q2_every_models_command_picks_in_the_dialog_and_never_opens_a_browser() {
+    for provider in PROVIDERS {
+        let text = command_text(provider, "models");
+        let head = front_matter(&text);
+        assert!(
+            head.contains("allowed-tools: Bash(sh:*), AskUserQuestion"),
+            "{provider}"
+        );
+        for needed in [
+            "AskUserQuestion",
+            "multiSelect: true",
+            "at most 4 options",
+            &format!("sh \"${{CLAUDE_PLUGIN_ROOT}}/dist/run\" provider {provider} models --json"),
+            &format!("sh \"${{CLAUDE_PLUGIN_ROOT}}/dist/run\" provider {provider} models set "),
+            "If the user cancels the dialog or picks nothing, change nothing",
+            "Never run `set` with an empty list",
+            "Use only ids from the list",
+        ] {
+            assert!(
+                text.contains(needed),
+                "{provider} models must say {needed:?}"
+            );
+        }
+        assert!(
+            !text.contains("With no argument it also opens"),
+            "{provider}"
+        );
+        assert!(!text.contains("--no-open"), "{provider}");
     }
 }
 
