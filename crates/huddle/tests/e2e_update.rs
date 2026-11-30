@@ -389,3 +389,29 @@ fn s49_a_failed_link_switch_keeps_the_old_link_and_says_so() {
     assert_eq!(temps_in_bin(&root), Vec::<String>::new());
     assert_eq!(router_calls(&root), "", "the new router was started");
 }
+
+#[test]
+fn s56_update_replaces_a_local_build_with_the_published_one_of_its_version() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    install(&root, &version);
+    let bin = root.join(".local/share/huddle/bin");
+    fs::write(bin.join(format!("huddle-{version}.local")), "").expect("mark local");
+    let base = fake_release(&root, &version, false);
+    let latest = latest_url(&root, &version);
+
+    let out = update(&home, &base, &latest);
+
+    assert_eq!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    assert_eq!(
+        stdout_of(&out),
+        format!("huddle {version} (local build) → {version}\n")
+    );
+    assert!(
+        !bin.join(format!("huddle-{version}.local")).exists(),
+        "the local build is still marked local"
+    );
+    assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{version}")));
+    assert_eq!(router_calls(&root), format!("start {version}\n"));
+}

@@ -3,8 +3,8 @@
 #   sh "${CLAUDE_PLUGIN_ROOT}/dist/run" <word> [args...]
 # The word `setup` installs the binary: it downloads the release, or builds the checkout with
 # cargo while no release is published. The word `update` asks GitHub for the latest published
-# release and never builds: when that release is newer than the installed binary it downloads
-# it, switches the link, hands the running router over and prints the version change. It exits 0
+# release and never builds: when that release is newer than the installed binary, or is the
+# version of an installed local build, it downloads it, switches the link, hands the running router over and prints the version change. It exits 0
 # for "nothing to update" and "GitHub unreachable", exits 1 when the plugin is newer than the
 # installed binary and no newer release is published, and leaves settings.json alone.
 # Both words announce a wait before it starts: one stderr line naming the URL before each
@@ -283,7 +283,12 @@ if [ "$word" = update ]; then
     printf 'huddle: could not check for updates (GitHub unreachable). You stay on %s.\n' "${from:-none}"
     exit 0
   fi
-  if [ -z "$from" ] || newer "$latest" "$from"; then
+  # A local build of the published version is replaced by the published build.
+  local_build=0
+  if [ -n "$from" ] && [ "$latest" = "$from" ] && [ -e "$bin_dir/huddle-$from.local" ]; then
+    local_build=1
+  fi
+  if [ -z "$from" ] || newer "$latest" "$from" || [ "$local_build" = 1 ]; then
     version=$latest
     target=$bin_dir/huddle-$version
     url=$base/v$version/$asset
@@ -304,6 +309,7 @@ if [ "$word" = update ]; then
     exit 0
   fi
   [ -n "$from" ] || from=none
+  [ "$local_build" = 1 ] && from="$from (local build)"
   was_running=0
   router_running && was_running=1
 fi

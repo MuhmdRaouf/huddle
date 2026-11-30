@@ -64,13 +64,16 @@ build; on Windows, run Claude Code and huddle inside WSL.
 1. Update the plugin: `/plugin marketplace update muhmdraouf`, then
    `/reload-plugins`.
 2. Run `/huddle:update`. It asks GitHub for the latest published release. When that
-   release is newer than the installed binary it downloads it, checks it against
+   release is newer than the installed binary, or is the version of an installed local
+   build, it downloads it, checks it against
    `SHA256SUMS`, switches the `huddle` link and hands the running router to the new binary
    without dropping a connection. It never builds. It exits 0 in every case below except
    the last one.
 3. It prints one of:
    - `huddle 0.0.6 → 0.0.7`, plus `Plugin is 0.0.7: run /plugin to update it too.` when the
      installed binary is newer than the plugin;
+   - `huddle 0.0.7 (local build) → 0.0.7` when the published build replaces a local build of
+     the same version;
    - `huddle 0.0.6 is the latest published version. Nothing to update.` when the plugin is
      not ahead;
    - `huddle: could not check for updates (GitHub unreachable). You stay on 0.0.6.`
