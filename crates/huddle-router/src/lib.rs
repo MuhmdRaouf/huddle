@@ -14,6 +14,7 @@ pub mod keycache;
 pub mod keycheck;
 pub mod lane;
 pub mod live;
+mod live_copy;
 pub mod models_guard;
 pub mod probe;
 pub mod recent_counts;

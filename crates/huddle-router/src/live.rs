@@ -12,11 +12,12 @@ use tokio::sync::watch;
 use crate::answer_facts::PlanUsage;
 use crate::answer_stats::AnswerStats;
 use crate::finished::{CLIENT_LEFT, history_row, is_error, non_negative, prompt_tokens, reason};
-use crate::recent_counts::{self, RecentCounts};
-use crate::router_events::{EventRow, PathFailing, PathRecovery, PathView, RouterEvents};
-use crate::rows::{InFlightRow, LaneLast, LaneRow, LastError, RecentRow, lane_row};
+pub use crate::live_copy::LiveCopy;
+use crate::live_copy::Taken;
+use crate::router_events::{PathFailing, PathRecovery, RouterEvents};
+use crate::rows::{InFlightRow, LaneLast, LastError, RecentRow};
 use crate::sse::Usage;
-use crate::stats::{self, Buckets, MAX_MODELS, ModelRow, ModelSeries, Sample};
+use crate::stats::{MAX_MODELS, ModelSeries, Sample};
 use crate::trace::Conn;
 
 /// Finished requests the ring keeps, newest first.
@@ -84,25 +85,6 @@ pub struct LaneMeta {
     pub setup: Option<String>,
     /// Whether the keystore holds a key; `None` for Anthropic.
     pub key: Option<bool>,
-}
-
-/// Everything a snapshot reads from the live state, copied by `LiveState::copy`.
-pub struct LiveCopy {
-    pub started_ms: u64,
-    pub per_second: Vec<u32>,
-    pub in_flight: Vec<InFlightRow>,
-    pub recent: Vec<RecentRow>,
-    pub lanes: Vec<LaneRow>,
-    pub plan: Option<PlanUsage>,
-    pub buckets: Buckets,
-    pub models: Vec<ModelRow>,
-    pub recent_counts: RecentCounts,
-    pub recent_rev: u64,
-    pub errors_5m: u32,
-    pub last_error: Option<LastError>,
-    pub read_seq: u64,
-    pub events: Vec<EventRow>,
-    pub path: PathView,
 }
 
 /// The time of a request's latest answer byte. The request's tap holds one handle and the
@@ -589,56 +571,6 @@ impl LiveState {
 
     fn bump(&self) {
         self.changes.send_modify(|count| *count += 1);
-    }
-}
-
-/// What one `copy` took from the live state under the mutex: plain copies only. A sample's
-/// session and upstream id are shared strings, so copying the samples allocates nothing per
-/// sample.
-struct Taken {
-    read_seq: u64,
-    per_second: Vec<u32>,
-    in_flight: Vec<InFlightRow>,
-    recent: Vec<RecentRow>,
-    lanes: HashMap<String, LaneStats>,
-    models: HashMap<String, ModelSeries>,
-    plan: Option<PlanUsage>,
-    recent_rev: u64,
-    errors_5m: u32,
-    last_error: Option<LastError>,
-}
-
-impl Taken {
-    /// Derives the lane rows, buckets, model rows and window counts, with no lock held.
-    fn into_copy(
-        self,
-        started_ms: u64,
-        now_ms: u64,
-        lane_metas: &[LaneMeta],
-        events: Vec<EventRow>,
-        path: PathView,
-    ) -> LiveCopy {
-        let lanes = lane_metas
-            .iter()
-            .map(|meta| lane_row(meta, self.lanes.get(&meta.id)))
-            .collect();
-        LiveCopy {
-            started_ms,
-            read_seq: self.read_seq,
-            per_second: self.per_second,
-            in_flight: self.in_flight,
-            recent: self.recent,
-            lanes,
-            plan: self.plan,
-            buckets: stats::buckets(&self.models, now_ms),
-            models: stats::model_rows(&self.models, now_ms),
-            recent_counts: recent_counts::count(&self.models, now_ms),
-            recent_rev: self.recent_rev,
-            errors_5m: self.errors_5m,
-            last_error: self.last_error,
-            events,
-            path,
-        }
     }
 }
 
