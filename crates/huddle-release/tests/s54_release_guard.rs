@@ -64,16 +64,48 @@ fn s54_release_refuses_a_tag_off_main_not_green_or_too_big() {
         job(&jobs, "build").contains("needs: guard"),
         "a build starts before the guard passes"
     );
-    let publish = job(&jobs, "publish");
-    let size = publish
-        .find("huddle-release -- size dist/huddle-*")
-        .expect("publish never checks the size limit");
-    let attest = publish
-        .find("attest-build-provenance")
-        .expect("attest step");
-    let create = publish.find("gh release create").expect("release step");
+    let build = job(&jobs, "build");
     assert!(
-        size < attest && size < create,
-        "the size check runs after the release is attested or published"
+        build.contains("huddle-release -- size \"dist/$ASSET\""),
+        "a build does not check its binary against the size limit:\n{build}"
     );
+    assert!(
+        job(&jobs, "attest").contains("needs: build")
+            && job(&jobs, "publish").contains("needs: attest"),
+        "a binary is attested or published before every build has passed the size check"
+    );
+}
+
+/// The attestation runs in its own job that downloads the built binaries and attests them: it
+/// alone holds `id-token` and `attestations`, and runs no cargo (ticket S75).
+#[test]
+fn s75_the_attestation_runs_in_its_own_job_without_cargo() {
+    let workflow = fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
+    let jobs = jobs(&workflow);
+    let attest = job(&jobs, "attest");
+    assert!(attest.contains("actions/download-artifact@"), "{attest}");
+    assert!(attest.contains("attest-build-provenance@"), "{attest}");
+    assert!(attest.contains("subject-path: dist/huddle-*"), "{attest}");
+    assert!(attest.contains("id-token: write") && attest.contains("attestations: write"));
+    assert!(
+        !attest.contains("cargo"),
+        "the attest job runs cargo:\n{attest}"
+    );
+    assert!(!attest.contains("contents: write"), "{attest}");
+    let top = workflow
+        .split("\njobs:\n")
+        .next()
+        .expect("the top of the workflow");
+    assert!(
+        !top.contains("id-token") && !top.contains("attestations"),
+        "the top-level permissions let every job attest:\n{top}"
+    );
+    for (id, text) in &jobs {
+        if id != "attest" {
+            assert!(
+                !text.contains("id-token:") && !text.contains("attestations:"),
+                "job {id} can attest:\n{text}"
+            );
+        }
+    }
 }

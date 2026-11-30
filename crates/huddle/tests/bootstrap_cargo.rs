@@ -4,6 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The test's PATH: its shims, then links to only the system tools dist/run calls (no real gh).
+fn test_path(root: &Path, shims: &Path) -> String {
+    let tools = huddle_testkit::script::dist_run_tools(root).expect("tools");
+    format!("{}:{}", shims.display(), tools.display())
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -56,7 +62,7 @@ fn run(
     let mut cmd = Command::new("sh");
     cmd.arg(script).args(args);
     cmd.env_clear().envs(home.env());
-    cmd.env("PATH", format!("{}:/usr/bin:/bin", shim_dir.display()));
+    cmd.env("PATH", test_path(home.root(), shim_dir));
     cmd.env("HUDDLE_DOWNLOAD_BASE", base);
     if let Some(s) = source {
         cmd.env("HUDDLE_SOURCE", s);
@@ -135,7 +141,7 @@ fn run_env(
     let mut cmd = Command::new("sh");
     cmd.arg(script).args(args);
     cmd.env_clear().envs(home.env());
-    cmd.env("PATH", format!("{}:/usr/bin:/bin", shim_dir.display()));
+    cmd.env("PATH", test_path(home.root(), shim_dir));
     cmd.env("HUDDLE_DOWNLOAD_BASE", base);
     if let Some(s) = source {
         cmd.env("HUDDLE_SOURCE", s);

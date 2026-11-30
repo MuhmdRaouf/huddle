@@ -12,8 +12,20 @@
 # Every other word runs the installed binary. A hook does nothing and exits 0 until
 # /huddle:setup has installed a binary.
 # HUDDLE_DOWNLOAD_BASE and HUDDLE_LATEST_URL move the release URLs for tests.
+# A downloaded release passes its SHA256SUMS check, then, from 0.0.12 and when gh is installed
+# and signed in, `gh attestation verify`, pinned to this repo's release.yml at the release's tag;
+# a failed verification installs nothing. HUDDLE_GH_TIMEOUT shortens that verify for tests: a
+# whole number of seconds from 1 to 30, else 30.
 
 version=0.0.11
+repo=MuhmdRaouf/huddle
+gh_timeout=${HUDDLE_GH_TIMEOUT:-30}
+case "$gh_timeout" in
+  '' | *[!0-9]* | ???*) gh_timeout=30 ;;
+esac
+if [ "$gh_timeout" -lt 1 ] || [ "$gh_timeout" -gt 30 ]; then
+  gh_timeout=30
+fi
 base=${HUDDLE_DOWNLOAD_BASE:-https://github.com/MuhmdRaouf/huddle/releases/download}
 latest_url=${HUDDLE_LATEST_URL:-https://api.github.com/repos/MuhmdRaouf/huddle/releases/latest}
 # A relative XDG or HUDDLE value is invalid and ignored, as the XDG Base Directory spec says.
@@ -71,7 +83,7 @@ if [ "$os" = unsupported ] || [ "$arch" = unsupported ]; then
 fi
 
 # A killed or failed setup or update leaves none of its own temp files behind.
-trap 'rm -f "$cache_home/.huddle.$$.download" "$cache_home/.huddle.$$.sums" "$bin_dir/.huddle.$$.landing" "$bin_dir/.huddle.$$.build" "$bin_dir/.huddle.$$.link"' EXIT
+trap 'rm -f "$cache_home/.huddle.$$.download" "$cache_home/.huddle.$$.sums" "$cache_home/.huddle.$$.gh" "$bin_dir/.huddle.$$.landing" "$bin_dir/.huddle.$$.build" "$bin_dir/.huddle.$$.link"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -142,6 +154,80 @@ download() {
   return 5
 }
 
+# bounded <seconds> <out> <command...>: runs the command with its output in the file <out>
+# (/dev/null to drop it) and answers its status, or 143 when it outlasts the seconds and is
+# stopped. No timeout tool is portable.
+bounded() {
+  limit=$1
+  out=$2
+  shift 2
+  "$@" >"$out" 2>&1 </dev/null &
+  job=$!
+  (
+    sleep "$limit" &
+    nap=$!
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    wait "$nap"
+    kill -TERM "$job" 2>/dev/null
+  ) >/dev/null 2>&1 &
+  dog=$!
+  wait "$job"
+  rc=$?
+  kill -TERM "$dog" 2>/dev/null
+  wait "$dog" 2>/dev/null
+  return "$rc"
+}
+
+# verify_attestation <file>: 0 to go on, after one line when the attestation was not verified
+# (no gh, no sign-in, an old gh, a release before attestations, or a network or API error: gh
+# cannot tell); 1 when gh says no, for any other cause, unknown text included.
+verify_attestation() {
+  said=$cache_home/.huddle.$$.gh
+  check_attestation "$1"
+  verdict=$?
+  rm -f "$said"
+  return "$verdict"
+}
+
+check_attestation() {
+  reason=
+  if ! newer "$version" 0.0.11; then
+    reason="huddle $version has no attestation"
+  elif ! command -v gh >/dev/null 2>&1; then
+    reason="gh is not installed"
+  elif ! bounded 10 "$said" env GH_HOST=github.com GH_DEBUG= gh attestation verify --help ||
+    ! grep -q -e '--cert-identity' "$said" || ! grep -q -e '--deny-self-hosted-runners' "$said"; then
+    reason="gh is too old for attestations"
+  elif ! bounded 10 /dev/null env GH_HOST=github.com GH_DEBUG= gh auth status --hostname github.com; then
+    reason="gh is not signed in"
+  fi
+  if [ -z "$reason" ]; then
+    # GH_HOST keeps --repo on github.com; an empty GH_DEBUG keeps debug lines out of the output read below.
+    bounded "$gh_timeout" "$said" env GH_HOST=github.com GH_DEBUG= gh attestation verify "$1" --repo "$repo" \
+      --cert-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/v$version" \
+      --deny-self-hosted-runners
+    case $? in
+      0) return 0 ;;
+      143) reason="gh did not answer in $gh_timeout s" ;;
+      4) reason="gh is not signed in" ;;
+      *)
+        # Any word of a verification answer refuses, even beside network words: a mismatch quotes
+        # the identity it got, which an attacker can name. Only gh's own network and API lines
+        # mean it could not tell.
+        if grep -q -i -E 'no attestation|no matching|expected|got "|mismatch|identity|SAN |digest|signature|certificate' "$said"; then
+          return 1
+        elif grep -q -E 'HTTP 5[0-9][0-9]:|HTTP 429:|API rate limit exceeded|dial tcp|no such host|i/o timeout|TLS handshake timeout|connection refused|connection reset by peer|network is unreachable|context deadline exceeded' "$said"; then
+          reason="gh could not reach GitHub"
+        else
+          return 1
+        fi
+        ;;
+    esac
+  fi
+  printf 'huddle: checksum verified; attestation not verified (%s)\n' "$reason" >&2
+  return 0
+}
+
 fetch_release() {
   pick_curl
   make_dir "$bin_dir" && make_dir "$cache_home" || fail_download
@@ -176,6 +262,11 @@ fetch_release() {
   if [ "$got" != "$want" ]; then
     rm -f "$tmp"
     printf 'huddle: huddle download failed its checksum\n' >&2
+    exit 127
+  fi
+  if ! verify_attestation "$tmp"; then
+    rm -f "$tmp"
+    printf 'huddle: huddle %s failed its attestation check (gh attestation verify --repo %s); nothing was installed\n' "$version" "$repo" >&2
     exit 127
   fi
   # The rename into place stays inside bin_dir, so a reader never sees a half-copied binary.

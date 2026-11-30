@@ -14,7 +14,7 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-# Read only by default; the job that publishes and attests asks for the write scopes itself.
+# Read only by default; the attest job and the publish job each ask for the one write scope they need.
 permissions:
   contents: read
 
@@ -99,20 +99,42 @@ jobs:
       - run: |
           mkdir -p dist
           cp "target/$TARGET/release/huddle" "dist/$ASSET"
+      - name: The binary fits release/size-limit
+        run: cargo run -q --locked -p huddle-release -- size "dist/$ASSET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
-  publish:
-    name: "Release: huddle"
+  # The attestation has a job of its own: it only downloads the built binaries and attests them, so no job that runs
+  # cargo (our crates and their dependencies) ever holds the id token.
+  attest:
+    name: "Release: attest the binaries"
     needs: build
     runs-on: ubuntu-26.04
     permissions:
-      contents: write # the release
+      contents: read
       id-token: write # the build-provenance attestation
       attestations: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Attest the assets' build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/huddle-*
+
+  publish:
+    name: "Release: huddle"
+    needs: attest
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write # the release
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,15 +144,9 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
-      - name: Every binary fits release/size-limit
-        run: cargo run -q --locked -p huddle-release -- size dist/huddle-*
       - name: Write SHA256SUMS
         working-directory: dist
         run: sha256sum huddle-* | LC_ALL=C sort -k2,2 > SHA256SUMS
-      - name: Attest the assets' build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/huddle-*
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

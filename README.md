@@ -59,6 +59,25 @@ build; on Windows, run Claude Code and huddle inside WSL.
 
 `huddle uninstall` undoes every one of them, restores `settings.json` byte for byte (one exception: an address of an earlier huddle router, on the default port or huddle's own, in `HTTPS_PROXY` or `ANTHROPIC_BASE_URL` is taken out rather than put back, since that router is stopped), and then deletes huddle's own folders: the CA and its key, every binary, the config, the state (the request history included), the cache and the runtime folder. It prints one `removed <path>` line per folder, and `left in place: <path> (<reason>)` for a folder it will not delete. A run that restored `settings.json` or stopped the router ends with `Restart Claude Code: open sessions still point at the stopped router.` When the router cannot be stopped, it says `could not stop huddle-router: <why>` and keeps the CA, the state and the runtime folders: run `~/.local/share/huddle/bin/huddle uninstall` again once the router is gone (the first run already removed `~/.local/bin/huddle`).
 
+### How the download is checked
+
+Every download is checked against the release's `SHA256SUMS`. Every release from
+0.0.12 also carries a GitHub build-provenance attestation. When `gh` is installed
+and signed in, setup and update verify it with `gh attestation verify` and refuse a
+binary that fails: nothing is installed and the link stays as it was. The check
+accepts only an attestation made by this repo's `release.yml` at the release's own
+tag, on a GitHub-hosted runner. When it cannot tell (no `gh`, `gh` not signed in or
+too old, a network or GitHub API error, or no answer in 30 seconds) they install on
+the checksum and say so in one line, such as
+`huddle: checksum verified; attestation not verified (gh is not installed)`.
+To verify a binary by hand:
+
+```sh
+gh attestation verify ~/.local/share/huddle/bin/huddle-<version> --repo MuhmdRaouf/huddle \
+  --cert-identity https://github.com/MuhmdRaouf/huddle/.github/workflows/release.yml@refs/tags/v<version> \
+  --deny-self-hosted-runners
+```
+
 ### Update
 
 1. Update the plugin: `/plugin marketplace update muhmdraouf`, then
@@ -688,9 +707,9 @@ same branch.
 checks that the tag is `v` plus the committed `VERSION`, that the tagged commit
 is on `main` and that CI passed on that exact commit, then builds
 `huddle-linux-amd64`, `huddle-linux-arm64`, `huddle-darwin-amd64` and
-`huddle-darwin-arm64`, writes `SHA256SUMS` and a build-provenance attestation,
-and, once every binary fits `release/size-limit`, publishes the GitHub release
-`huddle <version>` with the version's
+`huddle-darwin-arm64`, each checked against `release/size-limit`, attests them in
+a job of its own that runs no `cargo`, then writes `SHA256SUMS` and publishes the
+GitHub release `huddle <version>` with the version's
 `CHANGELOG.md` section, the checksums and the commit as its notes.
 
 ### Versioning

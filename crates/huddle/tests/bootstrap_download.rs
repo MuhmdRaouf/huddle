@@ -5,6 +5,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// The test's PATH: its shims, then links to only the system tools dist/run calls (no real gh).
+fn test_path(root: &Path, shims: &Path) -> String {
+    let tools = huddle_testkit::script::dist_run_tools(root).expect("tools");
+    format!("{}:{}", shims.display(), tools.display())
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -70,9 +76,24 @@ fn run_bootstrap(home: &TempHome, shims: &Path, base: &str, args: &[&str]) -> Ou
     let mut cmd = Command::new("sh");
     cmd.arg(dist_run()).args(args);
     cmd.env_clear().envs(home.env());
-    cmd.env("PATH", format!("{}:/usr/bin:/bin", shims.display()));
+    cmd.env("PATH", test_path(home.root(), shims));
     cmd.env("HUDDLE_DOWNLOAD_BASE", base);
     cmd.output().expect("run dist/run")
+}
+
+/// The line setup prints after the checksum on the tests' PATH, which has no gh: a release
+/// before 0.0.12 has no attestation, a later one is not verified for want of gh.
+fn unverified_line(version: &str) -> String {
+    let parts: Vec<u32> = version
+        .split('.')
+        .map(|p| p.parse().expect("number"))
+        .collect();
+    let cause = if parts.as_slice() > [0, 0, 11].as_slice() {
+        "gh is not installed".to_string()
+    } else {
+        format!("huddle {version} has no attestation")
+    };
+    format!("huddle: checksum verified; attestation not verified ({cause})\n")
 }
 
 fn stdout_of(out: &Output) -> String {
@@ -103,7 +124,10 @@ fn setup_downloads_verifies_installs_and_runs_the_binary() {
     assert_eq!(stdout_of(&out), "fake huddle setup --install\n");
     assert_eq!(
         stderr_of(&out),
-        format!("huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n")
+        format!(
+            "huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n{}",
+            unverified_line(&version)
+        )
     );
 
     let bin_dir = root.join(".local/share/huddle/bin");
@@ -196,7 +220,11 @@ fn x15_setup_says_what_it_downloads() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
     let want =
         format!("huddle: downloading huddle {version} ({base}/v{version}/huddle-linux-amd64)\n");
-    assert_eq!(stderr_of(&out), want, "one stderr line names the download");
+    assert_eq!(
+        stderr_of(&out),
+        format!("{want}{}", unverified_line(&version)),
+        "one stderr line names the download"
+    );
     assert_eq!(stdout_of(&out), "fake huddle setup --install\n");
 }
 
@@ -329,7 +357,7 @@ fn s53_every_curl_call_refuses_a_redirect_that_leaves_https() {
     let mut update = Command::new("sh");
     update.arg(dist_run()).arg("update");
     update.env_clear().envs(home.env());
-    update.env("PATH", format!("{}:/usr/bin:/bin", shim_dir.display()));
+    update.env("PATH", test_path(home.root(), &shim_dir));
     update.env("HUDDLE_DOWNLOAD_BASE", base);
     update.env("HUDDLE_LATEST_URL", "https://api.invalid/latest");
     update.output().expect("run update");
