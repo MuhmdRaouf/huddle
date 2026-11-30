@@ -310,6 +310,38 @@ fn m2_cancel_stops_a_running_job() {
 }
 
 #[test]
+fn s08_the_run_tool_refuses_a_job_beside_a_running_write_job() {
+    let r = rig();
+    let slow = r.home.root().join("slow-harness");
+    huddle_testkit::script::write_executable(
+        &slow,
+        "#!/bin/sh\ncase \"$1\" in --version) echo 1.0; exit 0;; esac\nexec sleep 60\n",
+    )
+    .unwrap();
+    let mut session = Session::start(&r, slow.to_str().unwrap());
+    let run = session.ok(
+        "huddle_run",
+        json!({"harness": "opencode", "task": "Take long", "background": true}),
+    );
+    let id = run["job_id"].as_str().unwrap().to_string();
+    let store = JobStore::for_repo(&r.paths, &r.repo);
+    wait_for_state(&store, &id, JobState::Running);
+    let second = session.call(
+        "huddle_run",
+        json!({"harness": "opencode", "task": "Another", "background": true}),
+    );
+    assert_eq!(second["isError"], true, "{second}");
+    let text = second["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("job {id} is still running in ")),
+        "{text}"
+    );
+    session.ok("huddle_cancel", json!({"id": id}));
+    session.finish();
+    wait_drivers_done(r.home.root());
+}
+
+#[test]
 fn x14_huddle_run_returns_the_same_message() {
     let r = rig();
     let env = fake_harness_env(&r, REPORT, 0);

@@ -121,8 +121,6 @@ fn t3_a_second_write_job_in_the_same_folder_is_refused_while_one_runs() {
         }
     );
     assert!(store.get("261109-drv014").is_err(), "no record is left");
-    submit(&r.paths, &input("261109-drv015", Access::Readonly, &r))
-        .expect("a readonly job may share the folder");
     drive(&store, &first.id, &fake_harness_env(&r, REPORT, 0)).unwrap();
     submit(&r.paths, &input("261109-drv016", Access::Write, &r))
         .expect("the folder is free once the first job has landed");
@@ -389,4 +387,87 @@ fn s02_a_job_is_never_running_without_its_driver_record() {
         JobState::Queued,
         "the claim waits for the driver's record"
     );
+}
+
+fn s08_in(id: &str, access: Access, dir: &Path, r: &Rig) -> SubmitInput {
+    let mut job = input(id, access, r);
+    job.dir = dir.to_path_buf();
+    job
+}
+
+#[test]
+fn s08_a_readonly_or_exec_job_is_refused_beside_a_running_write_job() {
+    let r = rig();
+    let (_, first) = submit(&r.paths, &input("261130-s08a01", Access::Write, &r)).unwrap();
+    for (id, access) in [
+        ("261130-s08a02", Access::Readonly),
+        ("261130-s08a03", Access::Exec),
+    ] {
+        let err = submit(&r.paths, &input(id, access, &r)).unwrap_err();
+        assert_eq!(
+            err,
+            DriveError::Busy {
+                id: first.id.clone(),
+                dir: first.dir.clone()
+            }
+        );
+    }
+}
+
+#[test]
+fn s08_a_write_job_is_refused_beside_a_running_readonly_job() {
+    let r = rig();
+    let (_, first) = submit(&r.paths, &input("261130-s08b01", Access::Readonly, &r)).unwrap();
+    let err = submit(&r.paths, &input("261130-s08b02", Access::Write, &r)).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "job {} is still running in {}: wait for it, or run in another folder with --dir",
+            first.id, first.dir
+        )
+    );
+    submit(&r.paths, &input("261130-s08b03", Access::Readonly, &r))
+        .expect("readonly jobs may share a folder with each other");
+}
+
+#[test]
+fn s08_jobs_in_nested_folders_are_refused_beside_a_write_job_either_way() {
+    let r = rig();
+    write(&r.repo, "sub/x.txt", "x\n");
+    let sub = r.repo.join("sub");
+    let (store, inner) =
+        submit(&r.paths, &s08_in("261130-s08c01", Access::Write, &sub, &r)).unwrap();
+    let err = submit(&r.paths, &input("261130-s08c02", Access::Write, &r)).unwrap_err();
+    assert!(
+        matches!(err, DriveError::Busy { ref id, .. } if *id == inner.id),
+        "{err:?}"
+    );
+    drive(&store, &inner.id, &fake_harness_env(&r, REPORT, 0)).unwrap();
+    let (_, outer) = submit(&r.paths, &input("261130-s08c03", Access::Write, &r)).unwrap();
+    let err = submit(
+        &r.paths,
+        &s08_in("261130-s08c04", Access::Readonly, &sub, &r),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DriveError::Busy { ref id, .. } if *id == outer.id),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn s08_a_sibling_folder_with_a_shared_prefix_is_not_nested() {
+    let r = rig();
+    write(&r.repo, "app/x.txt", "x\n");
+    write(&r.repo, "app-two/x.txt", "x\n");
+    submit(
+        &r.paths,
+        &s08_in("261130-s08d01", Access::Write, &r.repo.join("app"), &r),
+    )
+    .unwrap();
+    submit(
+        &r.paths,
+        &s08_in("261130-s08d02", Access::Write, &r.repo.join("app-two"), &r),
+    )
+    .expect("app-two is not inside app");
 }

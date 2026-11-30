@@ -54,7 +54,8 @@ pub enum DriveError {
         id: String,
         state: JobState,
     },
-    /// Another write job is still running in the folder.
+    /// A job that may not share the tree is still running in this folder or one nested either
+    /// way: `dir` is that job's folder.
     Busy {
         id: String,
         dir: String,
@@ -82,7 +83,7 @@ impl fmt::Display for DriveError {
             }
             DriveError::Busy { id, dir } => write!(
                 f,
-                "job {id} is still running a write job in {dir}: wait for it, or run in another folder with --dir"
+                "job {id} is still running in {dir}: wait for it, or run in another folder with --dir"
             ),
             DriveError::NoSuchFolder { path } => write!(f, "that folder does not exist: {path}"),
             DriveError::NoCommits => f.write_str("no commits yet: commit once, then run"),
@@ -103,9 +104,10 @@ impl fmt::Debug for JobStore {
     }
 }
 
-/// Creates the job's record for the folder the harness will work in. A write job is refused
-/// while another write job of the repository is still running in the same folder. Huddle makes
-/// no checkout of its own: the folder is the caller's.
+/// Creates the job's record for the folder the harness will work in. One job per tree: any job is
+/// refused while a write job of the repository is active in the same folder or one nested either
+/// way, and a write job is refused beside any active job there. Huddle makes no checkout of its
+/// own: the folder is the caller's.
 pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), DriveError> {
     let dir = input
         .dir
@@ -129,9 +131,7 @@ pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), Dri
     };
     let store = JobStore::for_repo(paths, &root);
     let dir = dir.to_string_lossy().into_owned();
-    if input.access == Access::Write {
-        refuse_busy(&store, &dir)?;
-    }
+    refuse_busy(&store, &dir, input.access)?;
     let now = iso_ms(now_ms());
     let job = Job {
         id: input.id.clone(),
@@ -159,19 +159,28 @@ pub fn submit(paths: &Paths, input: &SubmitInput) -> Result<(JobStore, Job), Dri
     Ok((store, stored))
 }
 
-/// Refuses when an active write job already works in `dir`.
-fn refuse_busy(store: &JobStore, dir: &str) -> Result<(), DriveError> {
+/// Refuses when an active job shares the tree of `dir` (the same folder or one nested either way)
+/// and either it or the new job writes.
+fn refuse_busy(store: &JobStore, dir: &str, access: Access) -> Result<(), DriveError> {
     let jobs = store.list().map_err(DriveError::Store)?;
-    match jobs
-        .iter()
-        .find(|job| job.access == Access::Write && job.state.is_active() && job.dir == dir)
-    {
+    match jobs.iter().find(|job| {
+        job.state.is_active()
+            && (job.access == Access::Write || access == Access::Write)
+            && same_tree(&job.dir, dir)
+    }) {
         Some(job) => Err(DriveError::Busy {
             id: job.id.clone(),
-            dir: dir.to_string(),
+            dir: job.dir.clone(),
         }),
         None => Ok(()),
     }
+}
+
+/// Two canonical folders share a tree when one is the other or lies inside it, compared by path
+/// components (`app-two` is not inside `app`).
+fn same_tree(a: &str, b: &str) -> bool {
+    let (a, b) = (Path::new(a), Path::new(b));
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// Maps a git error from submit's repository steps: "not a repository" becomes the actionable

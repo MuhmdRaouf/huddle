@@ -265,7 +265,7 @@ fn t3_a_second_write_job_in_the_same_folder_is_refused_while_one_runs() {
     assert_ne!(second.status.code(), Some(0));
     let err = String::from_utf8_lossy(&second.stderr).into_owned();
     assert!(
-        err.contains(&format!("job {id} is still running a write job")),
+        err.contains(&format!("job {id} is still running in ")),
         "{err}"
     );
 

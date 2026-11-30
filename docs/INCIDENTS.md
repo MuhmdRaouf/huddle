@@ -1393,3 +1393,15 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-jobs/tests/cancel.rs:s06_a_driver_with_an_unreadable_start_token_is_never_signalled
 - **Rule:** a liveness verdict on a record with an empty token asks the pid alone
   (`liveness::record_alive`); a signal still needs `process_alive` with a real token.
+
+## 2026-11-30, two jobs could work in one tree
+
+- **What happened:** the read-only sweep found that a readonly job could start in a folder where
+  a write job was running and then fail for the write job's edits ("a readonly job changed files
+  in the folder"), and that two write jobs in `repo/` and `repo/crates/x` ran together and edited
+  the same files.
+- **Cause:** `refuse_busy` compared only write jobs, and only an identical folder.
+- **Guard:** crates/huddle-jobs/tests/driver.rs:s08_jobs_in_nested_folders_are_refused_beside_a_write_job_either_way,
+  crates/huddle-jobs/tests/driver.rs:s08_a_readonly_or_exec_job_is_refused_beside_a_running_write_job
+- **Rule:** one job per tree: any job is refused beside an active write job in the same folder or
+  one nested either way, and a write job is refused beside any active job there.
