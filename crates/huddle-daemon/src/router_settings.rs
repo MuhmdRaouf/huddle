@@ -8,7 +8,7 @@ pub fn http2_enabled(config_path: &Path) -> bool {
     huddle_config::fault::read_config(config_path)
         .ok()
         .flatten()
-        .and_then(|table| table.get("router")?.get("http2")?.as_bool())
+        .and_then(|read| read.table.get("router")?.get("http2")?.as_bool())
         .unwrap_or(true)
 }
 

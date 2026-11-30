@@ -1,5 +1,5 @@
-//! Whether `config.toml` parses: the one check every reader of the file in the router agrees on.
-//! A fault names the file and the parser's line and column, never a byte of the file: the
+//! Whether `config.toml` and `providers.toml` parse: the one check every reader of each file in
+//! the router agrees on. A fault names the file and the parser's line and column, never a byte of the file: the
 //! parser's own error text can quote the offending line, so it is never kept.
 
 use std::fmt;
@@ -10,6 +10,8 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::capture::CaptureSettings;
+pub use crate::providers_file::PROVIDERS_FILE;
+use crate::providers_file::providers_path;
 
 /// The name a fault gives for `config.toml`.
 pub const CONFIG_FILE: &str = "config.toml";
@@ -44,9 +46,7 @@ impl fmt::Display for Fault {
 
 /// Every table of `config.toml` that a typed reader decodes. A file that fails this shape is one
 /// the hosts or the capture reader would refuse, so the check and the readers never disagree.
-/// The fields are decoded only to be checked, never read.
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct Shape {
     #[serde(default)]
     dashboard: DashboardShape,
@@ -55,40 +55,87 @@ struct Shape {
 }
 
 #[derive(Deserialize, Default)]
-#[allow(dead_code)]
 struct DashboardShape {
     #[serde(default)]
     hosts: Vec<String>,
 }
 
-/// The parsed `config.toml` at `path`: `None` when the file is missing (every setting at its
-/// default), a fault when it cannot be read, is not TOML, or holds a value of the wrong type in
-/// `[dashboard]` or `[capture]`.
-pub fn read_config(path: &Path) -> Result<Option<toml::Table>, Fault> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(Fault {
-                file: CONFIG_FILE,
-                position: None,
-            });
-        }
+/// One read of a `config.toml` that parses: the whole table, and the two typed tables the router
+/// follows while it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigFile {
+    pub table: toml::Table,
+    /// `[dashboard] hosts` as written; each still has to be a bare host name.
+    pub hosts: Vec<String>,
+    pub capture: CaptureSettings,
+}
+
+/// The shape `providers_file` decodes; the field is decoded only to be checked.
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct ProvidersShape {
+    #[serde(default)]
+    providers: Vec<String>,
+}
+
+/// The parsed `config.toml` at `path`, from one read of the file: `None` when it is missing
+/// (every setting at its default), a fault when it cannot be read, is not TOML, or holds a value
+/// of the wrong type in `[dashboard]` or `[capture]`.
+pub fn read_config(path: &Path) -> Result<Option<ConfigFile>, Fault> {
+    let Some(text) = read_text(CONFIG_FILE, path)? else {
+        return Ok(None);
     };
-    let fault = |span: Option<std::ops::Range<usize>>| Fault {
-        file: CONFIG_FILE,
-        position: span.map(|span| position_of(&text, span.start)),
-    };
-    toml::from_str::<Shape>(&text).map_err(|error| fault(error.span()))?;
+    let fault = |span: Option<std::ops::Range<usize>>| fault_at(CONFIG_FILE, &text, span);
+    let shape = toml::from_str::<Shape>(&text).map_err(|error| fault(error.span()))?;
     let table = text
         .parse::<toml::Table>()
         .map_err(|error| fault(error.span()))?;
-    Ok(Some(table))
+    Ok(Some(ConfigFile {
+        table,
+        hosts: shape.dashboard.hosts,
+        capture: shape.capture,
+    }))
 }
 
 /// Whether `config.toml` at `path` parses; a missing file does.
 pub fn check_config(path: &Path) -> Result<(), Fault> {
     read_config(path).map(drop)
+}
+
+/// Whether `providers.toml` in `config_dir` parses as the providers list. A missing or empty
+/// file does: it enables no provider.
+pub fn check_providers(config_dir: &Path) -> Result<(), Fault> {
+    let Some(text) = read_text(PROVIDERS_FILE, &providers_path(config_dir))? else {
+        return Ok(());
+    };
+    toml::from_str::<ProvidersShape>(&text)
+        .map(drop)
+        .map_err(|error| fault_at(PROVIDERS_FILE, &text, error.span()))
+}
+
+/// The file's text, `None` when it is missing; a file that cannot be read is a fault with no
+/// position. Bytes that are not UTF-8 read as replacement characters, as the readers do.
+fn read_text(file: &'static str, path: &Path) -> Result<Option<String>, Fault> {
+    match fs::read(path) {
+        Ok(raw) => Ok(Some(String::from_utf8_lossy(&raw).into_owned())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Fault {
+            file,
+            position: None,
+        }),
+    }
+}
+
+/// The fault for `file` at the parser's `span` in `text`: its line and column, never the text.
+pub(crate) fn fault_at(
+    file: &'static str,
+    text: &str,
+    span: Option<std::ops::Range<usize>>,
+) -> Fault {
+    Fault {
+        file,
+        position: span.map(|span| position_of(text, span.start)),
+    }
 }
 
 /// The line and column of byte `offset` in `text`, both from 1.
@@ -146,6 +193,44 @@ mod tests {
         assert!(!fault.to_string().contains("FAKE-TOKEN-0000"), "{fault}");
         assert!(fault_of("dashboard = 5\n").is_err());
         assert!(fault_of("[dashboard]\nhosts = \"one\"\n").is_err());
+    }
+
+    #[test]
+    fn s90_a_providers_file_that_does_not_parse_is_a_fault_and_empty_or_missing_is_none() {
+        let home = TempHome::new();
+        let dir = home.root();
+        assert_eq!(check_providers(dir), Ok(()), "a missing file");
+        fs::write(dir.join("providers.toml"), "").expect("write");
+        assert_eq!(check_providers(dir), Ok(()), "an empty file");
+        fs::write(dir.join("providers.toml"), "providers = []\n").expect("write");
+        assert_eq!(check_providers(dir), Ok(()));
+        fs::write(
+            dir.join("providers.toml"),
+            "providers = [\"kimi\"\nFAKE-TOKEN-0000 = = 1\n",
+        )
+        .expect("write");
+        let fault = check_providers(dir).expect_err("a fault");
+        assert_eq!(fault.file, "providers.toml");
+        assert_eq!(fault.position.map(|p| p.line), Some(2), "{fault}");
+        assert!(!fault.to_string().contains("FAKE-TOKEN-0000"), "{fault}");
+        fs::write(dir.join("providers.toml"), "providers = \"kimi\"\n").expect("write");
+        assert!(check_providers(dir).is_err(), "a value of the wrong type");
+    }
+
+    #[test]
+    fn s90_one_read_gives_every_reader_its_settings() {
+        let home = TempHome::new();
+        let path = home.root().join("config.toml");
+        fs::write(
+            &path,
+            "[dashboard]\nhosts = [\"hub.example\"]\n[capture]\nenabled = true\n[history]\nkeep_days = 7\n",
+        )
+        .expect("write");
+        let read = read_config(&path).expect("parses").expect("present");
+        assert_eq!(read.hosts, vec!["hub.example".to_string()]);
+        assert!(read.capture.enabled);
+        assert_eq!(read.capture.keep_days, 7, "the capture default");
+        assert_eq!(read.table["history"]["keep_days"].as_integer(), Some(7));
     }
 
     #[test]

@@ -44,7 +44,10 @@ fn a_malformed_file_is_an_error_naming_the_file() {
     let text = err.to_string();
     let path = providers_path(home.root());
     assert!(
-        text.starts_with(&format!("{}: not valid providers.toml (", path.display())),
+        text.starts_with(&format!(
+            "{}: providers.toml does not parse (line 1, column ",
+            path.display()
+        )),
         "{text}"
     );
     assert!(matches!(err, ProvidersFileError::Invalid { .. }));
@@ -198,7 +201,7 @@ fn t2_a_broken_providers_toml_names_the_file() {
     let text = read_enabled(home.root(), &KNOWN).unwrap_err().to_string();
     assert!(
         text.starts_with(&format!(
-            "{}: not valid providers.toml (",
+            "{}: providers.toml does not parse (line 1, column ",
             providers_path(home.root()).display()
         )),
         "{text}"
@@ -275,4 +278,58 @@ fn s72_an_unreadable_file_is_refused_not_replaced() {
         fs::read_to_string(&file).expect("read"),
         "providers = [\"kimi\", \"qwen\"]\n"
     );
+}
+
+const TOKEN: &str = "FAKE-TOKEN-0000";
+const WRONG_TYPE: &str = "providers = \"FAKE-TOKEN-0000\"\n";
+const SYNTAX: &str = "providers = [\"kimi\"]\nFAKE-TOKEN-0000 = = 1\n";
+
+#[test]
+fn s90_no_providers_error_holds_the_files_text() {
+    for text in [WRONG_TYPE, SYNTAX] {
+        let home = TempHome::new();
+        write_file(home.root(), text);
+        let read = read_enabled(home.root(), &KNOWN).expect_err("refused");
+        let write = set_enabled(home.root(), "zai", true).expect_err("refused");
+        for error in [read, write] {
+            let line = error.to_string();
+            assert!(!line.contains(TOKEN), "{line}");
+            assert!(line.contains("providers.toml does not parse"), "{line}");
+            assert!(line.ends_with(": fix it"), "{line}");
+        }
+    }
+}
+
+#[test]
+fn s90_a_writer_refuses_a_providers_file_that_does_not_parse_and_keeps_its_bytes() {
+    for text in [WRONG_TYPE, SYNTAX] {
+        for on in [true, false] {
+            let home = TempHome::new();
+            write_file(home.root(), text);
+            let file = providers_path(home.root());
+            let before = fs::metadata(&file)
+                .expect("meta")
+                .modified()
+                .expect("mtime");
+            std::thread::sleep(Duration::from_millis(20));
+            let result = set_enabled(home.root(), "kimi", on);
+            assert!(
+                matches!(result, Err(ProvidersFileError::Invalid { .. })),
+                "{result:?}"
+            );
+            let refusal = result.expect_err("refused").to_string();
+            assert!(
+                refusal.contains("providers.toml does not parse"),
+                "{refusal}"
+            );
+            assert_eq!(fs::read_to_string(&file).expect("read"), text);
+            assert_eq!(
+                fs::metadata(&file)
+                    .expect("meta")
+                    .modified()
+                    .expect("mtime"),
+                before
+            );
+        }
+    }
 }

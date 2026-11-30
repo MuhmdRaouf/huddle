@@ -15,6 +15,7 @@ use serde::Deserialize;
 use toml_edit::{Array, DocumentMut, Item};
 
 use crate::atomic::write_atomic;
+use crate::fault::{Fault, fault_at};
 use crate::files::DIR_MODE;
 
 /// The file's name inside the config dir.
@@ -34,8 +35,9 @@ const LOCK_RETRY: Duration = Duration::from_millis(50);
 pub enum ProvidersFileError {
     /// Any read error other than a missing file: `<file>: <message>`.
     Read { file: String, message: String },
-    /// Malformed or wrong-shape file: `<file>: not valid providers.toml (<detail>)`.
-    Invalid { file: String, detail: String },
+    /// Malformed or wrong-shape file: `<file>: providers.toml does not parse (line L, column C):
+    /// fix it`. Built from the parser's position only: its own message can quote the file.
+    Invalid { file: String, fault: Fault },
     /// The lock is held past the 5 s wait: `<file>: lock held past 5 s`.
     Locked { file: String },
     /// Writing the file failed: `<file>: <message>`.
@@ -46,9 +48,7 @@ impl fmt::Display for ProvidersFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ProvidersFileError::Read { file, message } => write!(f, "{file}: {message}"),
-            ProvidersFileError::Invalid { file, detail } => {
-                write!(f, "{file}: not valid providers.toml ({detail})")
-            }
+            ProvidersFileError::Invalid { file, fault } => write!(f, "{file}: {fault}: fix it"),
             ProvidersFileError::Locked { file } => write!(f, "{file}: lock held past 5 s"),
             ProvidersFileError::Write { file, message } => write!(f, "{file}: {message}"),
         }
@@ -172,7 +172,7 @@ fn parse_file(path: &Path) -> Result<FileShape, ProvidersFileError> {
     let raw = String::from_utf8_lossy(&raw);
     toml::from_str(&raw).map_err(|err| ProvidersFileError::Invalid {
         file: text,
-        detail: err.message().to_string(),
+        fault: fault_at(PROVIDERS_FILE, &raw, err.span()),
     })
 }
 
@@ -193,7 +193,7 @@ fn read_current(path: &Path) -> Result<DocumentMut, ProvidersFileError> {
     text.parse::<DocumentMut>()
         .map_err(|err| ProvidersFileError::Invalid {
             file: path.display().to_string(),
-            detail: err.message().to_string(),
+            fault: fault_at(PROVIDERS_FILE, &text, err.span()),
         })
 }
 
@@ -201,7 +201,10 @@ fn read_current(path: &Path) -> Result<DocumentMut, ProvidersFileError> {
 fn providers_of(doc: &DocumentMut, file: &str) -> Result<Vec<String>, ProvidersFileError> {
     let wrong = || ProvidersFileError::Invalid {
         file: file.to_string(),
-        detail: "providers is not a list of names".to_string(),
+        fault: Fault {
+            file: PROVIDERS_FILE,
+            position: None,
+        },
     };
     match doc.get("providers") {
         None => Ok(Vec::new()),

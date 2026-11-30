@@ -137,7 +137,7 @@ pub enum PruneOutcome {
 pub fn retention_days(config_path: &Path) -> Result<u64, PruneSkip> {
     match huddle_config::fault::read_config(config_path) {
         Ok(None) => Ok(DEFAULT_KEEP_DAYS),
-        Ok(Some(table)) => keep_days_in(&table),
+        Ok(Some(read)) => keep_days_in(&read.table),
         Err(_) => Err(PruneSkip::ConfigUnreadable),
     }
 }

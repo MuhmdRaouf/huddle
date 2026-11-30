@@ -11,10 +11,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use huddle_catalog::providers::provider_ids;
 use huddle_config::env::Env;
+use huddle_config::fault::check_providers;
 use huddle_config::paths::Paths;
-use huddle_config::providers_file::read_enabled;
 use huddle_procs::detached::{DetachError, DetachSpec, start_detached_pid};
 use huddle_procs::live::is_alive;
 
@@ -107,8 +106,6 @@ pub enum StartError {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// providers.toml does not hold up; nothing is spawned.
-    ProvidersFile(String),
     /// The daemon could not be started.
     Spawn(String),
     /// The spawn was refused before anything ran.
@@ -131,7 +128,6 @@ impl fmt::Display for StartError {
             StartError::Log { path, source } => {
                 write!(f, "huddle-router: {}: {source}", path.display())
             }
-            StartError::ProvidersFile(text) => write!(f, "huddle-router: {text}"),
             StartError::Spawn(text) => write!(f, "{text}"),
             StartError::Refused(text) => write!(f, "{text}"),
             StartError::NeverAnswered { port, log } => write!(
@@ -427,12 +423,18 @@ fn start_gated(
         return Ok(NOT_SET_UP.to_string());
     }
     let gated = mark.is_some();
+    // A providers.toml that does not parse never stops a start: a router started on it serves
+    // Claude models only until it parses. The line names the file and where the parser stopped,
+    // never its text. A router that was already up may keep the lanes it had, so its line says
+    // only to fix the file.
+    let fault = check_providers(&opts.paths.config_dir).err();
+    let with_fault = |line: String, meanwhile: &str| match &fault {
+        Some(fault) => format!("{line}\nhuddle-router: {fault}: fix it{meanwhile}"),
+        None => line,
+    };
     if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-        return updated_or_up(opts, &answer, by, gated);
+        return updated_or_up(opts, &answer, by, gated).map(|line| with_fault(line, ""));
     }
-    // An empty list still spawns: the router serves Anthropic with no provider enabled.
-    let _providers = read_enabled(&opts.paths.config_dir, &provider_ids())
-        .map_err(|error| StartError::ProvidersFile(error.to_string()))?;
     // A held router lock means a daemon is up or coming up: wait for its answer, spawn nothing.
     let router_lock = lock_path(opts.paths);
     let lock_held = || holder(&router_lock).is_some();
@@ -454,7 +456,10 @@ fn start_gated(
     let deadline = Instant::now() + opts.budget;
     loop {
         if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-            return Ok(up_line(opts.port, &answer));
+            return Ok(with_fault(
+                up_line(opts.port, &answer),
+                "; until it parses the router serves Claude models only",
+            ));
         }
         // A daemon that lost the lock to a concurrent start exits while the winner comes up: the
         // exit is an error only when nobody holds the lock.

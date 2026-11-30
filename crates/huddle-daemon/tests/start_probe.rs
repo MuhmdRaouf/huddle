@@ -166,7 +166,7 @@ fn a_start_with_no_provider_still_starts_the_daemon() {
 }
 
 #[test]
-fn a_malformed_providers_file_is_an_error_before_any_spawn() {
+fn s90_a_malformed_providers_file_still_spawns_the_router() {
     let home = TempHome::new();
     let paths = paths(&home);
     fs::create_dir_all(&paths.config_dir).expect("mkdir");
@@ -179,17 +179,24 @@ fn a_malformed_providers_file_is_an_error_before_any_spawn() {
         .local_addr()
         .expect("addr")
         .port();
+    // The stand-in never answers health: the start ends at its budget, after the spawn.
     let error = start(&StartOptions {
         env: &env,
         paths: &paths,
         port: free,
         executable: script,
-        budget: DEFAULT_BUDGET,
+        budget: Duration::from_millis(500),
         update_wait: UPDATE_WAIT,
     })
-    .expect_err("malformed");
-    assert!(matches!(error, StartError::ProvidersFile(_)));
-    assert!(!marker.exists());
+    .expect_err("no health answer");
+    assert!(
+        matches!(
+            error,
+            StartError::NeverAnswered { .. } | StartError::Exited { .. }
+        ),
+        "{error}"
+    );
+    assert!(marker.exists(), "the router was spawned");
 }
 
 #[test]

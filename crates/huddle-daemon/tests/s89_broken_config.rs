@@ -1,6 +1,7 @@
-//! S89: a config.toml that does not parse never stops the router and never deletes anything.
-//! A start on a broken file serves Claude models only; a file that breaks while the router runs
-//! leaves the last good settings in place; a fixed file ends both without a restart.
+//! S89 and S90: a config.toml or providers.toml that does not parse never stops the router, and
+//! a broken config.toml never deletes anything. A start on a broken file serves Claude models
+//! only; a file that breaks while the router runs leaves the last good settings in place; a fixed
+//! file ends both without a restart.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -329,5 +330,104 @@ async fn s89_fixing_the_file_ends_reduced_mode() {
     assert_eq!(messages(&daemon.kimi), 1);
     assert_eq!(daemon.page_status_for_listed_host().await, 200);
     daemon.wait_for_line("capture on").await;
+    daemon.stop().await;
+}
+
+const BROKEN_PROVIDERS: &str = "providers = [\"kimi\"\nFAKE-TOKEN-0000 = = 1\n";
+
+fn write_providers(paths: &Paths, text: &str) {
+    std::fs::write(paths.config_dir.join("providers.toml"), text).expect("write providers");
+}
+
+#[tokio::test]
+async fn s90_a_running_router_keeps_its_lanes_when_the_file_breaks() {
+    let daemon = Daemon::start(GOOD, |_| {}).await;
+    write_providers(&daemon.paths, BROKEN_PROVIDERS);
+    daemon
+        .wait_for_line("providers.toml does not parse (line 2, column ")
+        .await;
+    let health = daemon.wait_for_health().await;
+    assert!(health.contains("\"providers\":[\"kimi\"]"), "{health}");
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 200, "the lane stays: {body}");
+    assert_eq!(messages(&daemon.kimi), 1);
+    assert!(
+        daemon.logged().iter().all(|line| !line.contains(KEY)),
+        "{:?}",
+        daemon.logged()
+    );
+    write_providers(&daemon.paths, "providers = [\"kimi\"]\n");
+    daemon.wait_for_line("providers.toml parses again").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn s90_fixing_a_broken_providers_file_brings_the_lanes_back() {
+    let daemon = Daemon::start(GOOD, |paths| write_providers(paths, BROKEN_PROVIDERS)).await;
+    let health = daemon.wait_for_health().await;
+    assert!(health.contains("\"providers\":[]"), "{health}");
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("providers.toml"), "{body}");
+    assert_eq!(messages(&daemon.kimi), 0);
+
+    write_providers(&daemon.paths, "providers = [\"kimi\"]\n");
+    daemon.wait_for_line("now serving kimi").await;
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(messages(&daemon.kimi), 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn s90_lanes_stay_off_in_reduced_mode_when_providers_change() {
+    let daemon = Daemon::start(BROKEN, |_| {}).await;
+    write_providers(&daemon.paths, "providers = [\"kimi\", \"zai\"]\n");
+    // Two polls of 2 s each read the changed file.
+    sleep(Duration::from_secs(5)).await;
+    let health = daemon.wait_for_health().await;
+    assert!(health.contains("\"providers\":[]"), "{health}");
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("config.toml"), "{body}");
+    assert_eq!(messages(&daemon.kimi), 0);
+    assert!(
+        !daemon
+            .logged()
+            .iter()
+            .any(|line| line.contains("now serving")),
+        "{:?}",
+        daemon.logged()
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn s90_fixing_config_keeps_the_providers_hold() {
+    let daemon = Daemon::start(BROKEN, |_| {}).await;
+    write_providers(&daemon.paths, "providers = \"FAKE-TOKEN-0000\"\n");
+    daemon
+        .wait_for_line("providers.toml does not parse (line 1, column ")
+        .await;
+    write_config(&daemon.paths, GOOD);
+    daemon.wait_for_line("config.toml parses again").await;
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("providers.toml"), "{body}");
+    assert_eq!(messages(&daemon.kimi), 0);
+    assert_eq!(
+        messages(&daemon.anthropic),
+        0,
+        "the provider model never reaches Anthropic"
+    );
+    assert!(
+        daemon.logged().iter().all(|line| !line.contains(KEY)),
+        "{:?}",
+        daemon.logged()
+    );
+    write_providers(&daemon.paths, "providers = [\"kimi\"]\n");
+    daemon.wait_for_line("now serving kimi").await;
+    let (status, body) = daemon.message("kimi-k3").await;
+    assert_eq!(status, 200, "{body}");
     daemon.stop().await;
 }

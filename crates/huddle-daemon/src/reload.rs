@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
-use huddle_config::capture::{self, CaptureSettings};
+use huddle_config::capture::CaptureSettings;
 use huddle_config::dashboard_hosts;
 use huddle_config::fault::{self, Fault};
 use huddle_config::providers_file::{providers_path, read_enabled};
@@ -27,8 +27,8 @@ pub enum ReloadAction {
 
 /// Watches the router dir's providers.toml. One poll per tick: the poll stats the file first
 /// and reads it only when its fingerprint (mtime, length) changed, so an untouched file costs
-/// no read. What the read brings becomes a lane change, and every read is taken so a broken
-/// file is noticed and logged.
+/// no read. What the read brings becomes a lane change; a file that does not parse keeps the
+/// lanes and holds its fault for the caller to log.
 pub struct ProvidersWatch {
     config_dir: PathBuf,
     known: Vec<&'static str>,
@@ -36,6 +36,8 @@ pub struct ProvidersWatch {
     /// enabled while the daemon starts changes the file after this snapshot and the first tick
     /// swaps instead of missing it.
     last: Option<Fingerprint>,
+    /// Set while the file does not parse.
+    fault: Option<Fault>,
     last_error: Option<String>,
 }
 
@@ -44,22 +46,34 @@ impl ProvidersWatch {
     /// starts changes the file after this snapshot, so the first tick swaps instead of missing it.
     pub fn new(config_dir: PathBuf, known: Vec<&'static str>) -> ProvidersWatch {
         let baseline = fingerprint(&providers_path(&config_dir));
+        let fault = fault::check_providers(&config_dir).err();
         ProvidersWatch {
             config_dir,
             known,
             last: Some(baseline),
+            fault,
             last_error: None,
         }
     }
 
-    /// One poll. `log` is called at most once per distinct error: the same bad file logs one
-    /// line, and a read that succeeds resets the log so a later break is reported again.
+    /// The fault of the last read, while the file does not parse.
+    pub fn fault(&self) -> Option<Fault> {
+        self.fault.clone()
+    }
+
+    /// One poll. A file that does not parse keeps the lanes and holds its fault. Any other read
+    /// error is logged at most once per distinct error, and a read that succeeds resets the log
+    /// so a later error is reported again.
     pub fn tick(&mut self, log: &dyn Fn(String)) -> ReloadAction {
         let now = fingerprint(&providers_path(&self.config_dir));
         if self.last.as_ref() == Some(&now) {
             return ReloadAction::Keep;
         }
         self.last = Some(now);
+        self.fault = fault::check_providers(&self.config_dir).err();
+        if self.fault.is_some() {
+            return ReloadAction::Keep;
+        }
         match read_enabled(&self.config_dir, &self.known) {
             Err(err) => {
                 let line = format!("huddle-router: {err}");
@@ -120,20 +134,38 @@ impl ConfigWatch {
             return self.read.clone();
         }
         self.last = Some(now);
-        if let Err(fault) = fault::check_config(&self.path) {
-            self.read.fault = Some(fault);
-            return self.read.clone();
-        }
+        let file = match fault::read_config(&self.path) {
+            Ok(file) => file,
+            Err(fault) => {
+                self.read.fault = Some(fault);
+                return self.read.clone();
+            }
+        };
         self.read.fault = None;
+        let (raw_hosts, capture) = file.map_or_else(
+            || (Vec::new(), CaptureSettings::default()),
+            |file| (file.hosts, file.capture),
+        );
+        self.read.capture = capture;
         let mut error = None;
-        self.read.hosts = dashboard_hosts::read(&self.path).unwrap_or_else(|err| {
-            error = Some(format!("huddle-router: {err}"));
-            Vec::new()
-        });
-        match capture::read(&self.path) {
-            Ok(settings) => self.read.capture = settings,
-            Err(err) => error = Some(format!("huddle-router: {err}")),
+        let mut hosts = Vec::new();
+        for raw in &raw_hosts {
+            match dashboard_hosts::normalize(raw) {
+                Ok(host) => hosts.push(host),
+                Err(_) => {
+                    // The host's text stays out of the line, like every byte of the file.
+                    error = Some(format!(
+                        "huddle-router: {}: a [dashboard] host is not a bare host name",
+                        self.path.display()
+                    ));
+                    hosts.clear();
+                    break;
+                }
+            }
         }
+        hosts.sort();
+        hosts.dedup();
+        self.read.hosts = hosts;
         if let Some(line) = &error
             && self.last_error.as_ref() != Some(line)
         {
@@ -298,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_file_is_logged_once_per_distinct_error_and_keeps_the_lanes() {
+    fn s90_a_file_that_breaks_keeps_the_lanes_and_holds_its_fault() {
         let home = TempHome::new();
         let dir = home.root().join("router");
         let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
@@ -308,27 +340,45 @@ mod tests {
             watch.tick(&log),
             ReloadAction::Swap(vec!["zai".to_string()])
         );
-        write_providers(&dir, "providers = [");
+        write_providers(&dir, "providers = [\nFAKE-TOKEN-0000 = = 1\n");
         assert_eq!(watch.tick(&log), ReloadAction::Keep);
         assert_eq!(watch.tick(&log), ReloadAction::Keep);
-        let logged = lines.borrow().clone();
-        assert_eq!(logged.len(), 1, "one line, not one per poll: {logged:?}");
-        assert!(logged[0].contains("not valid providers.toml"), "{logged:?}");
+        let fault = watch.fault().expect("the fault");
+        assert_eq!(fault.file, "providers.toml");
+        assert!(lines.borrow().is_empty(), "the caller logs the fault");
+        write_providers(&dir, "providers = [\"zai\"]\n");
+        assert_eq!(
+            watch.tick(&log),
+            ReloadAction::Swap(vec!["zai".to_string()])
+        );
+        assert_eq!(watch.fault(), None);
     }
 
     #[test]
-    fn a_new_bad_error_is_logged_again_after_a_good_read() {
+    fn s90_a_file_broken_before_the_watch_starts_holds_its_fault() {
+        let home = TempHome::new();
+        let dir = home.root().join("router");
+        write_providers(&dir, "providers = [");
+        let watch = ProvidersWatch::new(dir, KNOWN.to_vec());
+        assert!(watch.fault().is_some());
+    }
+
+    #[test]
+    fn s90_an_empty_or_missing_file_is_no_fault_and_drops_the_lanes() {
         let home = TempHome::new();
         let dir = home.root().join("router");
         let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (lines, log) = logged();
-        write_providers(&dir, "providers = [");
-        watch.tick(&log);
+        let (_lines, log) = logged();
         write_providers(&dir, "providers = [\"zai\"]\n");
         watch.tick(&log);
-        write_providers(&dir, "providers = [");
+        write_providers(&dir, "");
+        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
+        assert_eq!(watch.fault(), None);
+        write_providers(&dir, "providers = [\"zai\"]\n");
         watch.tick(&log);
-        assert_eq!(lines.borrow().len(), 2);
+        fs::remove_file(providers_path(&dir)).expect("remove");
+        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
+        assert_eq!(watch.fault(), None);
     }
 
     fn write_config(path: &PathBuf, text: &str) {
@@ -428,16 +478,20 @@ mod tests {
         let (lines, log) = logged();
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
         assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
-        write_config(&path, "[dashboard]\nhosts = [\"a b\"]\n");
+        write_config(&path, "[dashboard]\nhosts = [\"secret marker\"]\n");
         assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
         assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
         let logged = lines.borrow().clone();
         assert_eq!(logged.len(), 1, "one line, not one per poll: {logged:?}");
         assert!(logged[0].starts_with("huddle-router: "), "{logged:?}");
         assert!(logged[0].contains("config.toml"), "{logged:?}");
+        assert!(
+            !logged[0].contains("secret marker"),
+            "no text of the file: {logged:?}"
+        );
         write_config(&path, "[dashboard]\nhosts = []\n");
         watch.tick(&log);
-        write_config(&path, "[dashboard]\nhosts = [\"a b\"]\n");
+        write_config(&path, "[dashboard]\nhosts = [\"secret marker\"]\n");
         watch.tick(&log);
         assert_eq!(
             lines.borrow().len(),

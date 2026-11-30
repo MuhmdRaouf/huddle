@@ -70,7 +70,7 @@ Inside Claude Code the plugin's commands run the words for you. The launcher ans
 | Path | What writes it | Who reads it |
 |---|---|---|
 | `~/.config/huddle/config.toml` | `setup --install` writes the commented defaults once; `add-dashboard-host` and `remove-dashboard-host` edit `dashboard.hosts` in place, keeping your comments; `capture` sets `[capture] enabled`; you edit `[history] keep_days` (90 by default), `[router] http2` (`true` by default: HTTP/2 to Anthropic when it offers it; `false` keeps HTTP/1.1; read at router start) and `[capture] keep_days` (7) and `max_mb` (2048). A file that does not parse never stops the router (see Troubleshooting) | The daemon |
-| `~/.config/huddle/providers.toml` | `provider <p> setup` and `remove`: the enabled providers, edited in place | The daemon, re-read every 2 s |
+| `~/.config/huddle/providers.toml` | `provider <p> setup` and `remove`: the enabled providers, edited in place | The daemon, re-read every 2 s; a file that does not parse never stops the router (see Troubleshooting) |
 | `~/.config/huddle/harnesses.toml` | You: one entry per extra CLI | `setup`, `run`, `status`, the driver |
 | `~/.local/share/huddle/bin/` | The launcher on `/huddle:setup`: `huddle-<version>` and the `huddle` link to it | Every word and hook |
 | `~/.local/bin/huddle` | `setup --install`: a link to `~/.local/share/huddle/bin/huddle`; it never replaces a file that is not its own link | Your terminal's `PATH`; `uninstall` removes it |
@@ -124,6 +124,7 @@ Lifecycle lines say why the router changed: `start v0.0.6 pid=91414 port=4835 by
 
 - **The router will not start.** `huddle router status` prints the start command and the log path; `~/.local/state/huddle/router.log` names the failure.
 - **`config.toml` does not parse.** The router still starts and serves Claude models. Started on the broken file, it serves no provider model (each such request gets a 400 naming `config.toml`), captures nothing, trusts no dashboard host and deletes nothing. A file that breaks while the router runs keeps the router's last good settings and stops every prune. `router.log` names the file with the line and column once, never its text. Fix the file: the router takes it within 2 s, with no restart.
+- **`providers.toml` does not parse.** `huddle router start` and the session-start hook still start the router, and `router start` prints one line naming the file with the line and column. A router started on the broken file serves Claude models only: a provider model gets a 400 naming `providers.toml`. A file that breaks while the router runs keeps the lanes it had. `/huddle:<p>:setup` and `/huddle:<p>:remove` refuse the broken file with the same line and leave it as it is. An empty or missing file is not broken: it enables no provider. Fix the file: the router takes it within 2 s, with no restart.
 - **Requests fail with 407 or 502.** The settings patch is gone or stale. `huddle router status` names the missing part in its `wiring:` line; run `/huddle:setup` again.
 - **A key is refused.** The report names the status the provider sent. Check the key at the provider's key page and run `/huddle:<p>:setup` again; the stored key stays as it was.
 - **`huddle` is not found.** Put `~/.local/bin` on your `PATH`, or run `~/.local/share/huddle/bin/huddle`.

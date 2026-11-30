@@ -18,7 +18,7 @@ use huddle_config::capture::CaptureSettings;
 use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
-use huddle_config::fault::CONFIG_FILE;
+use huddle_config::fault;
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
@@ -45,7 +45,7 @@ use huddle_setup::model_pick::{PickState, apply_pick, checked_ids};
 use tokio::sync::{mpsc, watch};
 
 use crate::capture_boot;
-use crate::config_state::{Change, ConfigState};
+use crate::config_state::{self, Change, ConfigState, FileFaults};
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
 use crate::history_upkeep::{self, FillPlan};
@@ -492,14 +492,22 @@ async fn engine(
         watches,
         enabled: initial_enabled,
         config,
+        providers_fault,
     } = first;
     // A config.toml that does not parse at start puts the router in reduced mode: Claude models
-    // only, no capture, no dashboard host, nothing deleted, until the file parses.
-    let config_state = Arc::new(ConfigState::at_start(config.fault.clone()));
-    if let Some(broken) = config_state.broken() {
+    // only, no capture, no dashboard host, nothing deleted, until the file parses. A
+    // providers.toml that does not parse at start serves Claude models only until it parses.
+    let faults = Arc::new(FileFaults {
+        config: ConfigState::at_start(config.fault.clone()),
+        providers: ConfigState::at_start(providers_fault),
+    });
+    for broken in [faults.config.broken(), faults.providers.broken()]
+        .into_iter()
+        .flatten()
+    {
         log(broken.log_line());
     }
-    let initial_enabled = if config_state.reduced() {
+    let initial_enabled = if faults.held_by().is_some() {
         Vec::new()
     } else {
         initial_enabled
@@ -610,8 +618,8 @@ async fn engine(
     if let Some(boot) = boot {
         router.set_capture_boot(boot);
     }
-    if config_state.reduced() {
-        router.hold_lanes(CONFIG_FILE);
+    if let Some(file) = faults.held_by() {
+        router.hold_lanes(file);
     }
     let _ = key_source.set(Arc::downgrade(&router));
     router.set_capture_sink(recorder);
@@ -687,7 +695,7 @@ async fn engine(
     let tunnels = router.tunnels();
     // Serving has started: the scan for unused text parts runs beside it and never delays it.
     // A config.toml that does not parse says nothing about what to keep, so nothing is scanned.
-    if config_state.deletes_allowed() {
+    if faults.config.deletes_allowed() {
         tokio::spawn(scan_text_at_start(
             paths.clone(),
             capture_now.settings(),
@@ -786,7 +794,7 @@ async fn engine(
                     reload_watches: &reload_watches,
                     dashboard_hosts_now: &dashboard_hosts_now,
                     capture_now: &capture_now,
-                    config_state: &config_state,
+                    faults: &faults,
                     router: &router,
                     fds: &fds,
                     rss_watch: &mut rss_watch,
@@ -808,7 +816,7 @@ async fn engine(
                     last_wide = Some(now);
                 }
             }
-            _ = text_timer.tick() => prune_text(&paths, &capture_now, &config_state, &log).await,
+            _ = text_timer.tick() => prune_text(&paths, &capture_now, &faults.config, &log).await,
         }
     }
     taker.abort();
@@ -1189,7 +1197,7 @@ struct Jobs<'a> {
     reload_watches: &'a Arc<Mutex<Watches>>,
     dashboard_hosts_now: &'a RwLock<Vec<String>>,
     capture_now: &'a CaptureState,
-    config_state: &'a ConfigState,
+    faults: &'a FileFaults,
     router: &'a Arc<Router>,
     fds: &'a Arc<FdGauge>,
     rss_watch: &'a mut RssWatch,
@@ -1212,7 +1220,7 @@ impl Runner for Jobs<'_> {
                     self.reload_watches,
                     self.dashboard_hosts_now,
                     self.capture_now,
-                    self.config_state,
+                    self.faults,
                     self.router,
                     self.paths,
                     self.log,
@@ -1234,7 +1242,7 @@ impl Runner for Jobs<'_> {
             Job::Prune => {
                 prune_history(
                     self.paths,
-                    self.config_state,
+                    &self.faults.config,
                     self.log,
                     self.stop.clone(),
                     self.leaving.clone(),
@@ -1253,6 +1261,8 @@ struct FirstReads {
     watches: Watches,
     enabled: Vec<String>,
     config: ConfigRead,
+    /// Set when providers.toml does not parse.
+    providers_fault: Option<huddle_config::fault::Fault>,
 }
 
 /// The watches and their first answers. The providers baseline is taken before the first read:
@@ -1260,12 +1270,13 @@ struct FirstReads {
 /// tick swaps instead of missing it. Blocking: it stats and reads files.
 fn first_reads(config_dir: &Path, paths: &Paths, log: &Logger) -> FirstReads {
     let providers_watch = ProvidersWatch::new(config_dir.to_path_buf(), provider_ids().to_vec());
-    let enabled = match read_enabled(config_dir, &provider_ids()) {
-        Ok(names) => names,
-        Err(error) => {
+    let providers_fault = providers_watch.fault();
+    let enabled = match providers_fault {
+        Some(_) => Vec::new(),
+        None => read_enabled(config_dir, &provider_ids()).unwrap_or_else(|error| {
             log(format!("huddle-router: {error}"));
             Vec::new()
-        }
+        }),
     };
     let mut config_watch = ConfigWatch::new(dashboard_hosts::config_path(paths));
     let config = config_watch.tick(&**log);
@@ -1273,6 +1284,7 @@ fn first_reads(config_dir: &Path, paths: &Paths, log: &Logger) -> FirstReads {
         watches: (providers_watch, config_watch),
         enabled,
         config,
+        providers_fault,
     }
 }
 
@@ -1288,13 +1300,13 @@ fn apply_capture(state: &CaptureState, settings: CaptureSettings, log: &Logger) 
 
 /// One reload of the provider, dashboard-host and capture settings, read off the async runtime,
 /// then applied. While config.toml does not parse, the hosts and capture of the last good read
-/// stay, and a router in reduced mode keeps its lanes held until the file parses; then it reads
-/// providers.toml and builds its lanes.
+/// stay; while providers.toml does not parse, the lanes stay. A file the router started on broken
+/// holds every lane until it parses; then the router reads providers.toml and builds its lanes.
 async fn reload_tick(
     watches: &Arc<Mutex<Watches>>,
     dashboard_hosts_now: &RwLock<Vec<String>>,
     capture_now: &CaptureState,
-    config_state: &ConfigState,
+    faults: &FileFaults,
     router: &Arc<Router>,
     paths: &Paths,
     log: &Logger,
@@ -1307,39 +1319,49 @@ async fn reload_tick(
             let (providers, config) = &mut *watches;
             let config = config.tick(&*log);
             let action = providers.tick(&*log);
-            (config, action)
+            (config, action, providers.fault())
         }
     })
     .await;
-    let (config, action) = match polled {
+    let (config, action, providers_fault) = match polled {
         Ok(answer) => answer,
         Err(error) => {
             log(format!("huddle-router: reload poll: {error}"));
             return;
         }
     };
-    let action = match config_state.apply(config.fault) {
-        Change::Same => action,
-        Change::Broke(broken) => {
-            log(broken.log_line());
-            action
+    let held_before = faults.held_by();
+    let config_change = faults.config.apply(config.fault);
+    let mut providers_change = faults.providers.apply(providers_fault);
+    // A providers.toml that breaks while the lanes are held has no last good lanes to keep: it
+    // holds them itself, so fixing config.toml never lets a provider model reach Anthropic.
+    if held_before.is_some() {
+        faults.providers.reduce();
+        if let Change::Broke(broken) = &mut providers_change {
+            broken.mode = config_state::Mode::Reduced;
         }
-        Change::Fixed { left_reduced } => {
-            log(format!("huddle-router: {CONFIG_FILE} parses again"));
-            if left_reduced {
-                ReloadAction::Swap(enabled_now(paths.config_dir.clone(), log).await)
-            } else {
-                action
-            }
+    }
+    for change in [config_change, providers_change] {
+        match change {
+            Change::Same => {}
+            Change::Broke(broken) => log(broken.log_line()),
+            Change::Fixed { file, .. } => log(format!("huddle-router: {file} parses again")),
         }
-    };
+    }
     apply_capture(capture_now, config.capture, log);
     *dashboard_hosts_now
         .write()
         .unwrap_or_else(|e| e.into_inner()) = config.hosts;
-    if config_state.reduced() {
-        return;
-    }
+    let action = match (held_before, faults.held_by()) {
+        (_, Some(file)) => {
+            if held_before != Some(file) {
+                router.hold_lanes(file);
+            }
+            return;
+        }
+        (Some(_), None) => ReloadAction::Swap(enabled_now(paths.config_dir.clone(), log).await),
+        (None, None) => action,
+    };
     if let ReloadAction::Swap(names) = action {
         router.reload(&names);
         if names.is_empty() {
@@ -1422,16 +1444,24 @@ async fn prune_history(
 
 /// The start's one scan of the captured text for parts no text uses, then one prune under
 /// `settings`, in order in one task off the async runtime, so the two never race for the write
-/// lock. Each failure is one log line; a missing store is skipped.
+/// lock. Each failure is one log line; a missing store is skipped. Each step checks config.toml
+/// again right before it deletes, so a file that broke since the last poll stops it.
 async fn scan_text_at_start(paths: Paths, settings: CaptureSettings, log: Logger) {
     let path = huddle_history::text_path(&paths.state_dir);
+    let config = dashboard_hosts::config_path(&paths);
     let now = now_ms();
     let task_log = Arc::clone(&log);
     let done = tokio::task::spawn_blocking(move || {
+        if fault::check_config(&config).is_err() {
+            return;
+        }
         match text_upkeep::start_scan(&path) {
             Ok(Some(line)) => task_log(line),
             Ok(None) => {}
             Err(error) => task_log(format!("huddle-router: text start scan: {error}")),
+        }
+        if fault::check_config(&config).is_err() {
+            return;
         }
         match text_upkeep::prune_once(&path, settings, now) {
             Ok(Some(line)) => task_log(line),
@@ -1447,7 +1477,8 @@ async fn scan_text_at_start(paths: Paths, settings: CaptureSettings, log: Logger
 
 /// One prune of the captured text, off the async runtime, under the current `[capture]`
 /// settings. A failure is one log line; a missing store is skipped, and so is every prune while
-/// config.toml does not parse.
+/// config.toml does not parse: the task checks the file again right before it deletes, so a
+/// file that broke since the last poll stops it too.
 async fn prune_text(
     paths: &Paths,
     capture_now: &CaptureState,
@@ -1458,10 +1489,16 @@ async fn prune_text(
         return;
     }
     let path = huddle_history::text_path(&paths.state_dir);
+    let config = dashboard_hosts::config_path(paths);
     let settings = capture_now.settings();
     let now = now_ms();
-    let pruned =
-        tokio::task::spawn_blocking(move || text_upkeep::prune_once(&path, settings, now)).await;
+    let pruned = tokio::task::spawn_blocking(move || {
+        if fault::check_config(&config).is_err() {
+            return Ok(None);
+        }
+        text_upkeep::prune_once(&path, settings, now)
+    })
+    .await;
     match pruned {
         Ok(Ok(Some(line))) => log(line),
         Ok(Ok(None)) => {}
@@ -1650,7 +1687,7 @@ mod tests {
         // The file broke while the router ran: the settings of the last good read stay.
         let state = ConfigState::at_start(None);
         state.apply(Some(Fault {
-            file: CONFIG_FILE,
+            file: fault::CONFIG_FILE,
             position: None,
         }));
         let capture = CaptureState::default();
@@ -1669,6 +1706,41 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
             .expect("count");
         assert_eq!(rows, 1, "the old history row stayed");
+        let store = TextStore::open_read(&text).expect("open");
+        assert!(store.get(1).expect("get").is_some(), "the old text stayed");
+    }
+
+    #[tokio::test]
+    async fn s90_a_text_prune_checks_config_toml_again_before_it_deletes() {
+        use huddle_history::{StoredPart, StoredText, TextStore, text_path};
+        let home = TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        let text = text_path(&paths.state_dir);
+        TextStore::open(&text)
+            .expect("open")
+            .put(&StoredText {
+                capture: 1,
+                at_ms: now_ms() - 30 * 86_400_000,
+                messages: vec![[1; 32]],
+                parts: vec![([1; 32], StoredPart::plain(b"old".to_vec()))],
+                ..StoredText::default()
+            })
+            .expect("put");
+        // The file broke after the last poll: the state still says it parses.
+        let config = dashboard_hosts::config_path(&paths);
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&config, "[capture]\nkeep_days = = 1\n").expect("write");
+        let settings = CaptureSettings {
+            enabled: true,
+            keep_days: 1,
+            max_mb: 1,
+        };
+        let capture = CaptureState::default();
+        capture.apply(settings);
+        let log: Logger = Arc::new(|_| {});
+        scan_text_at_start(paths.clone(), settings, Arc::clone(&log)).await;
+        prune_text(&paths, &capture, &ConfigState::default(), &log).await;
         let store = TextStore::open_read(&text).expect("open");
         assert!(store.get(1).expect("get").is_some(), "the old text stayed");
     }

@@ -1498,3 +1498,30 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   Claude models only: no provider lane, no capture, no dashboard host. A file that breaks while
   the router runs keeps the last good settings. In both cases no prune deletes anything until the
   file parses, and the log names the file and position, never its text.
+
+## 2026-11-30, a broken providers.toml kept the router down after a reboot
+
+- **What happened:** a review found that `huddle router start` refused to spawn the router when
+  `providers.toml` did not parse. The session-start hook starts the router with its output
+  thrown away, so after a reboot the router stayed down without a word, and every Claude Code
+  request failed, Claude models included.
+- **Cause:** the start word read `providers.toml` itself and turned a parse error into a refusal,
+  although the daemon already served with no lane when the same file broke while it ran.
+- **Guard:** crates/huddle/tests/s90_broken_providers.rs:s90_a_broken_providers_file_does_not_stop_the_start,
+  crates/huddle-daemon/tests/start_probe.rs:s90_a_malformed_providers_file_still_spawns_the_router,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s90_a_running_router_keeps_its_lanes_when_the_file_breaks,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s90_fixing_a_broken_providers_file_brings_the_lanes_back,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s90_lanes_stay_off_in_reduced_mode_when_providers_change,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s90_fixing_config_keeps_the_providers_hold,
+  crates/huddle-config/tests/providers_file.rs:s90_no_providers_error_holds_the_files_text,
+  crates/huddle-config/tests/providers_file.rs:s90_a_writer_refuses_a_providers_file_that_does_not_parse_and_keeps_its_bytes,
+  crates/huddle-daemon/src/serve.rs:s90_a_text_prune_checks_config_toml_again_before_it_deletes
+- **Rule:** no settings file stops the router from starting. A `providers.toml` that does not
+  parse gets the same rule as `config.toml`: a router started on it serves Claude models only, and
+  one whose file breaks while it runs keeps its lanes. A `providers.toml` that breaks while the
+  lanes are held keeps them held, so fixing `config.toml` never lets a provider model reach
+  Anthropic. Setup and remove refuse a broken file and leave its bytes as they are. Every
+  providers.toml error is built from the parser's line and column, never its message. An empty
+  or missing file is valid and enables no provider. Each file is read once per check, and that read feeds every reader, so no
+  parser message that quotes the file reaches a line. A text prune checks `config.toml` again in
+  its own task right before it deletes.

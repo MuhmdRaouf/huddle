@@ -551,7 +551,8 @@ panic, so the router's request paths never panic.
    socket is not retried by the router: the client gets the cut and retries.
 
 The daemon re-reads `~/.config/huddle/providers.toml` every 2 s, so
-adding or removing a provider needs no restart. A binary update, or a memory
+adding or removing a provider needs no restart. A file that does not parse never
+stops the router: see Troubleshooting. A binary update, or a memory
 footprint past 1 GiB, hands the socket to a new process while the requests in flight
 drain: the old router closes idle connections at once and exits after the last
 request ends, or after 10 minutes.
@@ -615,6 +616,7 @@ Files huddle writes on your machine:
 
 - **The router will not start.** `huddle router status` prints the start command and the log path; `~/.local/state/huddle/router.log` names the failure.
 - **`config.toml` does not parse.** The router still starts and serves Claude models. Started on the broken file, it serves no provider model (each such request gets a 400 naming `config.toml`), captures nothing, trusts no dashboard host and deletes nothing. A file that breaks while the router runs keeps the router's last good settings and stops every prune. `router.log` names the file with the line and column once, never its text. Fix the file: the router takes it within 2 s, with no restart.
+- **`providers.toml` does not parse.** `huddle router start` and the session-start hook still start the router, and `router start` prints one line naming the file with the line and column. A router started on the broken file serves Claude models only: a provider model gets a 400 naming `providers.toml`. A file that breaks while the router runs keeps the lanes it had. `/huddle:<p>:setup` and `/huddle:<p>:remove` refuse the broken file with the same line and leave it as it is. An empty or missing file is not broken: it enables no provider. Fix the file: the router takes it within 2 s, with no restart.
 - **The router crashed.** `huddle router status` shows `parent pid`, `worker pid` and `restarts`; a crashed worker comes back on its own within a second (status reads `restarting` until it answers) and `huddle router log` names how it ended (`worker exited (signal 9), restarted in 0 ms`). `huddle router stop` ends both.
 - **Requests fail with 407 or 502.** `huddle router status` names the missing part in its `wiring:` line; run `/huddle:setup` again.
 - **A key is refused.** Setup names the status the provider sent. Check the key at the provider's key page, then run `/huddle:<p>:setup` again; the stored key stays as it was.
