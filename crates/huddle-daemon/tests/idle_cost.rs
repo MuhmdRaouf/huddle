@@ -46,6 +46,7 @@ async fn an_idle_daemon_costs_under_half_a_percent_of_one_core() {
         signal: Arc::default(),
         log: Arc::new(|_| {}),
         output: None,
+        executable: std::env::current_exe().ok(),
     };
     let task = tokio::spawn(run(options, stop_rx));
     tokio::time::sleep(Duration::from_secs(1)).await;

@@ -193,6 +193,10 @@ pub struct ServeOptions {
     /// Where the daemon's stdout and stderr lines go once the router's logger exists; `None`
     /// when nothing is captured.
     pub output: Option<crate::output::Sink>,
+    /// The executable this process runs, resolved through symlinks by the caller; `None` when
+    /// the system would not name it. A supervisor starts its workers from it, and a takeover
+    /// and the MCP tools report it.
+    pub executable: Option<PathBuf>,
 }
 
 /// How one run ended.
@@ -215,6 +219,8 @@ pub enum ServeError {
     BadAnthropicUrl(String),
     /// A worker started without the socket its parent passes.
     Worker(String),
+    /// The first read of the config files did not finish (the runtime is shutting down).
+    FirstRead(String),
 }
 
 impl fmt::Display for ServeError {
@@ -227,6 +233,7 @@ impl fmt::Display for ServeError {
                 )
             }
             ServeError::BadAnthropicUrl(text) | ServeError::Worker(text) => write!(f, "{text}"),
+            ServeError::FirstRead(text) => write!(f, "huddle-router: first config read: {text}"),
         }
     }
 }
@@ -426,6 +433,7 @@ async fn engine(
         signal,
         log,
         output,
+        executable,
         ..
     } = options;
     let Acquired {
@@ -470,27 +478,26 @@ async fn engine(
         }
     };
 
-    // The baseline is taken before the first read: a provider enabled while the daemon starts
-    // changes the file after this snapshot, so the first tick swaps instead of missing it.
-    let providers_watch = ProvidersWatch::new(config_dir.clone(), provider_ids().to_vec());
-    let initial_enabled = match read_enabled(&config_dir, &provider_ids()) {
-        Ok(names) => names,
-        Err(error) => {
-            log(format!("huddle-router: {error}"));
-            Vec::new()
-        }
-    };
-
-    let mut hosts_watch = DashboardHostsWatch::new(dashboard_hosts::config_path(&paths));
-    let dashboard_hosts_now = Arc::new(RwLock::new(hosts_watch.tick(&*log)));
-    // Every later poll stats and reads files, so the watches live where a blocking thread can
-    // take them; the loop below only applies their answer.
-    let mut capture_watch = CaptureWatch::new(dashboard_hosts::config_path(&paths));
+    // The first reads stat and read files, like every later poll, so they run on a blocking
+    // thread too; the watches then live where a blocking thread can take them, and the loop
+    // below only applies their answer.
+    let first = tokio::task::spawn_blocking({
+        let (config_dir, paths, log) = (config_dir.clone(), paths.clone(), Arc::clone(&log));
+        move || first_reads(&config_dir, &paths, &log)
+    })
+    .await
+    .map_err(|error| ServeError::FirstRead(error.to_string()))?;
+    let FirstReads {
+        watches,
+        enabled: initial_enabled,
+        hosts,
+        capture,
+    } = first;
+    let dashboard_hosts_now = Arc::new(RwLock::new(hosts));
     let capture_now = Arc::new(CaptureState::default());
-    apply_capture(&capture_now, capture_watch.tick(&*log), &log);
-    let reload_watches = Arc::new(Mutex::new((providers_watch, hosts_watch, capture_watch)));
+    apply_capture(&capture_now, capture, &log);
+    let reload_watches = Arc::new(Mutex::new(watches));
 
-    let executable = executable_resolved();
     let mut dashboard = feed::start(
         version.clone(),
         cleaned.clone(),
@@ -1065,13 +1072,6 @@ fn feed_sources() -> FeedSources {
     }
 }
 
-/// The executable this process runs, resolved through symlinks; `None` when the system will not
-/// name it.
-fn executable_resolved() -> Option<PathBuf> {
-    let path = std::env::current_exe().ok()?;
-    Some(path.canonicalize().unwrap_or(path))
-}
-
 /// Writes the record: the pid to signal, the port to talk to, the binary that serves, when it
 /// came up and the worker pid (0 when the daemon serves itself). A failure is logged and the router serves on.
 /// What the record says about the worker under a supervising parent.
@@ -1195,6 +1195,38 @@ impl Runner for Jobs<'_> {
 
 /// The files the reload poll watches: providers, dashboard hosts and capture.
 type Watches = (ProvidersWatch, DashboardHostsWatch, CaptureWatch);
+
+/// What the daemon reads from its config files before it serves.
+struct FirstReads {
+    watches: Watches,
+    enabled: Vec<String>,
+    hosts: Vec<String>,
+    capture: CaptureSettings,
+}
+
+/// The watches and their first answers. The providers baseline is taken before the first read:
+/// a provider enabled while the daemon starts changes the file after this snapshot, so the first
+/// tick swaps instead of missing it. Blocking: it stats and reads files.
+fn first_reads(config_dir: &Path, paths: &Paths, log: &Logger) -> FirstReads {
+    let providers_watch = ProvidersWatch::new(config_dir.to_path_buf(), provider_ids().to_vec());
+    let enabled = match read_enabled(config_dir, &provider_ids()) {
+        Ok(names) => names,
+        Err(error) => {
+            log(format!("huddle-router: {error}"));
+            Vec::new()
+        }
+    };
+    let mut hosts_watch = DashboardHostsWatch::new(dashboard_hosts::config_path(paths));
+    let hosts = hosts_watch.tick(&**log);
+    let mut capture_watch = CaptureWatch::new(dashboard_hosts::config_path(paths));
+    let capture = capture_watch.tick(&**log);
+    FirstReads {
+        watches: (providers_watch, hosts_watch, capture_watch),
+        enabled,
+        hosts,
+        capture,
+    }
+}
 
 /// Applies one poll of `[capture]`: stores it and logs a flip of the flag.
 fn apply_capture(state: &CaptureState, settings: CaptureSettings, log: &Logger) {

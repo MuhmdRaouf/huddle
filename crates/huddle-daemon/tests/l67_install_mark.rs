@@ -33,6 +33,7 @@ fn options(home: &TempHome, mark: PathBuf, port: u16) -> (ServeOptions, Arc<Mute
         signal: Arc::default(),
         log: Arc::new(move |line| sink.lock().expect("lines").push(line)),
         output: None,
+        executable: std::env::current_exe().ok(),
     };
     (opts, lines)
 }

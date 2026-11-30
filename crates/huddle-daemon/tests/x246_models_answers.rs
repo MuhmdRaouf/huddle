@@ -59,6 +59,7 @@ impl Daemon {
             signal: Arc::default(),
             log: Arc::new(move |line| sink.lock().expect("lines").push(line)),
             output: None,
+            executable: std::env::current_exe().ok(),
         };
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(run(options, stop_rx));

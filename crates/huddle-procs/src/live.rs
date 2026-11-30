@@ -78,21 +78,15 @@ pub fn process_alive(pid: u32, start_token: &str) -> bool {
 }
 
 /// The binary path a driver should run: the installed `huddle` link when it
-/// points at an executable file, else this process's own executable, else the
-/// raw argv path.
-pub fn live_executable(bin_dir: &Path) -> PathBuf {
+/// points at an executable file, else `own`, the executable the caller runs as.
+pub fn live_executable(bin_dir: &Path, own: &Path) -> PathBuf {
     let installed = bin_dir.join("huddle");
     if let Ok(real) = fs::canonicalize(&installed)
         && is_executable_file(&real)
     {
         return real;
     }
-    if let Ok(exe) = std::env::current_exe()
-        && is_executable_file(&exe)
-    {
-        return exe;
-    }
-    PathBuf::from(std::env::args().next().unwrap_or_default())
+    own.to_path_buf()
 }
 
 fn is_executable_file(path: &Path) -> bool {

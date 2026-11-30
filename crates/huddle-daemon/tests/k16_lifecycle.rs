@@ -31,6 +31,7 @@ fn options(home: &TempHome, port: u16, takeover: bool, by: &str) -> (ServeOption
         signal: Arc::default(),
         log: Arc::new(move |l| sink.lock().expect("lines").push(l)),
         output: None,
+        executable: std::env::current_exe().ok(),
     };
     (opts, lines)
 }

@@ -39,6 +39,7 @@ fn options(
         signal: Arc::default(),
         log: Arc::new(move |l| sink.lock().expect("lines").push(l)),
         output: None,
+        executable: std::env::current_exe().ok(),
     };
     (opts, lines)
 }

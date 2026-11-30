@@ -86,6 +86,9 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         signal: Arc::clone(&signal),
         log: Arc::clone(&log),
         output,
+        executable: std::env::current_exe()
+            .map(|path| path.canonicalize().unwrap_or(path))
+            .ok(),
     };
     let runtime = match build_runtime(worker) {
         Ok(runtime) => runtime,

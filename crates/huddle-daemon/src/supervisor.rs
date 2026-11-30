@@ -163,12 +163,10 @@ pub async fn run(
         version,
         signal,
         log,
+        executable,
         ..
     } = options;
     let port = held.listener.local_addr().map_or(port, |addr| addr.port());
-    let executable = std::env::current_exe()
-        .map(|path| path.canonicalize().unwrap_or(path))
-        .ok();
     let record_path = paths.run_dir.join(RECORD_FILE);
     let (handed_tx, mut handed_rx) = mpsc::unbounded_channel::<u32>();
     let handover = serve_handover(
@@ -454,6 +452,35 @@ fn spawn_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s28_the_daemon_reads_no_process_environment_and_no_file_on_its_engine() {
+        for (file, text) in [
+            ("serve.rs", include_str!("serve.rs")),
+            ("supervisor.rs", include_str!("supervisor.rs")),
+        ] {
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            assert!(
+                !code.contains("std::env::"),
+                "{file} reads the process environment"
+            );
+        }
+        let serve = include_str!("serve.rs");
+        let start = serve.find("async fn engine(").expect("engine");
+        let engine = &serve[start..];
+        let engine = &engine[..engine.find("\n}\n").expect("end of engine")];
+        for call in [
+            "ProvidersWatch::new(",
+            "read_enabled(",
+            "hosts_watch.tick(",
+            "capture_watch.tick(",
+        ] {
+            assert!(
+                !engine.contains(call),
+                "engine calls {call} on its async task"
+            );
+        }
+    }
 
     #[test]
     fn s25_the_daemon_control_paths_start_no_bare_thread() {

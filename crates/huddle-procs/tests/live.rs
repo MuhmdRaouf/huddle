@@ -2,6 +2,7 @@ use huddle_procs::live::{is_alive, live_executable, process_alive, start_token};
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
@@ -78,19 +79,26 @@ fn live_executable_prefers_the_installed_link() {
     fs::set_permissions(&versioned, fs::Permissions::from_mode(0o755)).expect("chmod");
     symlink(&versioned, root.join("huddle")).expect("link");
     assert_eq!(
-        fs::canonicalize(live_executable(&root)).expect("real"),
+        fs::canonicalize(live_executable(&root, Path::new("/bin/sh"))).expect("real"),
         fs::canonicalize(&versioned).expect("real")
     );
 }
 
 #[test]
-fn live_executable_falls_back_to_this_binary() {
+fn live_executable_falls_back_to_the_callers_binary() {
     let home = TempHome::new();
     let empty = home.root().join("no-link");
     fs::create_dir_all(&empty).expect("dir");
-    let picked = live_executable(&empty);
-    assert_eq!(
-        fs::canonicalize(&picked).ok(),
-        fs::canonicalize(std::env::current_exe().expect("exe")).ok()
+    let own = std::env::current_exe().expect("exe");
+    assert_eq!(live_executable(&empty, &own), own);
+}
+
+#[test]
+fn s28_live_executable_reads_no_process_environment() {
+    let text = include_str!("../src/live.rs");
+    let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+    assert!(
+        !code.contains("std::env::"),
+        "live.rs reads the process environment"
     );
 }
