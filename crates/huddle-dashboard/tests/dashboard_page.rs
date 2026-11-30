@@ -124,7 +124,7 @@ fn reads_every_key_of_the_state_contract() {
 
 #[test]
 fn polls_the_state_at_the_chosen_interval() {
-    assert!(PAGE.contains("fetch(stateUrl()"));
+    assert!(PAGE.contains("timedJson(stateUrl(),STATE_WAIT"));
     assert!(PAGE.contains("'/huddle-router/state'"));
     assert!(PAGE.contains("state:getState"));
 }
@@ -304,7 +304,8 @@ fn t9_fetches_30_day_totals_by_session_and_project_and_a_trend_per_sheet() {
         .expect("refreshHistory");
     assert!(timer[..300].contains("loadTotals()"));
     assert_eq!(
-        PAGE.matches("fetch(u,{cache:'no-store'})").count(),
+        PAGE.matches("fetch(u,{cache:'no-store',signal:c.signal})")
+            .count(),
         1,
         "one shared fetch helper"
     );

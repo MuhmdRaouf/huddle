@@ -384,7 +384,12 @@ const clampNote=d=>d&&d.clamped_from_ms?`<div class="legendrow">Showing from ${w
 const rangeStatus=()=>liveRange()?'':HIST.err?`<div class="legendrow badc">Could not load history. Showing the last data.</div>`:HIST.bk?clampNote(HIST.bk):`<div class="legendrow">${checking()}</div>`;
 /* one request per endpoint in flight: a second ask for the same URL shares the first answer */
 const HFLY=new Map();
-const hget=u=>{if(HFLY.has(u))return HFLY.get(u);const p=fetch(u,{cache:'no-store'}).then(x=>{if(!x.ok)throw new Error(String(x.status));return x.json()}).finally(()=>HFLY.delete(u));HFLY.set(u,p);return p};
+/* a request that gets no answer gives up: the state after 10 s, a history view after 30 s */
+const STATE_WAIT=1e4,HIST_WAIT=3e4;
+/* fetches u and reads its JSON, aborting after ms; ok refuses a non-2xx answer */
+const timedJson=(u,ms,ok)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
+ return fetch(u,{cache:'no-store',signal:c.signal}).then(x=>{if(ok&&!x.ok)throw new Error(String(x.status));return x.json()}).finally(()=>clearTimeout(t))};
+const hget=u=>{if(HFLY.has(u))return HFLY.get(u);const p=timedJson(u,HIST_WAIT,true).finally(()=>HFLY.delete(u));HFLY.set(u,p);return p};
 function loadHistory(){if(liveRange())return;const get=hget;
  const q=rangeQuery();
  Promise.all([get('/huddle-router/history?view=buckets&'+rangeQuery()),get('/huddle-router/history?view=totals&by=model&'+rangeQuery())]).then(([bk,tot])=>{if(rangeQuery()!==q)return;
@@ -715,7 +720,7 @@ const RECENT_PAGES=['requests','errors','agents','router'];
 const wantRecent=()=>RECENT_PAGES.includes(page)||!!DR;
 function stateUrl(){const q=[wantRecent()?ringQuery():'recent=0',page==='harnesses'?'harnesses=fresh':''].filter(Boolean);return '/huddle-router/state'+(q.length?'?'+q.join('&'):'')}
 let HAVE_RECENT=false,STREAM_FULL=false;
-function getState(){if(document.visibilityState==='hidden')return;return fetch(stateUrl(),{cache:'no-store'}).then(r=>r.json()).then(s=>onSnapshot(ringIn(s)),()=>{LOST=true;update(SNAP)})}
+function getState(){if(document.visibilityState==='hidden')return;return timedJson(stateUrl(),STATE_WAIT,false).then(s=>onSnapshot(ringIn(s)),()=>{LOST=true;update(SNAP)})}
 /* ---------- refresh: one clock for the live snapshot and the history panels ---------- */
 /* rf:start */
 const RF_CHOICES=[['off','Off',0],['rt','Realtime',1e3],['1s','1s',1e3],['5s','5s',5e3],['10s','10s',1e4],['30s','30s',3e4],['1m','1m',6e4],['5m','5m',3e5],['15m','15m',9e5],['30m','30m',18e5],['1h','1h',36e5]].map(([k,t,ms])=>({k,t,ms}));
