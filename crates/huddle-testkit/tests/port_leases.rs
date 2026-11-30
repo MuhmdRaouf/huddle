@@ -157,3 +157,17 @@ fn x255_a_leased_port_binds_while_other_threads_spawn_children() {
         "leased ports another process held: {busy:?}"
     );
 }
+
+// A lease folder that cannot be made is an error, never a lease nobody else can see.
+#[test]
+fn s55_a_lease_folder_that_cannot_be_made_is_an_error() {
+    let home = TempHome::new();
+    let blocker = home.root().join("not-a-folder");
+    fs::write(&blocker, "a file where the lease folder should be").unwrap();
+    let dir = blocker.join("leases");
+
+    let taken = ports::take_in(&dir, FIRST);
+
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(ports::free_in(&dir, FIRST, LAST).is_err());
+}

@@ -230,9 +230,8 @@ unsafe fn errno() -> *mut libc::c_int {
 // Answers whether the caller holds `port` now.
 fn take_lease(dir: &Path, port: u16) -> io::Result<bool> {
     let file = dir.join(port.to_string());
-    if fs::create_dir_all(dir).is_err() {
-        return Ok(true);
-    }
+    // A folder that cannot be made is an error: a lease nobody else sees shares no port.
+    make_lease_dir(dir)?;
     match create(&file) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -242,15 +241,20 @@ fn take_lease(dir: &Path, port: u16) -> io::Result<bool> {
             take_stale(dir, &file, port)
         }
         Err(err) if vanished(&err) => {
-            let _ = fs::create_dir_all(dir);
+            make_lease_dir(dir)?;
             match create(&file) {
                 Ok(()) => Ok(true),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(_) => Ok(true),
+                Err(err) => Err(err),
             }
         }
         Err(err) => Err(err),
     }
+}
+
+fn make_lease_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+        .map_err(|err| io::Error::new(err.kind(), format!("lease folder {}: {err}", dir.display())))
 }
 
 // Takes over a stale lease under a per-port takeover lock. Without it, a caller whose staleness
