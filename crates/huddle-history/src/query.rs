@@ -131,6 +131,12 @@ pub struct Narrow {
 }
 
 impl Narrow {
+    /// Whether the rows kept are only named sessions' rows, which the session index finds.
+    /// The empty name keeps rows with no session, which no index finds.
+    fn by_session(&self) -> bool {
+        !self.sessions.is_empty() && self.sessions.iter().all(|name| !name.is_empty())
+    }
+
     /// The `AND` clauses for this filter, numbering its parameters from `?first`.
     fn clause(&self, first: usize) -> (String, Vec<Value>) {
         let mut sql = String::new();
@@ -478,10 +484,14 @@ impl History {
             .map(|(first, last)| (from_db(first), from_db(last))))
     }
 
-    /// The table clause for a scan of `range`. A range that holds every row reads the table in
-    /// row order (`NOT INDEXED`): stepping the time index and looking each row up costs more than
-    /// reading every row once.
-    fn scanned(&self, range: Range) -> Result<&'static str, HistoryError> {
+    /// The table clause for a scan of `range`. A read narrowed to named sessions seeks the
+    /// session index. Otherwise a range that holds every row reads the table in row order
+    /// (`NOT INDEXED`): stepping the time index and looking each row up costs more than reading
+    /// every row once.
+    fn scanned(&self, range: Range, by_session: bool) -> Result<&'static str, HistoryError> {
+        if by_session {
+            return Ok("requests INDEXED BY requests_session_at_ms");
+        }
         let whole = self
             .bounds()?
             .is_some_and(|(first, last)| range.from_ms <= first && last < range.to_ms);
@@ -525,14 +535,13 @@ impl History {
         Ok(parts.into_iter().flatten().collect())
     }
 
-    fn buckets_part(
+    /// The statement `buckets_part` reads `range` with, and its parameters.
+    fn buckets_sql(
         &self,
         range: Range,
-        width_ms: u64,
-        offset_ms: i64,
         session: Option<&str>,
         project: Option<&str>,
-    ) -> Result<Vec<Bucket>, HistoryError> {
+    ) -> Result<(String, Vec<Value>), HistoryError> {
         let mut args = vec![
             Value::Integer(to_db(range.from_ms)),
             Value::Integer(to_db(range.to_ms)),
@@ -544,12 +553,25 @@ impl History {
                 narrow.push_str(&format!(" AND {column} = ?{}", args.len()));
             }
         }
-        let mut stmt = self.conn.prepare(&format!(
+        let sql = format!(
             "SELECT model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out, ttft_ms,
                     cache_write_1h
              FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{narrow}",
-            table = self.scanned(range)?
-        ))?;
+            table = self.scanned(range, session.is_some())?
+        );
+        Ok((sql, args))
+    }
+
+    fn buckets_part(
+        &self,
+        range: Range,
+        width_ms: u64,
+        offset_ms: i64,
+        session: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<Vec<Bucket>, HistoryError> {
+        let (sql, args) = self.buckets_sql(range, session, project)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let mut models = Interner::default();
         let mut cells: HashMap<(u64, usize), (Sums, Vec<u64>)> = HashMap::new();
         let mut rows = stmt.query(params_from_iter(&args))?;
@@ -685,6 +707,29 @@ impl History {
             .collect())
     }
 
+    /// The statement `totals_part` reads `range` with, and its parameters.
+    fn totals_sql(
+        &self,
+        range: Range,
+        by: GroupBy,
+        narrow: &Narrow,
+    ) -> Result<(String, Vec<Value>), HistoryError> {
+        let (kept, extra) = narrow.clause(3);
+        let mut args = vec![
+            Value::Integer(to_db(range.from_ms)),
+            Value::Integer(to_db(range.to_ms)),
+        ];
+        args.extend(extra);
+        let sql = format!(
+            "SELECT {key}model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out,
+                    ttft_ms, cache_write_1h
+             FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{kept}",
+            key = by.key_columns(),
+            table = self.scanned(range, narrow.by_session())?
+        );
+        Ok((sql, args))
+    }
+
     fn totals_part(
         &self,
         range: Range,
@@ -692,19 +737,8 @@ impl History {
         offset_ms: i64,
         narrow: &Narrow,
     ) -> Result<TotalsPart, HistoryError> {
-        let (kept, extra) = narrow.clause(3);
-        let mut args = vec![
-            Value::Integer(to_db(range.from_ms)),
-            Value::Integer(to_db(range.to_ms)),
-        ];
-        args.extend(extra);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {key}model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out,
-                    ttft_ms, cache_write_1h
-             FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{kept}",
-            key = by.key_columns(),
-            table = self.scanned(range)?
-        ))?;
+        let (sql, args) = self.totals_sql(range, by, narrow)?;
+        let mut stmt = self.conn.prepare(&sql)?;
         let model_at = by.key_width();
         let mut keys = BytesInterner::default();
         let mut models = BytesInterner::default();
@@ -1939,5 +1973,79 @@ mod p13 {
             same_page(&reader, &ascending, &counted, [oldest, b, c, d], a + 21, 0);
             same_page(&reader, &ascending, &counted, [oldest, b, c, d], 61, a - 30);
         }
+    }
+}
+
+#[cfg(test)]
+mod s41 {
+    use huddle_testkit::temp_home::TempHome;
+
+    use crate::history::History;
+
+    /// The plan steps of `sql` with `args`.
+    fn plan(history: &History, sql: &str, args: &[rusqlite::types::Value]) -> Vec<String> {
+        let mut stmt = history
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("plan");
+        stmt.query_map(rusqlite::params_from_iter(args), |r| r.get(3))
+            .expect("plan")
+            .collect::<Result<_, _>>()
+            .expect("plan")
+    }
+
+    #[test]
+    fn s41_a_session_narrowed_read_of_the_whole_history_seeks_the_session_index() {
+        let home = TempHome::new();
+        let mut history =
+            History::open(&home.root().join("scratch/history/huddle.db")).expect("open");
+        let rows: Vec<crate::Row> = (0..40)
+            .map(|n| crate::Row {
+                at_ms: 1_000 + n,
+                model: "glm-5.3".into(),
+                lane: "zai".into(),
+                session: Some(format!("s{}", n % 4)),
+                ..crate::Row::default()
+            })
+            .collect();
+        history.insert(&rows).expect("insert");
+        // A range that holds every row, as `range=90d` does on a database kept 90 days.
+        let whole = crate::Range {
+            from_ms: 0,
+            to_ms: 1_000_000,
+        };
+        let narrow = super::Narrow {
+            sessions: vec!["s1".into(), "s2".into()],
+            projects: Vec::new(),
+        };
+        let (sql, args) = history
+            .totals_sql(whole, super::GroupBy::Session, &narrow)
+            .expect("totals sql");
+        let steps = plan(&history, &sql, &args);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.contains("requests_session_at_ms")),
+            "session-narrowed totals read every row: {steps:?}"
+        );
+        let (sql, args) = history
+            .buckets_sql(whole, Some("s1"), None)
+            .expect("buckets sql");
+        let steps = plan(&history, &sql, &args);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.contains("requests_session_at_ms")),
+            "session buckets read every row: {steps:?}"
+        );
+        // Without a session the whole history is still read in row order.
+        let (sql, args) = history
+            .totals_sql(whole, super::GroupBy::Model, &super::Narrow::default())
+            .expect("totals sql");
+        let steps = plan(&history, &sql, &args);
+        assert!(
+            steps.iter().all(|step| step.starts_with("SCAN requests")),
+            "{steps:?}"
+        );
     }
 }
