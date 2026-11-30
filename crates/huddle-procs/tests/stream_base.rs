@@ -178,3 +178,25 @@ fn a_write_after_exit_returns_false() {
     }
     assert!(!wrote);
 }
+
+#[test]
+fn s23_a_descendant_that_keeps_writing_does_not_hold_the_wait() {
+    let home = TempHome::new();
+    // The leader exits at once; the writer it leaves in its group writes every 20 ms, well
+    // under one poll wait, and ends by itself after 20 s.
+    let cmd = spec(
+        r#"perl -e '$|=1; for (1..1000) { print "x\n"; select(undef, undef, undef, 0.02) }' & exit 0"#,
+        Stdin::Text(String::new()),
+        home.root().to_path_buf(),
+    );
+    let stream = spawn_streaming(cmd, limits()).expect("spawn");
+    let group = stream.pid();
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(stream.wait());
+    });
+    let exit = answer.recv_timeout(Duration::from_secs(10));
+    // The loop is this test's own: end its group whatever the answer.
+    signal_group(group, libc::SIGKILL);
+    assert_eq!(exit.expect("wait returns past the pipe drop").code, Some(0));
+}

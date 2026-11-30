@@ -370,11 +370,15 @@ fn keep_last_chars(text: &mut String, max: usize) {
     text.drain(..start);
 }
 
-/// Reads `fd` until EOF, an error, `dropped` set with nothing readable, or `on_bytes` answering
-/// false. Reading goes through poll+read because a blocked read on a pipe cannot be interrupted.
+/// Reads `fd` until EOF, an error, `dropped` set, or `on_bytes` answering false. `dropped` is
+/// checked on every pass, so a descendant that keeps writing cannot hold the reader past it.
+/// Reading goes through poll+read because a blocked read on a pipe cannot be interrupted.
 fn pump(fd: RawFd, dropped: &AtomicBool, mut on_bytes: impl FnMut(&[u8]) -> bool) {
     let mut buf = [0u8; 64 * 1024];
     loop {
+        if dropped.load(Ordering::Relaxed) {
+            return;
+        }
         let mut watched = [libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -389,9 +393,6 @@ fn pump(fd: RawFd, dropped: &AtomicBool, mut on_bytes: impl FnMut(&[u8]) -> bool
             return;
         }
         if ready == 0 {
-            if dropped.load(Ordering::Relaxed) {
-                return;
-            }
             continue;
         }
         // SAFETY: read writes at most buf.len() bytes into `buf` from the polled fd.

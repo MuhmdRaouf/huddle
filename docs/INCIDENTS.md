@@ -1173,3 +1173,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** the edit path treated every read error as a missing file.
 - **Guard:** crates/huddle-config/tests/providers_file.rs:s72_an_unreadable_file_is_refused_not_replaced
 - **Rule:** only a missing file starts from the default; any other read error refuses the edit.
+
+## 2026-11-30, a descendant that kept writing held a streamed run's wait
+
+- **What happened:** a harness whose leader exited while a descendant it left behind kept
+  writing at least every 100 ms never finished: `Streaming::wait` never returned, and the lines
+  kept filling the unbounded line queue and the stdout log.
+- **Cause:** `pump` checked the drop flag only when a 100 ms poll found nothing to read, so a
+  steady writer kept the stdout reader alive past `PIPE_DROP`.
+- **Guard:** crates/huddle-procs/tests/stream_base.rs:s23_a_descendant_that_keeps_writing_does_not_hold_the_wait
+- **Rule:** `pump` checks the drop flag on every pass; once it is set the reader stops, whatever
+  is still being written.
