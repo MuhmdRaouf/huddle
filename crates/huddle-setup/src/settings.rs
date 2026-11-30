@@ -235,6 +235,16 @@ pub fn load_doc(path: &Path) -> Result<LoadedDoc, SettingsError> {
     Ok((Some(bytes), doc))
 }
 
+/// The bytes `write_doc` writes for `doc`: 2-space indent and a trailing newline.
+fn doc_bytes(path: &Path, doc: &Map<String, Value>) -> Result<Vec<u8>, SettingsError> {
+    let mut text = serde_json::to_string_pretty(doc).map_err(|err| SettingsError::Json {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    text.push('\n');
+    Ok(text.into_bytes())
+}
+
 /// Serializes with 2-space indent and a trailing newline, re-reads the file and refuses with
 /// Changed when its bytes differ from `original`, then writes atomically. Mode kept; 0600 for a
 /// new file.
@@ -243,13 +253,7 @@ pub fn write_doc(
     doc: &Map<String, Value>,
     original: Option<&[u8]>,
 ) -> Result<Vec<u8>, SettingsError> {
-    let mut text = serde_json::to_string_pretty(doc).map_err(|err| SettingsError::Json {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    text.push('\n');
-    let bytes = text.into_bytes();
-
+    let bytes = doc_bytes(path, doc)?;
     let real = canonical(path);
     let current = match fs::read(&real) {
         Ok(current) => Some(current),
@@ -326,7 +330,7 @@ fn apply_once(paths: &Paths, target: &RouterTarget) -> Result<PatchOutcome, Sett
 
     let ledger_file = ledger_path(paths);
     let existing = read_ledger(&ledger_file)?;
-    let mut ledger = match existing {
+    let mut ledger = match existing.clone() {
         Some(ledger) => ledger,
         None => {
             if let Some(bytes) = original.as_deref() {
@@ -345,9 +349,17 @@ fn apply_once(paths: &Paths, target: &RouterTarget) -> Result<PatchOutcome, Sett
         ledger.before.entry(key).or_insert(value);
     }
 
-    let bytes = write_doc(&settings, &doc, original.as_deref())?;
-    ledger.after_sha256 = sha256_hex(&bytes);
+    // The ledger lands before settings.json: a run cut short in between leaves a ledger whose
+    // hash matches nothing, which undo handles, never a patched file no ledger records.
+    ledger.after_sha256 = sha256_hex(&doc_bytes(&settings, &doc)?);
     write_ledger(&ledger_file, &ledger)?;
+    if let Err(err) = write_doc(&settings, &doc, original.as_deref()) {
+        match existing {
+            Some(previous) => write_ledger(&ledger_file, &previous)?,
+            None => remove_file_if_there(&ledger_file)?,
+        }
+        return Err(err);
+    }
     Ok(PatchOutcome {
         changed: true,
         mode: plan.mode,

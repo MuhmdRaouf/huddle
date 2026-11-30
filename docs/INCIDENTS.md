@@ -1142,3 +1142,13 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-daemon/src/history_sink.rs:s44_the_bridge_reports_the_rows_its_writer_dropped
 - **Rule:** a count of lost data is reported where a user can read it; the router health answer
   carries `history_dropped`.
+
+## 2026-11-30, an install cut short left a patch nothing could undo
+
+- **What happened:** a failure between the settings.json write and the ledger write (a crash, a
+  full disk) left the proxy keys in settings.json with no ledger. A re-run saw nothing to change,
+  uninstall said there was nothing to undo, and it deleted `settings.json.pristine`, the one
+  byte-exact copy of the user's original.
+- **Cause:** the install patch wrote settings.json before the ledger that records it.
+- **Guard:** crates/huddle-setup/tests/settings_undo.rs:s70_a_failed_ledger_write_leaves_the_patch_undoable
+- **Rule:** the ledger lands before the file it records.

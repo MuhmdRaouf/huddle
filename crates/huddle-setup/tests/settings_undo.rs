@@ -379,3 +379,31 @@ fn s69_a_ca_path_the_user_repointed_stays() {
     assert_eq!(after["env"]["NODE_EXTRA_CA_CERTS"], "/corp/ca.pem");
     assert!(after["env"].get("HTTPS_PROXY").is_none(), "{after}");
 }
+
+/// The ledger write fails (a full disk, a crash) during the install patch. settings.json must not
+/// be left patched with no ledger: a re-run then records the patch, and undo gives back the
+/// original bytes.
+#[test]
+fn s70_a_failed_ledger_write_leaves_the_patch_undoable() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(&settings, ODD_FORMAT).expect("write");
+    // A folder where the ledger's temp file goes makes the ledger write fail.
+    let ledger = ledger_path(&paths);
+    let ledger_temp = format!("{}.huddle-tmp.{}", ledger.display(), std::process::id());
+    fs::create_dir_all(std::path::Path::new(&ledger_temp).join("blocker")).expect("block");
+
+    assert!(apply_proxy(&paths, &target).is_err());
+    assert!(!ledger.exists());
+    fs::remove_dir_all(&ledger_temp).expect("unblock");
+
+    apply_proxy(&paths, &target).expect("re-run");
+    assert!(ledger.exists(), "the re-run recorded no ledger");
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    assert_eq!(fs::read_to_string(&settings).expect("read"), ODD_FORMAT);
+    assert!(!backup_path(&paths).exists());
+}
