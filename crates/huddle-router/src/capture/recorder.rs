@@ -54,7 +54,8 @@ pub struct Limits {
     pub budget: u64,
     /// Messages the queue holds.
     pub queue: usize,
-    /// How long a record waits for its `End`.
+    /// How long a record with no `End` waits after its latest request or answer bytes, so only a
+    /// stalled answer is swept and a long one that keeps streaming is not.
     pub end_wait: Duration,
     /// How long a record that has its `End` waits for its history row.
     pub row_wait: Duration,
@@ -329,7 +330,8 @@ struct Record {
     sse: bool,
     ended_at: Option<Instant>,
     at_ms: Option<u64>,
-    opened: Instant,
+    /// When the record's latest request or answer bytes came.
+    last_seen: Instant,
 }
 
 impl Record {
@@ -343,7 +345,7 @@ impl Record {
             sse: false,
             ended_at: None,
             at_ms: None,
-            opened: now,
+            last_seen: now,
         }
     }
 }
@@ -484,10 +486,12 @@ impl Recorder {
             .or_insert_with(|| Record::new(Instant::now()));
         match msg {
             Msg::Capture(CaptureMsg::Request { data, .. }) => {
+                record.last_seen = Instant::now();
                 record.held += data.len() as u64;
                 record.request.push(data);
             }
             Msg::Capture(CaptureMsg::Answer { data, encoded, .. }) => {
+                record.last_seen = Instant::now();
                 record.held += data.len() as u64;
                 record.encoded |= encoded;
                 record.answer.push(data);
@@ -505,7 +509,7 @@ impl Recorder {
         }
     }
 
-    /// Closes the records that waited too long: a record whose answer never ended is stored as
+    /// Closes the records that waited too long: a record whose answer stalled is stored as
     /// incomplete when its row is known and is dropped otherwise; a record whose row never came
     /// belongs to no listed request and is dropped.
     fn sweep(&mut self, now: Instant) {
@@ -516,7 +520,7 @@ impl Recorder {
                 Some(ended) if now.duration_since(ended) >= self.limits.row_wait => {
                     Some((*capture, false))
                 }
-                None if now.duration_since(record.opened) >= self.limits.end_wait => {
+                None if now.duration_since(record.last_seen) >= self.limits.end_wait => {
                     Some((*capture, record.at_ms.is_some()))
                 }
                 _ => None,

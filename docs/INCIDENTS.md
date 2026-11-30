@@ -1246,3 +1246,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle-daemon/src/reload.rs:s57_disabling_every_provider_swaps_to_no_lanes
 - **Rule:** the lanes always follow providers.toml, an empty list included; with no lane every
   model goes to Anthropic.
+
+## 2026-11-30, a captured answer that streamed past 10 minutes lost its text
+
+- **What happened:** a read of the code found that with capture on, a request whose answer was
+  still streaming 10 minutes after its request body arrived (a long turn with extended
+  thinking) was swept as stalled: its text was dropped, and when the answer ended its last
+  messages were refused with a warning that blamed a reused id.
+- **Cause:** the recorder measured its end wait from a record's first message, not its latest.
+- **Guard:** crates/huddle-router/tests/x106_recorder.rs:s59_an_answer_that_streams_past_end_wait_is_still_stored
+- **Rule:** a wait for a stream's end counts from the stream's latest bytes, so only a stalled
+  stream is cut.

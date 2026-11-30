@@ -562,3 +562,56 @@ async fn x212_a_forget_before_the_recorder_starts_covers_an_older_id() {
     );
     assert_eq!(r.sink.budget().used(), 0);
 }
+
+#[tokio::test]
+async fn s59_an_answer_that_streams_past_end_wait_is_still_stored() {
+    let zai = FakeUpstream::start(|_, _| Step::answer(200, "ok")).await;
+    let limits = Limits {
+        end_wait: Duration::from_millis(400),
+        ..Limits::default()
+    };
+    let r = rig(false, limits, idle().await, zai).await;
+    let request = turn(vec![user("think long")]);
+    assert!(r.sink.budget().take(request.len() as u64));
+    r.sink.send(CaptureMsg::Request {
+        capture: 7,
+        data: Bytes::from(request),
+    });
+    // The answer keeps streaming for three times `end_wait`, never pausing longer than a
+    // quarter of it: a live stream, not a stalled one.
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(r.sink.budget().take(1));
+        r.sink.send(CaptureMsg::Answer {
+            capture: 7,
+            data: Bytes::from_static(b"x"),
+            encoded: false,
+        });
+    }
+    r.sink.send(CaptureMsg::End {
+        capture: 7,
+        bytes: 12,
+        sse: false,
+        status: 200,
+    });
+    r.sink.tee(None).finished(Row {
+        at_ms: 2_000,
+        capture: Some(7),
+        ..Row::default()
+    });
+    let deadline = Instant::now() + STEP;
+    let text = loop {
+        if let Ok(store) = TextStore::open_read(&r.text)
+            && let Some(text) = store.get(7).expect("get")
+        {
+            break text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the long answer's text was never stored"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(text.flags & 1, 0, "stored whole, not cut at end_wait");
+    assert_eq!(text.at_ms, 2_000);
+}
