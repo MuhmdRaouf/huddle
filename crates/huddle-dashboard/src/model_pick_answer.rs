@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Limited};
-use huddle_catalog::models::{base_id, claims, info_of, models_for};
+use huddle_catalog::models::{base_id, claims, info_of, is_known, models_for, shown_ids};
 use huddle_catalog::prices::price_of;
 use huddle_catalog::providers::{Provider, provider_by_id};
 use huddle_config::clock::now_ms;
@@ -149,50 +149,40 @@ impl Refusal {
     }
 }
 
-/// The models to show: the list's ids the lane claims and the rule allows, in list order, then
-/// each picked id the list lacks. A failed or missing list reads the built-in list.
+/// The models to show: the ids `shown_ids` keeps (the known ids of a live list, else the
+/// built-in list, then each picked or written id the list lacks) that the lane claims and the
+/// rule allows.
 pub fn list_answer(
     provider: &'static Provider,
     view: Option<&ModelListView>,
     picked: &[String],
+    written: &[String],
     listable: &dyn Fn(&str) -> bool,
 ) -> ListAnswer {
-    let built_in: Vec<String>;
-    let (ids, source, error) = match view {
-        Some(view) => (&view.ids, view.source.clone(), view.error.clone()),
-        None => {
-            built_in = provider.builtin.iter().map(|m| m.id.to_owned()).collect();
-            (
-                &built_in,
-                ListSource::BuiltIn,
-                Some("list unknown".to_owned()),
-            )
+    let (live, source, error) = match view {
+        Some(view) if view.source == ListSource::Live => {
+            (Some(view.ids.as_slice()), ListSource::Live, None)
         }
+        Some(view) => (None, ListSource::BuiltIn, view.error.clone()),
+        None => (None, ListSource::BuiltIn, None),
     };
     let error = match source {
         ListSource::Live => None,
         ListSource::BuiltIn => error.or_else(|| Some("list unknown".to_owned())),
     };
-    let mut models: Vec<ListedModel> = Vec::new();
-    for id in ids.iter().chain(picked) {
-        if !claims(provider, id) || !listable(id) {
-            continue;
-        }
-        let info = info_of(provider, id);
-        if models.iter().any(|m| m.id == info.id) {
-            continue;
-        }
-        models.push(ListedModel {
-            label: provider
-                .builtin
-                .iter()
-                .any(|m| m.id == base_id(id))
-                .then(|| info.label.clone()),
-            picked: picked.iter().any(|p| base_id(p) == base_id(id)),
-            priced: price_of(&info.id).is_some(),
-            id: info.id,
-        });
-    }
+    let models = shown_ids(provider, live, picked, written)
+        .into_iter()
+        .filter(|id| claims(provider, id) && listable(id))
+        .map(|id| {
+            let info = info_of(provider, &id);
+            ListedModel {
+                label: is_known(provider, &id).then(|| info.label.clone()),
+                picked: picked.iter().any(|p| base_id(p) == id),
+                priced: price_of(&info.id).is_some(),
+                id: info.id,
+            }
+        })
+        .collect();
     ListAnswer {
         provider: provider.id.to_owned(),
         source,
@@ -265,6 +255,21 @@ fn picked_now(paths: &Paths, provider: &Provider) -> Result<Option<Vec<String>>,
     })
 }
 
+/// The model ids `/model` holds now: `modelPicker.options` of Claude Code's settings. An
+/// unreadable file reads as none. Blocking: it reads settings.json.
+fn written_now(paths: &Paths) -> Vec<String> {
+    let text = std::fs::read_to_string(paths.claude_dir.join("settings.json")).ok();
+    let doc: Option<serde_json::Value> = text.and_then(|text| serde_json::from_str(&text).ok());
+    doc.as_ref()
+        .and_then(|doc| doc.get("modelPicker")?.get("options")?.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("model")?.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Runs `job` on the blocking pool; a job that cannot finish is a 500.
 async fn off_task<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
@@ -300,14 +305,24 @@ impl ModelPicker {
             .await;
         let view = self.lists.view().remove(provider.id);
         let paths = self.paths.clone();
-        let current = off_task(move || picked_now(&paths, provider)).await?;
+        let (current, written) = off_task(move || {
+            let current = picked_now(&paths, provider)?;
+            Ok((current, written_now(&paths)))
+        })
+        .await?;
         let picked: Vec<String> = models_for(provider, current.as_deref())
             .into_iter()
             .map(|model| model.id)
             .collect();
         let rule = Arc::clone(&self.pick);
         let listable = move |id: &str| rule.listable(provider, id);
-        Ok(list_answer(provider, view.as_ref(), &picked, &listable))
+        Ok(list_answer(
+            provider,
+            view.as_ref(),
+            &picked,
+            &written,
+            &listable,
+        ))
     }
 
     /// The POST answer: reads at most `MAX_BODY_BYTES`, checks it, then applies the pick on
@@ -386,6 +401,7 @@ mod tests {
             kimi(),
             Some(&view),
             &strings(&["kimi-k3", "kimi-k8"]),
+            &[],
             &any_id,
         );
         let json = serde_json::to_value(&answer).expect("json");
@@ -394,11 +410,36 @@ mod tests {
             serde_json::json!({
                 "provider": "kimi", "source": "live", "error": null,
                 "models": [
-                    {"id": "kimi-k9", "label": null, "picked": false, "priced": false},
                     {"id": "kimi-k3", "label": "Kimi K3", "picked": true, "priced": true},
                     {"id": "kimi-k8", "label": null, "picked": true, "priced": false},
                 ]
             })
+        );
+    }
+
+    #[test]
+    fn q1_the_answer_lists_known_ids_and_picked_or_written_unknown_ones() {
+        let view = live(&["kimi-k9", "kimi-k3", "kimi-k8", "kimi-k2.6", "kimi-k7"]);
+        let answer = list_answer(
+            kimi(),
+            Some(&view),
+            &strings(&["kimi-k8"]),
+            &strings(&["kimi-k7", "glm-5.4"]),
+            &any_id,
+        );
+        let ids: Vec<(&str, bool)> = answer
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.picked))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("kimi-k3", false),
+                ("kimi-k8", true),
+                ("kimi-k2.6", false),
+                ("kimi-k7", false)
+            ]
         );
     }
 
@@ -412,12 +453,13 @@ mod tests {
             unverified: true,
         };
         for view in [Some(&failed), None] {
-            let answer = list_answer(kimi(), view, &strings(&["kimi-k3"]), &any_id);
+            let answer = list_answer(kimi(), view, &strings(&["kimi-k3"]), &[], &any_id);
             assert_eq!(answer.source, ListSource::BuiltIn);
             assert_eq!(answer.error.as_deref(), Some("list unknown"));
             assert!(answer.models.iter().any(|m| m.id == "kimi-k3" && m.picked));
         }
-        let json = serde_json::to_value(list_answer(kimi(), None, &[], &any_id)).expect("json");
+        let json =
+            serde_json::to_value(list_answer(kimi(), None, &[], &[], &any_id)).expect("json");
         assert_eq!(json["source"], "built-in");
     }
 
@@ -429,6 +471,7 @@ mod tests {
             kimi(),
             Some(&view),
             &strings(&["claude-opus-4", "kimi-k3"]),
+            &[],
             &safe,
         );
         let ids: Vec<&str> = answer.models.iter().map(|m| m.id.as_str()).collect();

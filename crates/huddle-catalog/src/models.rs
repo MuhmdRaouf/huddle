@@ -84,6 +84,45 @@ pub fn neat_label(provider: &Provider, id: &str) -> String {
     words.join(" ")
 }
 
+/// Whether huddle knows the model: the catalog names it.
+pub fn is_known(provider: &Provider, id: &str) -> bool {
+    let base = base_id(id);
+    provider.builtin.iter().any(|m| m.id == base)
+}
+
+/// The ids a model list shows, without `[1m]`, each once: the provider's live ids (`None` when
+/// the listing failed: the built-in list) that huddle knows or that are picked or written in
+/// `/model`, in list order; then each picked id, then each written id the lane claims, that the
+/// list lacks.
+pub fn shown_ids(
+    provider: &Provider,
+    live: Option<&[String]>,
+    picked: &[String],
+    written: &[String],
+) -> Vec<String> {
+    let built_in: Vec<&str> = provider.builtin.iter().map(|m| m.id).collect();
+    let listed: Vec<&str> = match live {
+        Some(ids) => ids.iter().map(|id| base_id(id)).collect(),
+        None => built_in,
+    };
+    let held: Vec<&str> = picked
+        .iter()
+        .chain(written)
+        .filter(|id| claims(provider, id))
+        .map(|id| base_id(id))
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let shown = listed
+        .iter()
+        .filter(|id| is_known(provider, id) || held.contains(id));
+    for id in shown.chain(held.iter()) {
+        if out.iter().all(|kept| kept != id) {
+            out.push((*id).to_owned());
+        }
+    }
+    out
+}
+
 /// The models to offer: the newest built-in one when nothing is chosen, else each chosen id the
 /// lane claims, in order, once.
 pub fn models_for(provider: &Provider, chosen: Option<&[String]>) -> Vec<ModelInfo> {

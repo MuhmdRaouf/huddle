@@ -12,7 +12,7 @@ use huddle_testkit::temp_home::TempHome;
 
 /// A made-up key, so the list never asks the OS keystore.
 const KEY: &str = "sk-p4-made-up-key-0123456789";
-const LIST: &str = r#"{"data":[{"id":"kimi-k9"},{"id":"kimi-k3"}]}"#;
+const LIST: &str = r#"{"data":[{"id":"kimi-k2.6"},{"id":"kimi-k3"}]}"#;
 const HELP: &str = "esc or q leaves";
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -150,16 +150,20 @@ fn p4_space_ticks_and_enter_saves_like_set() {
     let mut pty = Pty::spawn(&home, &fake.url());
     let before = lflag(pty.slave);
     assert!(pty.read_until(HELP, 1), "{}", pty.seen);
-    assert!(pty.seen.contains("> [ ] kimi-k9  no price"), "{}", pty.seen);
+    assert!(
+        pty.seen.contains("> [ ] kimi-k2.6  Kimi K2.6"),
+        "{}",
+        pty.seen
+    );
     assert!(pty.seen.contains("  [x] kimi-k3  Kimi K3"), "{}", pty.seen);
     pty.send(b" ");
-    assert!(pty.read_until("> [x] kimi-k9", 1), "{}", pty.seen);
+    assert!(pty.read_until("> [x] kimi-k2.6", 1), "{}", pty.seen);
     pty.send(b"\r");
     let code = pty.finish();
     assert_eq!(code, 0, "{}", pty.seen);
     assert_eq!(
         chosen(&home),
-        Some(vec!["kimi-k9".to_owned(), "kimi-k3".to_owned()])
+        Some(vec!["kimi-k2.6".to_owned(), "kimi-k3".to_owned()])
     );
     assert!(
         pty.seen
@@ -226,7 +230,7 @@ fn p4_off_a_terminal_the_list_prints_and_exits() {
         .expect("run huddle");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("[ ] kimi-k9  no price\n"), "{stdout}");
+    assert!(stdout.contains("[ ] kimi-k2.6  Kimi K2.6\n"), "{stdout}");
     assert!(stdout.contains("[x] kimi-k3  Kimi K3"), "{stdout}");
     assert!(!stdout.contains(HELP), "{stdout}");
     assert!(!stdout.contains('\x1b'), "no terminal codes: {stdout}");

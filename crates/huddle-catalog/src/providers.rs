@@ -39,7 +39,8 @@ pub struct Provider {
     pub strip: &'static [&'static str],
     /// The model id prefixes the provider's lane claims in huddle-router.
     pub model_prefixes: &'static [&'static str],
-    /// The models huddle knows without asking the provider, newest first; never empty.
+    /// The models huddle knows by name, newest first; never empty. A model list shows a live id
+    /// only when it is here (`models::is_known`).
     pub builtin: &'static [ModelRef],
     /// The model a key check asks for.
     pub ping: &'static str,

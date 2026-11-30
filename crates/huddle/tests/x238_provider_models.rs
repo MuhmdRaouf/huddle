@@ -74,7 +74,10 @@ fn x238_models_lists_the_live_list() {
         stdout.contains("list: live from Moonshot Kimi\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("[ ] kimi-k9  no price\n"), "{stdout}");
+    assert!(
+        !stdout.contains("kimi-k9"),
+        "an id huddle does not know: {stdout}"
+    );
     assert!(stdout.contains("[x] kimi-k3  Kimi K3\n"), "{stdout}");
     assert!(!stdout.contains("moonshot"), "{stdout}");
     assert!(

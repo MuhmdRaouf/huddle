@@ -1,5 +1,5 @@
-//! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models with the
-//! picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
+//! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models huddle
+//! knows (`shown_ids`) with the picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
 //! the pick in models.toml, then makes `/model` and the agent files follow it at once. The list is asked here, in the CLI process, never through the router.
 //! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`; with
 //! stdout not a terminal (how `/huddle:<p>:models` runs it in Claude Code) it prints the list and
@@ -9,7 +9,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use huddle_catalog::models::{base_id, info_of, models_for};
+use huddle_catalog::models::{base_id, info_of, is_known, models_for, shown_ids};
 use huddle_catalog::prices::price_of;
 use huddle_catalog::providers::Provider;
 use huddle_config::env::Env;
@@ -319,44 +319,36 @@ fn footer(provider: &Provider, rows: &[ListRow]) -> Vec<String> {
     lines
 }
 
-/// One row per model: the list's ids in order, then each picked id the list lacks. A row's text
-/// is its `/model` id, its name for a built-in model, "no price" and "not in /model yet".
+/// One row per model `shown_ids` keeps: the known ids of the list, then each picked or written
+/// id the list lacks. A row's text is its `/model` id, its name for a known model, "no price"
+/// and "not in /model yet".
 fn list_rows(
     provider: &Provider,
     listed: &Listed,
     picked: &[String],
     written: Option<&[String]>,
 ) -> Vec<ListRow> {
-    let mut rows: Vec<ListRow> = Vec::new();
-    let in_list = listed.ids.iter().map(String::as_str);
-    let extra = picked
-        .iter()
-        .map(String::as_str)
-        .filter(|id| listed.ids.iter().all(|l| base_id(l) != base_id(id)));
-    for id in in_list.chain(extra.collect::<Vec<_>>()) {
-        if rows.iter().any(|row| row.id == base_id(id)) {
-            continue;
-        }
-        let info = info_of(provider, id);
-        let is_picked = picked.iter().any(|p| base_id(p) == base_id(id));
-        let state = row_state(&info.claude_id, is_picked, written);
-        let mut text = info.claude_id.clone();
-        if provider.builtin.iter().any(|m| m.id == base_id(id)) {
-            text.push_str(&format!("  {}", info.label));
-        }
-        if price_of(&info.id).is_none() {
-            text.push_str("  no price");
-        }
-        if state == RowState::NotWritten {
-            text.push_str("  not in /model yet");
-        }
-        rows.push(ListRow {
-            id: base_id(id).to_owned(),
-            text,
-            state,
-        });
-    }
-    rows
+    let live = listed.live.then_some(listed.ids.as_slice());
+    let shown = shown_ids(provider, live, picked, written.unwrap_or_default());
+    shown
+        .into_iter()
+        .map(|id| {
+            let info = info_of(provider, &id);
+            let is_picked = picked.iter().any(|p| base_id(p) == id);
+            let state = row_state(&info.claude_id, is_picked, written);
+            let mut text = info.claude_id.clone();
+            if is_known(provider, &id) {
+                text.push_str(&format!("  {}", info.label));
+            }
+            if price_of(&info.id).is_none() {
+                text.push_str("  no price");
+            }
+            if state == RowState::NotWritten {
+                text.push_str("  not in /model yet");
+            }
+            ListRow { id, text, state }
+        })
+        .collect()
 }
 
 /// The model ids `/model` holds now (`modelPicker.options` in Claude Code's settings), or
@@ -527,6 +519,28 @@ mod tests {
         assert_eq!(
             rows[0].id, "glm-5.4",
             "the id set takes, without the window"
+        );
+    }
+
+    #[test]
+    fn q1_the_list_hides_unknown_live_ids_unless_picked_or_written() {
+        let listed = Listed {
+            ids: strings(&["kimi-k9", "kimi-k3", "kimi-k8", "kimi-k2.6", "kimi-k7"]),
+            live: true,
+        };
+        let written = strings(&["kimi-k3", "kimi-k7"]);
+        let lines = printed(kimi(), &listed, &strings(&["kimi-k8"]), Some(&written));
+        assert_eq!(
+            lines,
+            strings(&[
+                "list: live from Moonshot Kimi",
+                "[ ] kimi-k3  Kimi K3",
+                "[x] kimi-k8  no price  not in /model yet",
+                "[ ] kimi-k2.6  Kimi K2.6",
+                "[ ] kimi-k7  no price",
+                "pick: huddle provider kimi models add <id>",
+                "not in /model yet; write it: huddle provider kimi models add kimi-k8",
+            ])
         );
     }
 
