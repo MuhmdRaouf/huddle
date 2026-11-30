@@ -308,3 +308,27 @@ fn s67_a_base_url_the_user_repointed_stays() {
     assert_eq!(after["env"]["ANTHROPIC_BASE_URL"], "https://gateway.corp");
     assert_eq!(after["env"]["HTTPS_PROXY"], "http://corp:3128");
 }
+
+/// A dotfiles-managed settings.json is a symlink: undo writes the original back through the
+/// link, so the link stays and its target loses huddle's keys.
+#[test]
+fn s68_undo_keeps_a_symlinked_settings_file_a_link() {
+    let (home, paths, target) = fixture();
+    let real = home.root().join("dotfiles").join("claude-settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    fs::write(&real, ODD_FORMAT).expect("write");
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    std::os::unix::fs::symlink(&real, &settings).expect("link");
+
+    apply_proxy(&paths, &target).expect("patch");
+    assert_ne!(fs::read_to_string(&real).expect("read"), ODD_FORMAT);
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    let meta = fs::symlink_metadata(&settings).expect("meta");
+    assert!(meta.file_type().is_symlink(), "the link is gone");
+    assert_eq!(fs::read_to_string(&real).expect("read"), ODD_FORMAT);
+}

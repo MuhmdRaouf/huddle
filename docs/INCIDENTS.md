@@ -60,7 +60,8 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   values as the user's.
 - **Guard:** crates/huddle-daemon/tests/start_update.rs:same_binary_compares_resolved_files,
   crates/huddle-setup/tests/settings_undo.rs:a_foreign_proxy_set_after_the_patch_is_left_alone,
-  crates/huddle-setup/tests/settings_undo.rs:undo_restores_an_unusually_formatted_file_byte_for_byte
+  crates/huddle-setup/tests/settings_undo.rs:undo_restores_an_unusually_formatted_file_byte_for_byte,
+  crates/huddle-setup/tests/settings_undo.rs:s68_undo_keeps_a_symlinked_settings_file_a_link
 - **Rule:** ownership compares resolved files, and remove takes out only the values we wrote.
 
 ## 2026-10-21, a router routed claude traffic through another router

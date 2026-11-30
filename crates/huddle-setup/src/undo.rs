@@ -167,8 +167,11 @@ fn proxy_is_ours(value: &str) -> bool {
 
 /// Writes `bytes` over `path` through a temp file beside it, renamed over the target: a reader
 /// sees the old file or the new one. The file's current mode is kept. A failure before the
-/// rename removes the temp file.
+/// rename removes the temp file. A symlinked path is written through its target, so the link
+/// stays.
 fn restore_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
     let temp = PathBuf::from(format!(
         "{}.huddle-tmp.{}",
         path.display(),
