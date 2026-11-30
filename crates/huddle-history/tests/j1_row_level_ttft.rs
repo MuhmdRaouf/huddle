@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use huddle_history::{GroupBy, Row};
+use huddle_history::{GroupBy, Narrow, Row};
 use huddle_testkit::temp_home::TempHome;
 
 const BUCKET: u64 = 300_000;
@@ -86,4 +86,17 @@ fn j1_all_rows_carry_one_percentile_pair() {
     let (p50, p95) = history.ttft_percentiles(all()).expect("all");
     assert_eq!(p50, Some(nearest_rank(&values, 50)));
     assert_eq!(p95, Some(nearest_rank(&values, 95)));
+}
+
+#[test]
+fn s42_totals_carry_the_overall_percentiles_of_their_own_read() {
+    let home = TempHome::new();
+    let (history, _) = seeded(&home);
+    for by in [GroupBy::Model, GroupBy::Lane] {
+        let (totals, overall) = history
+            .totals_with_ttft(all(), by, &Narrow::default())
+            .expect("totals");
+        assert_eq!(totals, history.totals(all(), by).expect("totals"));
+        assert_eq!(overall, history.ttft_percentiles(all()).expect("all"));
+    }
 }

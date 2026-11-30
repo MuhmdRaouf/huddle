@@ -166,6 +166,9 @@ impl Narrow {
     }
 }
 
+/// A p50 and a p95 in milliseconds; `None` when no row had a value.
+pub type Percentiles = (Option<u64>, Option<u64>);
+
 /// Token sums for one model, so a caller can price them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelUsage {
@@ -638,6 +641,31 @@ impl History {
         tz_offset_min: i32,
         narrow: &Narrow,
     ) -> Result<Vec<Total>, HistoryError> {
+        let (totals, _) = self.totals_read(range, by, tz_offset_min, narrow, false)?;
+        Ok(totals)
+    }
+
+    /// `totals_narrow` in UTC, with the first-token p50 and p95 of every row it kept, from the
+    /// same read.
+    pub fn totals_with_ttft(
+        &self,
+        range: Range,
+        by: GroupBy,
+        narrow: &Narrow,
+    ) -> Result<(Vec<Total>, Percentiles), HistoryError> {
+        self.totals_read(range, by, 0, narrow, true)
+    }
+
+    /// One read of `range` into totals; `overall` also gathers every kept row's first-token
+    /// time for the pair of percentiles it returns, which is `(None, None)` otherwise.
+    fn totals_read(
+        &self,
+        range: Range,
+        by: GroupBy,
+        tz_offset_min: i32,
+        narrow: &Narrow,
+        overall: bool,
+    ) -> Result<(Vec<Total>, Percentiles), HistoryError> {
         let offset_ms = offset_ms(tz_offset_min);
         let parts = self.sliced_in(range, 1, 0, |history, slice| {
             history.totals_part(slice, by, offset_ms, narrow)
@@ -657,7 +685,13 @@ impl History {
                 gather(&mut ttft, key, times);
             }
         }
-        Ok(merged
+        let overall = if overall {
+            let mut every: Vec<u64> = ttft.values().flatten().copied().collect();
+            percentiles(&mut every)
+        } else {
+            (None, None)
+        };
+        let totals = merged
             .into_iter()
             .map(|(key, per_model)| {
                 let mut times = ttft.remove(&key).unwrap_or_default();
@@ -704,7 +738,8 @@ impl History {
                 }
                 total
             })
-            .collect())
+            .collect();
+        Ok((totals, overall))
     }
 
     /// The statement `totals_part` reads `range` with, and its parameters.

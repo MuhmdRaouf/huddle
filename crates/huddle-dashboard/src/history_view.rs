@@ -654,10 +654,16 @@ pub fn answer(
             Ok(Value::Object(out))
         }
         Query::Totals(window, by, shape) => {
-            let totals = if *by == GroupBy::Day {
-                history.totals_in(window.range(), *by, shape.tz_offset_min)?
-            } else {
-                history.totals_with_aliases(window.range(), *by, aliases, &shape.narrow)?
+            let mut overall = None;
+            let totals = match by {
+                GroupBy::Day => history.totals_in(window.range(), *by, shape.tz_offset_min)?,
+                GroupBy::Model | GroupBy::Lane => {
+                    let (totals, ttft) =
+                        history.totals_with_ttft(window.range(), *by, &shape.narrow)?;
+                    overall = Some(ttft);
+                    totals
+                }
+                _ => history.totals_with_aliases(window.range(), *by, aliases, &shape.narrow)?,
             };
             let rows: Vec<Value> = totals
                 .iter()
@@ -707,8 +713,7 @@ pub fn answer(
                 .collect();
             let mut out = envelope("totals", *window);
             out.insert("by".into(), json!(group_name(*by)));
-            if matches!(by, GroupBy::Model | GroupBy::Lane) {
-                let (p50, p95) = history.ttft_percentiles(window.range())?;
+            if let Some((p50, p95)) = overall {
                 out.insert("ttft_p50".into(), json!(p50));
                 out.insert("ttft_p95".into(), json!(p95));
             }
@@ -889,5 +894,14 @@ mod tests {
         let json = row_json(&cache_only, u64::MAX / 2);
         assert_eq!(json["usage_known"], true);
         assert!(json["tokens_note"].is_null());
+    }
+
+    #[test]
+    fn s42_totals_by_model_or_lane_read_the_range_once() {
+        // The overall first-token percentiles come with the totals; a second call reads the
+        // whole range again.
+        let second_pass = concat!("ttft_", "percentiles(");
+        let calls = include_str!("history_view.rs").matches(second_pass).count();
+        assert_eq!(calls, 0, "the totals answer reads the range a second time");
     }
 }
