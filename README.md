@@ -560,6 +560,8 @@ Files huddle writes on your machine:
    the checkout with `cargo` while no release is published. It prints one line
    before each download attempt and one before a build, naming the URL or the
    build log (`~/.cache/huddle/build.log`), so a long wait explains itself.
+   When the download fails for another reason (offline, DNS, TLS, a timeout, a
+   full disk), it names that cause and stops without building.
 2. The binary lands at `~/.local/share/huddle/bin/huddle-<version>`, with a
    `huddle` link to it.
 3. `huddle setup --install` creates the local CA, starts the router, patches

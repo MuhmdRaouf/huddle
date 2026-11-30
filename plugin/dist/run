@@ -115,18 +115,35 @@ pick_curl() {
   fi
 }
 
+# download <file> <url> <seconds>: 0 when saved; 3 when nothing is published there (HTTP 404, or a
+# missing file:// path); 5 after one stderr line naming the cause (network, disk, HTTP status).
+download() {
+  # curl's own diagnostics stay off stderr: the line below names the URL and the cause.
+  code=$("$curl_bin" -fsSL --max-time "$3" -w'%{http_code}' -o "$1" "$2" 2>/dev/null)
+  rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  rm -f "$1"
+  case "$rc:$code" in
+    22:404 | 37:*) return 3 ;;
+    22:*) printf 'huddle: %s answered HTTP %s\n' "$2" "$code" >&2 ;;
+    23:*) printf 'huddle: could not write the download into %s (disk full or not writable)\n' "$cache_home" >&2 ;;
+    *) printf 'huddle: could not reach %s (curl exit %s: offline, DNS, TLS or a timeout)\n' "$2" "$rc" >&2 ;;
+  esac
+  return 5
+}
+
 fetch_release() {
   pick_curl
   make_dir "$bin_dir" && make_dir "$cache_home" || fail_download
   tmp=$cache_home/.huddle.$$.download
   sums=$cache_home/.huddle.$$.sums
   printf 'huddle: downloading huddle %s (%s)\n' "$version" "$url" >&2
-  # curl's own diagnostics stay off stderr: the failure message below names the URL.
-  if ! "$curl_bin" -fsSL --max-time 120 -o "$tmp" "$url" 2>/dev/null ||
-    ! "$curl_bin" -fsSL --max-time 30 -o "$sums" "$sums_url" 2>/dev/null; then
-    rm -f "$tmp" "$sums"
-    return 3
-  fi
+  download "$tmp" "$url" 120 || return
+  download "$sums" "$sums_url" 30 || {
+    got=$?
+    rm -f "$tmp"
+    return "$got"
+  }
   want=
   while read -r sum name; do
     if [ "$name" = "$asset" ]; then
@@ -282,15 +299,18 @@ if [ "$word" = update ]; then
 fi
 
 # A local build carries no version, so its .local marker makes every setup try the release
-# first, then rebuild. An update never builds.
+# first, then rebuild. Setup builds only when no release is published; a network or disk
+# failure stops it. An update never builds.
 if [ "$word" = update ]; then
   fetch_release || fail_download
 elif [ ! -x "$target" ] || [ -e "$target.local" ]; then
   fetch_release
   status=$?
-  if [ "$status" -ne 0 ]; then
-    build_local
-  fi
+  case "$status" in
+    0) ;;
+    3) build_local ;;
+    *) fail_download ;;
+  esac
 fi
 # The link moves only onto a binary that is there: a dangling link would silence every hook.
 if [ ! -x "$target" ]; then

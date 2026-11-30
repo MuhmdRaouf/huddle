@@ -458,3 +458,37 @@ fn s49_a_killed_download_leaves_no_temp_file() {
         .collect();
     assert!(left.is_empty(), "temp files left in the cache: {left:?}");
 }
+
+/// A `curl` on PATH that fails like a machine that is offline: it cannot resolve the host.
+fn offline_curl(dir: &Path) {
+    write_exec(&dir.join("curl"), "#!/bin/sh\nexit 6\n");
+}
+
+#[test]
+fn s52_an_offline_setup_says_the_network_failed_and_builds_nothing() {
+    for with_cargo in [false, true] {
+        let home = TempHome::new();
+        let root = home.root().to_path_buf();
+        let shim_dir = shims(&root, with_cargo);
+        offline_curl(&shim_dir);
+        let src = checkout(&root, "src");
+        let base = "https://releases.invalid/download";
+
+        let out = run(&home, &shim_dir, base, Some(&src), &dist_run(), &["setup"]);
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(127), "cargo {with_cargo}: {stderr}");
+        assert!(
+            !stderr.contains("no huddle release is published"),
+            "cargo {with_cargo}: an offline machine is told no release exists: {stderr}"
+        );
+        assert!(
+            stderr.contains("could not reach"),
+            "cargo {with_cargo}: the network failure is not named: {stderr}"
+        );
+        assert!(
+            cargo_calls(&root).is_empty(),
+            "cargo {with_cargo}: an offline setup started a local build"
+        );
+    }
+}
