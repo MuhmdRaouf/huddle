@@ -675,10 +675,12 @@ Every job is capped at 10 minutes. A new push cancels the run in flight on the
 same branch.
 
 `release.yml` runs when a tag `v*` is pushed. No workflow creates tags. It
-checks that the tag is `v` plus the committed `VERSION`, builds
+checks that the tag is `v` plus the committed `VERSION`, that the tagged commit
+is on `main` and that CI passed on that exact commit, then builds
 `huddle-linux-amd64`, `huddle-linux-arm64`, `huddle-darwin-amd64` and
 `huddle-darwin-arm64`, writes `SHA256SUMS` and a build-provenance attestation,
-and publishes the GitHub release `huddle <version>` with the version's
+and, once every binary fits `release/size-limit`, publishes the GitHub release
+`huddle <version>` with the version's
 `CHANGELOG.md` section, the checksums and the commit as its notes.
 
 ### Versioning

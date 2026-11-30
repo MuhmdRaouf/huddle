@@ -3,6 +3,8 @@ name: Release
 # A pushed tag v<VERSION> publishes the GitHub release of the same name: the huddle binary for darwin and linux on amd64
 # and arm64, SHA256SUMS and a build-provenance attestation. The notes are the version's CHANGELOG.md section, the checksums
 # and the commit. No workflow creates tags.
+# A tag publishes only when its commit is on main, CI passed on that exact commit, the tag is v + VERSION, and every
+# binary fits release/size-limit.
 
 on:
   push:
@@ -17,8 +19,46 @@ permissions:
   contents: read
 
 jobs:
+  guard:
+    name: "Release guard: on main, green, v + VERSION"
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read # the CI runs of this commit
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, for the ancestor check
+      - name: The tag names the committed VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cat VERSION)
+          if [ "$TAG" != "v$version" ]; then
+            echo "tag $TAG does not match VERSION $version" >&2
+            exit 1
+          fi
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_SHA is not on main" >&2
+            exit 1
+          fi
+      - name: CI passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq '.total_count')
+          if [ "${passed:-0}" -lt 1 ]; then
+            echo "no successful CI run for $GITHUB_SHA" >&2
+            exit 1
+          fi
+
   build:
     name: "Release build: ${{ matrix.asset }}"
+    needs: guard
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -39,15 +79,6 @@ jobs:
       ASSET: ${{ matrix.asset }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The tag names the committed VERSION
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(cat VERSION)
-          if [ "$TAG" != "v$version" ]; then
-            echo "tag $TAG does not match VERSION $version" >&2
-            exit 1
-          fi
       - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
         with:
           targets: ${{ matrix.target }}
@@ -91,6 +122,8 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: dist
+      - name: Every binary fits release/size-limit
+        run: cargo run -q --locked -p huddle-release -- size dist/huddle-*
       - name: Write SHA256SUMS
         working-directory: dist
         run: sha256sum huddle-* | LC_ALL=C sort -k2,2 > SHA256SUMS
