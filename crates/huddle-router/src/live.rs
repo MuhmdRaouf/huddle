@@ -135,7 +135,7 @@ struct Active {
     lane: String,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct LaneStats {
     pub(crate) requests: u64,
     pub(crate) errors: u64,
@@ -531,9 +531,17 @@ impl LiveState {
         credits
     }
 
-    /// Everything a snapshot reads from the live state: the counters are copied under one hold
-    /// of the mutex, the event lines after it is released.
+    /// Everything a snapshot reads from the live state: plain copies are made under one hold of
+    /// the mutex, and the rows, buckets, counts and event lines are derived after it is
+    /// released, so a request's start or finish never waits behind them.
     pub fn copy(&self, now_ms: u64, lane_metas: &[LaneMeta]) -> LiveCopy {
+        let taken = self.take(now_ms);
+        let (events, path) = self.events.view();
+        taken.into_copy(self.started_ms, now_ms, lane_metas, events, path)
+    }
+
+    /// The copies `copy` derives from, made under one hold of the mutex.
+    fn take(&self, now_ms: u64) -> Taken {
         let now_second = now_ms / 1000;
         let mut inner = lock(&self.inner);
         trim_errors(&mut inner.error_times, now_ms);
@@ -559,47 +567,78 @@ impl LiveState {
                 agent: None,
             })
             .collect();
-        let recent = inner.recent.iter().cloned().collect();
-        let lanes = lane_metas
-            .iter()
-            .map(|meta| lane_row(meta, inner.lanes.get(&meta.id)))
-            .collect();
         for series in inner.models.values_mut() {
             series.prune(now_ms);
         }
         inner.models.retain(|_, series| !series.is_empty());
         // Numbered under the mutex: a larger number read the live state later.
         let read_seq = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
-        let plan = inner.plan;
-        let buckets = stats::buckets(&inner.models, now_ms);
-        let models = stats::model_rows(&inner.models, now_ms);
-        let recent_counts = recent_counts::count(&inner.models, now_ms);
-        let recent_rev = inner.rev;
-        let errors_5m = inner.error_times.len() as u32;
-        let last_error = inner.last_error.clone();
-        drop(inner);
-        let (events, path) = self.events.view();
-        LiveCopy {
-            started_ms: self.started_ms,
+        Taken {
             read_seq,
             per_second,
             in_flight,
-            recent,
-            lanes,
-            plan,
-            buckets,
-            models,
-            recent_counts,
-            recent_rev,
-            errors_5m,
-            last_error,
-            events,
-            path,
+            recent: inner.recent.iter().cloned().collect(),
+            lanes: inner.lanes.clone(),
+            models: inner.models.clone(),
+            plan: inner.plan,
+            recent_rev: inner.rev,
+            errors_5m: inner.error_times.len() as u32,
+            last_error: inner.last_error.clone(),
         }
     }
 
     fn bump(&self) {
         self.changes.send_modify(|count| *count += 1);
+    }
+}
+
+/// What one `copy` took from the live state under the mutex: plain copies only. A sample's
+/// session and upstream id are shared strings, so copying the samples allocates nothing per
+/// sample.
+struct Taken {
+    read_seq: u64,
+    per_second: Vec<u32>,
+    in_flight: Vec<InFlightRow>,
+    recent: Vec<RecentRow>,
+    lanes: HashMap<String, LaneStats>,
+    models: HashMap<String, ModelSeries>,
+    plan: Option<PlanUsage>,
+    recent_rev: u64,
+    errors_5m: u32,
+    last_error: Option<LastError>,
+}
+
+impl Taken {
+    /// Derives the lane rows, buckets, model rows and window counts, with no lock held.
+    fn into_copy(
+        self,
+        started_ms: u64,
+        now_ms: u64,
+        lane_metas: &[LaneMeta],
+        events: Vec<EventRow>,
+        path: PathView,
+    ) -> LiveCopy {
+        let lanes = lane_metas
+            .iter()
+            .map(|meta| lane_row(meta, self.lanes.get(&meta.id)))
+            .collect();
+        LiveCopy {
+            started_ms,
+            read_seq: self.read_seq,
+            per_second: self.per_second,
+            in_flight: self.in_flight,
+            recent: self.recent,
+            lanes,
+            plan: self.plan,
+            buckets: stats::buckets(&self.models, now_ms),
+            models: stats::model_rows(&self.models, now_ms),
+            recent_counts: recent_counts::count(&self.models, now_ms),
+            recent_rev: self.recent_rev,
+            errors_5m: self.errors_5m,
+            last_error: self.last_error,
+            events,
+            path,
+        }
     }
 }
 
@@ -673,8 +712,8 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
                 cache_read: cache_read.unwrap_or(0),
                 cache_write: cache_write.unwrap_or(0),
                 tokens_out: tokens_out.unwrap_or(0),
-                session: session.clone(),
-                upstream_id: finish.upstream_id.clone(),
+                session: session.as_deref().map(Arc::from),
+                upstream_id: finish.upstream_id.as_deref().map(Arc::from),
                 usage_known: finish.usage.is_some(),
             },
         );
@@ -827,6 +866,45 @@ pub(crate) mod tests {
             output_tokens: Some(output),
             ..Usage::default()
         }
+    }
+
+    #[test]
+    fn s61_the_rows_buckets_and_counts_are_derived_after_the_mutex_is_released() {
+        let live = LiveState::new(T0);
+        for (n, (model, status)) in [("glm-5.3", 200), ("glm-5.3", 500), ("kimi-k2", 200)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = T0 + 1_000 * n as u64;
+            let id = begin(&live, "zai", model, at);
+            live.first_byte(id, at + 300).expect("live");
+            live.finish(
+                id,
+                Finish {
+                    usage: Some(usage(100, 20)),
+                    ..end(status, None, at + 900)
+                },
+            );
+        }
+        let now = T0 + 10_000;
+        let metas = inputs(&["zai", "kimi"]);
+        let expected = live.copy(now, &metas);
+        let taken = live.take(now);
+        // A request path holds the mutex while the copy derives its numbers.
+        let held = lock(&live.inner);
+        let copy = taken.into_copy(
+            live.started_ms,
+            now,
+            &metas,
+            Vec::new(),
+            expected.path.clone(),
+        );
+        drop(held);
+        assert_eq!(copy.models, expected.models);
+        assert_eq!(copy.buckets, expected.buckets);
+        assert_eq!(copy.recent_counts, expected.recent_counts);
+        assert_eq!(copy.lanes, expected.lanes);
+        assert_eq!(copy.errors_5m, 1);
     }
 
     #[test]

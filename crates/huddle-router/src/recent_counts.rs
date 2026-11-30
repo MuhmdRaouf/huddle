@@ -66,12 +66,12 @@ pub fn count(models: &HashMap<String, ModelSeries>, now_ms: u64) -> RecentCounts
         let Some(session) = &sample.session else {
             continue;
         };
-        if !counts.by_session.contains_key(session) {
+        if !counts.by_session.contains_key(&**session) {
             counts
                 .by_session
-                .insert(session.clone(), SessionCounts::default());
+                .insert(session.to_string(), SessionCounts::default());
         }
-        let Some(entry) = counts.by_session.get_mut(session) else {
+        let Some(entry) = counts.by_session.get_mut(&**session) else {
             continue;
         };
         entry.requests += 1;

@@ -2,6 +2,7 @@
 //! 30-second chart buckets and the model table rows. Pure: every time is a parameter.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// Width of one chart bucket.
 pub const BUCKET_MS: u64 = 30_000;
@@ -28,15 +29,15 @@ pub struct Sample {
     pub cache_read: u64,
     pub cache_write: u64,
     pub tokens_out: u64,
-    pub session: Option<String>,
+    pub session: Option<Arc<str>>,
     /// The answer's `request-id`: the session logs credit the tokens by it.
-    pub upstream_id: Option<String>,
+    pub upstream_id: Option<Arc<str>>,
     /// False until the router or a session log read the request's usage.
     pub usage_known: bool,
 }
 
 /// One model's finished requests, oldest first, and the lane that served it last.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ModelSeries {
     pub lane: String,
     pub samples: VecDeque<Sample>,
