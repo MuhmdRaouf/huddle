@@ -13,7 +13,7 @@ use huddle_config::models_file::chosen;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
 use huddle_history::{History, ScanBudget};
-use huddle_keystore::port::platform_default;
+use huddle_keystore::port::{Keystore, platform_default};
 use serde_json::Value;
 
 const STATE_PATH: &str = "/huddle-router/state";
@@ -60,9 +60,13 @@ impl Machine {
     /// The five providers: lane in `providers.toml`, whether a key exists, the chosen models and
     /// their agent files. An unreadable `models.toml` reads as no choice.
     pub fn provider_setups(&self) -> Vec<ProviderSetup> {
+        self.provider_setups_in(platform_default(&self.paths).as_ref())
+    }
+
+    /// `provider_setups` against the given key store.
+    fn provider_setups_in(&self, store: &dyn Keystore) -> Vec<ProviderSetup> {
         let known: Vec<&str> = providers().iter().map(|p| p.id).collect();
         let enabled = read_enabled(&self.paths.config_dir, &known).unwrap_or_default();
-        let store = platform_default(&self.paths);
         let agents_dir = self.paths.claude_dir.join("agents");
         providers()
             .iter()
@@ -84,7 +88,7 @@ impl Machine {
                     display: provider.display,
                     slash: provider.slash,
                     lane: enabled.iter().any(|id| id == provider.id),
-                    key_present: env_key || matches!(store.get(provider.id), Ok(Some(_))),
+                    key_present: env_key || matches!(store.has(provider.id), Ok(true)),
                     models,
                     agents,
                 }
@@ -181,6 +185,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::{TempHome, machine};
     use huddle_config::models_file::set_chosen;
+    use huddle_keystore::port::{Keystore, KeystoreError, SecretString};
 
     fn kimi(home: &std::path::Path) -> super::ProviderSetup {
         machine(home, 1)
@@ -202,6 +207,31 @@ mod tests {
         let setup = kimi(&home);
         assert_eq!(setup.models, ids);
         assert_eq!(setup.agents, vec!["kimi-x9-made-up".to_string()]);
+    }
+
+    /// A store that holds a key for every provider and fails the test when a key is read.
+    struct OnlyHas;
+
+    impl Keystore for OnlyHas {
+        fn get(&self, provider: &str) -> Result<Option<SecretString>, KeystoreError> {
+            panic!("the key of {provider} was read");
+        }
+        fn has(&self, _provider: &str) -> Result<bool, KeystoreError> {
+            Ok(true)
+        }
+        fn set(&self, _provider: &str, _key: &SecretString) -> Result<(), KeystoreError> {
+            Ok(())
+        }
+        fn delete(&self, _provider: &str) -> Result<(), KeystoreError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn s19_the_providers_tool_tests_a_key_for_presence_without_reading_it() {
+        let home = TempHome::new("s19-has");
+        let setups = machine(&home, 1).provider_setups_in(&OnlyHas);
+        assert!(setups.iter().all(|setup| setup.key_present));
     }
 
     #[test]
