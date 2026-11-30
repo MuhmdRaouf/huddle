@@ -79,9 +79,8 @@ pub fn read(
             wiring,
             enabled: providers_file::read_enabled(&paths.config_dir, &known)
                 .map_err(|error| error.to_string()),
-            config_hosts: dashboard_hosts::read(&dashboard_hosts::config_path(paths))
-                .map(|hosts| hosts.len())
-                .map_err(|error| error.to_string()),
+            config_hosts: dashboard_hosts::trusted_hosts(&dashboard_hosts::config_path(paths))
+                .map(|hosts| hosts.len()),
             keys,
             agents: &agents,
         },

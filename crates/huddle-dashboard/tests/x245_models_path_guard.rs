@@ -52,6 +52,7 @@ async fn entry_on(with_port: bool) -> Rig {
         history: None,
         admin: Some(counting("admin", admin.clone())),
         dashboard_hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
+        config_faults: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
     tokio::spawn(async move {

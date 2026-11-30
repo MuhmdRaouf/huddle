@@ -111,6 +111,7 @@ async fn rig_seeded(fill: impl FnOnce(&Path)) -> Rig {
         history: None,
         admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(|| vec![HOST.to_string()]),
+        config_faults: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
     tokio::spawn(async move {

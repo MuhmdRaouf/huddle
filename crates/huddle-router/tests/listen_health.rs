@@ -12,7 +12,7 @@ fn health_only(providers: Vec<String>) -> Handler {
         let providers = providers.clone();
         Box::pin(async move {
             if req.uri().path() == HEALTH_PATH {
-                health_answer(&providers, &FdGauge::default(), None)
+                health_answer(&providers, &FdGauge::default(), None, &[])
             } else {
                 let mut r = Response::new(huddle_router::server::empty_body());
                 *r.status_mut() = StatusCode::NOT_FOUND;

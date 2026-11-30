@@ -56,6 +56,7 @@ async fn entry() -> Rig {
         history: None,
         admin: None,
         dashboard_hosts: Arc::new(Vec::new),
+        config_faults: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
     tokio::spawn(async move {
@@ -305,6 +306,7 @@ async fn dashboard_entry() -> Rig {
         history: None,
         admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(|| vec![DASHBOARD_HOST.to_string()]),
+        config_faults: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
     tokio::spawn(async move {

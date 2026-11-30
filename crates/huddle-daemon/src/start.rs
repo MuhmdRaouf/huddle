@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use huddle_config::env::Env;
-use huddle_config::fault::check_providers;
+use huddle_config::fault::{self, FaultMode, check_providers};
 use huddle_config::paths::Paths;
 use huddle_procs::detached::{DetachError, DetachSpec, start_detached_pid};
 use huddle_procs::live::is_alive;
@@ -64,6 +64,27 @@ const RECORD_NAME: &str = "router.toml";
 pub struct HealthAnswer {
     pub name: String,
     pub providers: Vec<String>,
+    /// The settings files the router holds as broken; none from a router that names none.
+    #[serde(default)]
+    pub config_faults: Vec<HealthFaultAnswer>,
+}
+
+/// One broken settings file as the health answer names it: the file and how the router took it
+/// (`reduced` or `last_good`).
+#[derive(Debug, Clone, serde::Deserialize, PartialEq, Eq)]
+pub struct HealthFaultAnswer {
+    pub file: String,
+    pub mode: String,
+}
+
+impl HealthAnswer {
+    /// How the router took a break of `file`, when its answer names one.
+    pub fn mode_of(&self, file: &str) -> Option<huddle_config::fault::FaultMode> {
+        self.config_faults
+            .iter()
+            .find(|fault| fault.file == file)
+            .and_then(|fault| huddle_config::fault::FaultMode::from_name(&fault.mode))
+    }
 }
 
 /// The record the running daemon publishes; the serve loop writes it.
@@ -424,16 +445,16 @@ fn start_gated(
     }
     let gated = mark.is_some();
     // A providers.toml that does not parse never stops a start: a router started on it serves
-    // Claude models only until it parses. The line names the file and where the parser stopped,
-    // never its text. A router that was already up may keep the lanes it had, so its line says
-    // only to fix the file.
+    // Claude models only until it parses. The line is the fault's sentence: the file and where
+    // the parser stopped, never its text, with the mode the started router's health answer
+    // names. A router that was already up may be handed over, so its sentence names no mode.
     let fault = check_providers(&opts.paths.config_dir).err();
-    let with_fault = |line: String, meanwhile: &str| match &fault {
-        Some(fault) => format!("{line}\nhuddle-router: {fault}: fix it{meanwhile}"),
+    let with_fault = |line: String, mode: Option<FaultMode>| match &fault {
+        Some(fault) => format!("{line}\nhuddle-router: {}", fault.sentence(mode)),
         None => line,
     };
     if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-        return updated_or_up(opts, &answer, by, gated).map(|line| with_fault(line, ""));
+        return updated_or_up(opts, &answer, by, gated).map(|line| with_fault(line, None));
     }
     // A held router lock means a daemon is up or coming up: wait for its answer, spawn nothing.
     let router_lock = lock_path(opts.paths);
@@ -456,10 +477,9 @@ fn start_gated(
     let deadline = Instant::now() + opts.budget;
     loop {
         if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-            return Ok(with_fault(
-                up_line(opts.port, &answer),
-                "; until it parses the router serves Claude models only",
-            ));
+            // The router that answers names how it took the file.
+            let mode = answer.mode_of(fault::PROVIDERS_FILE);
+            return Ok(with_fault(up_line(opts.port, &answer), mode));
         }
         // A daemon that lost the lock to a concurrent start exits while the winner comes up: the
         // exit is an error only when nobody holds the lock.
@@ -545,6 +565,7 @@ mod tests {
         let answer = HealthAnswer {
             name: "huddle-router".into(),
             providers: vec!["zai".into(), "kimi".into()],
+            config_faults: Vec::new(),
         };
         assert_eq!(
             up_line(4000, &answer),

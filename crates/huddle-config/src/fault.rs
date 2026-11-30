@@ -70,6 +70,99 @@ pub struct ConfigFile {
     pub capture: CaptureSettings,
 }
 
+/// How a router runs while a file is broken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultMode {
+    /// The file was broken when the router started: Claude models only, no provider lane, and
+    /// for config.toml no capture and no dashboard host.
+    Reduced,
+    /// The file broke while the router ran: it keeps the settings of its last good read.
+    LastGood,
+}
+
+impl FaultMode {
+    /// The name the dashboard and health answers carry.
+    pub fn name(self) -> &'static str {
+        match self {
+            FaultMode::Reduced => "reduced",
+            FaultMode::LastGood => "last_good",
+        }
+    }
+
+    /// The mode a name stands for; `None` for any other name.
+    pub fn from_name(name: &str) -> Option<FaultMode> {
+        match name {
+            "reduced" => Some(FaultMode::Reduced),
+            "last_good" => Some(FaultMode::LastGood),
+            _ => None,
+        }
+    }
+}
+
+/// When a caller tells of a broken file: how the running router took it, what the next start
+/// does because no router runs, or neither, when a running router has not named it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    Running(FaultMode),
+    NextStart,
+    Unknown,
+}
+
+impl Fault {
+    /// The one sentence every surface shows for this fault: the file, where the parser stopped
+    /// and what to do, then what huddle does meanwhile. `mode` is `None` when the caller cannot
+    /// tell how a running router took the break. Never a byte of the file.
+    pub fn sentence(&self, mode: Option<FaultMode>) -> String {
+        let config = self.file == CONFIG_FILE;
+        let meanwhile = match (mode, config) {
+            (Some(FaultMode::Reduced), true) => {
+                "huddle serves Claude models only, captures nothing and deletes nothing"
+            }
+            (Some(FaultMode::Reduced), false) => "huddle serves Claude models only",
+            (Some(FaultMode::LastGood), true) => {
+                "the running router keeps its last good settings and deletes nothing"
+            }
+            (Some(FaultMode::LastGood), false) => {
+                "the running router keeps its last good provider lanes"
+            }
+            (None, true) => "huddle keeps the settings it has and deletes nothing",
+            (None, false) => "huddle keeps the provider lanes it has",
+        };
+        format!("{self}: fix it. Until then {meanwhile}.")
+    }
+
+    /// The sentence for a router that is not running: what its next start does.
+    pub fn next_start_sentence(&self) -> String {
+        let meanwhile = if self.file == CONFIG_FILE {
+            "huddle serves Claude models only, captures nothing and deletes nothing"
+        } else {
+            "huddle serves Claude models only"
+        };
+        format!("{self}: fix it. At its next start {meanwhile}.")
+    }
+
+    /// The sentence at `moment`.
+    pub fn sentence_at(&self, moment: Moment) -> String {
+        match moment {
+            Moment::Running(mode) => self.sentence(Some(mode)),
+            Moment::NextStart => self.next_start_sentence(),
+            Moment::Unknown => self.sentence(None),
+        }
+    }
+}
+
+/// Every settings file that does not parse now, config.toml first: a parse check only, with no
+/// router call.
+pub fn check_all(config_path: &Path, config_dir: &Path) -> Vec<Fault> {
+    [
+        check_config(config_path).err(),
+        check_providers(config_dir).err(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The shape `providers_file` decodes; the field is decoded only to be checked.
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -231,6 +324,54 @@ mod tests {
         assert!(read.capture.enabled);
         assert_eq!(read.capture.keep_days, 7, "the capture default");
         assert_eq!(read.table["history"]["keep_days"].as_integer(), Some(7));
+    }
+
+    #[test]
+    fn s91_the_fault_sentence_never_holds_file_content() {
+        let home = TempHome::new();
+        let dir = home.root();
+        fs::write(
+            dir.join("config.toml"),
+            "[capture]\nenabled = true\nFAKE-TOKEN-0000 = = 1\n",
+        )
+        .expect("write");
+        fs::write(
+            dir.join("providers.toml"),
+            "providers = [\"kimi\"\nFAKE-TOKEN-0000 = = 1\n",
+        )
+        .expect("write");
+        let faults = check_all(&dir.join("config.toml"), dir);
+        assert_eq!(faults.len(), 2);
+        let config = &faults[0];
+        let column = config.position.map(|p| p.column).expect("a column");
+        assert_eq!(
+            config.sentence(Some(FaultMode::Reduced)),
+            format!(
+                "config.toml does not parse (line 3, column {column}): fix it. Until then huddle serves Claude models only, captures nothing and deletes nothing."
+            )
+        );
+        for fault in &faults {
+            for mode in [Some(FaultMode::Reduced), Some(FaultMode::LastGood), None] {
+                let sentence = fault.sentence(mode);
+                assert!(!sentence.contains("FAKE-TOKEN-0000"), "{sentence}");
+                assert!(sentence.contains(fault.file), "{sentence}");
+                assert!(sentence.contains(": fix it."), "{sentence}");
+            }
+        }
+        assert!(
+            faults[1]
+                .sentence(Some(FaultMode::LastGood))
+                .ends_with("Until then the running router keeps its last good provider lanes.")
+        );
+        let no_position = Fault {
+            file: CONFIG_FILE,
+            position: None,
+        };
+        assert_eq!(
+            no_position.sentence(Some(FaultMode::LastGood)),
+            "config.toml does not parse: fix it. Until then the running router keeps its last good settings and deletes nothing."
+        );
+        assert!(check_all(&dir.join("missing.toml"), &dir.join("nowhere")).is_empty());
     }
 
     #[test]

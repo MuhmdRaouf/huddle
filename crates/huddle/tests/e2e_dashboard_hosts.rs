@@ -156,9 +156,12 @@ fn router_status_lists_the_hosts_or_the_file_error() {
     let broken = status(&daemon);
     assert_eq!(broken.status.code(), Some(0));
     let text = out(&broken);
-    let path = config_file(&daemon.home).display().to_string();
     assert!(
-        text.contains(&format!("dashboard hosts: {path}: ")),
+        text.starts_with("config.toml does not parse (line 1, column "),
+        "{text}"
+    );
+    assert!(
+        text.contains("dashboard hosts: config.toml does not parse\n"),
         "{text}"
     );
 }

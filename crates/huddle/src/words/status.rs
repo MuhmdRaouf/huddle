@@ -66,6 +66,11 @@ pub fn run(args: &[String], env: &Env) -> i32 {
             return 1;
         }
     };
+    if !parsed.has("json") {
+        for line in config_fault_lines(env, &paths) {
+            let _ = writeln!(std::io::stdout(), "{line}");
+        }
+    }
     let store = JobStore::for_repo(&paths, &root);
     let now = now_ms();
     if let Err(error) = liveness::sweep(&store, now) {
@@ -107,6 +112,19 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         render::job_detail(&job, &tail, now)
     );
     0
+}
+
+/// One sentence per settings file that does not parse. Only then is the router asked how it took
+/// the break, so a healthy setup costs no health call.
+fn config_fault_lines(env: &Env, paths: &Paths) -> Vec<String> {
+    let config = huddle_config::dashboard_hosts::config_path(paths);
+    if huddle_config::fault::check_all(&config, &paths.config_dir).is_empty() {
+        return Vec::new();
+    }
+    let answer = huddle_config::paths::router_port(env)
+        .ok()
+        .and_then(|port| huddle_daemon::start::health(port, huddle_daemon::start::HEALTH_WAIT));
+    super::router::status::fault_sentences(paths, answer.as_ref())
 }
 
 /// Pretty JSON on stdout, or the error on stderr with exit 1.

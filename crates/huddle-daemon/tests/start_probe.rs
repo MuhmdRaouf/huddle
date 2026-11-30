@@ -65,7 +65,8 @@ fn health_reads_only_the_daemons_own_answer() {
         health(fake_daemon(GOOD, "200 OK"), Duration::from_millis(300)),
         Some(HealthAnswer {
             name: "huddle-router".into(),
-            providers: vec!["zai".into()]
+            providers: vec!["zai".into()],
+            config_faults: Vec::new(),
         })
     );
     assert_eq!(

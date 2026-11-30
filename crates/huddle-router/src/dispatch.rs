@@ -16,7 +16,7 @@ use crate::capture::tap::{AnswerCaptureTap, AnswerHead, RequestTap};
 use crate::capture::{CaptureMsg, CaptureSink};
 use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
-use crate::health::FdGauge;
+use crate::health::{FdGauge, HealthFault};
 use crate::keycache::sources_for;
 use crate::lane::{Lane, LaneError, Logger, identity_only, respond};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
@@ -235,6 +235,8 @@ pub struct Router {
     /// The settings file whose fault holds every lane, while one does; read only when a
     /// provider model finds no lane.
     held: RwLock<Option<&'static str>>,
+    /// The settings files the daemon holds as broken, as the health answer reports them.
+    config_faults: Arc<RwLock<Vec<HealthFault>>>,
 }
 
 impl Router {
@@ -396,6 +398,7 @@ impl Router {
                 capture_ids: OnceLock::new(),
                 capture_sink: OnceLock::new(),
                 held: RwLock::new(None),
+                config_faults: Arc::default(),
             }
         })
     }
@@ -495,6 +498,15 @@ impl Router {
             history: self.history.clone(),
             admin,
             dashboard_hosts: Arc::clone(&self.dashboard_hosts),
+            config_faults: {
+                let faults = Arc::clone(&self.config_faults);
+                Arc::new(move || {
+                    faults
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone()
+                })
+            },
         }));
         logged_admin(entry, Arc::clone(&self.log))
     }
@@ -631,6 +643,14 @@ impl Router {
             .iter()
             .filter_map(|lane| lane.held_key())
             .collect()
+    }
+
+    /// Sets the settings files the health answer names as broken, with how the router took each.
+    pub fn set_config_faults(&self, faults: Vec<HealthFault>) {
+        *self
+            .config_faults
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = faults;
     }
 
     /// Drops every lane because `file` does not parse: a model any provider claims is answered

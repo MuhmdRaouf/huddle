@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use super::plugins::installed_version;
 use super::{Check, Facts, Level};
+use huddle_config::dashboard_hosts::HostsProblem;
 
 pub fn checks(facts: &Facts) -> Vec<Check> {
     vec![
@@ -151,7 +152,21 @@ fn providers_file(facts: &Facts) -> Check {
 
 fn config_file(facts: &Facts) -> Check {
     match &facts.config_hosts {
-        Err(why) => check("config", "config.toml", Level::Fail, "invalid".into(), why),
+        // The page's banner names where the file breaks, so the check does not say it again.
+        Err(HostsProblem::DoesNotParse(_)) => check(
+            "config",
+            "config.toml",
+            Level::Fail,
+            "does not parse".into(),
+            "",
+        ),
+        Err(problem) => check(
+            "config",
+            "config.toml",
+            Level::Fail,
+            "invalid".into(),
+            &problem.to_string(),
+        ),
         Ok(0) => check("config", "config.toml", Level::Pass, "defaults".into(), ""),
         Ok(hosts) => check(
             "config",
@@ -168,6 +183,7 @@ mod tests {
     use super::*;
     use crate::feed::checks::Level;
     use crate::live_view::Wiring;
+    use huddle_config::dashboard_hosts::trusted_hosts;
     use std::collections::HashMap;
 
     const HUDDLE_CURRENT: &str = r#"{"plugins":{"huddle@muhmdraouf":[{"version":"0.0.3"}]}}"#;
@@ -296,9 +312,47 @@ mod tests {
         let mut f = facts(&keys);
         f.config_hosts = Ok(2);
         assert_eq!(check(&checks(&f), "config").value, "2 dashboard hosts");
-        f.config_hosts = Err("expected a table".into());
+        f.config_hosts = Err(HostsProblem::BadHost);
         let list = checks(&f);
         assert_eq!(check(&list, "config").level, Level::Fail);
-        assert_eq!(check(&list, "config").detail, "expected a table");
+        assert_eq!(
+            check(&list, "config").detail,
+            "a [dashboard] host in config.toml is not a bare host name"
+        );
+    }
+
+    #[test]
+    fn s91_the_config_check_never_holds_the_files_text() {
+        for (text, value, detail) in [
+            (
+                "[dashboard]\nhosts = \"FAKE-TOKEN-0000\"\n",
+                "does not parse",
+                "",
+            ),
+            (
+                "[dashboard]\nhosts = [\"FAKE-TOKEN-0000 x\"]\n",
+                "invalid",
+                "a [dashboard] host in config.toml is not a bare host name",
+            ),
+        ] {
+            let home = huddle_testkit::temp_home::TempHome::new();
+            let path = home.root().join("config.toml");
+            std::fs::write(&path, text).expect("write");
+            let keys = HashMap::new();
+            let mut f = facts(&keys);
+            f.config_hosts = trusted_hosts(&path).map(|hosts| hosts.len());
+            let list = checks(&f);
+            let config = check(&list, "config");
+            assert_eq!(config.level, Level::Fail, "{text}");
+            assert_eq!(config.value, value, "{text}");
+            assert_eq!(
+                config.detail, detail,
+                "{text}: the banner names a parse fault, once"
+            );
+            assert!(
+                !format!("{} {}", config.value, config.detail).contains("FAKE-TOKEN-0000"),
+                "{text}"
+            );
+        }
     }
 }

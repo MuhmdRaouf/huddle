@@ -18,7 +18,7 @@ use huddle_config::capture::CaptureSettings;
 use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
-use huddle_config::fault;
+use huddle_config::fault::{self, FaultMode};
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
@@ -26,6 +26,7 @@ use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::history_cache::HistoryLimit;
 use huddle_dashboard::history_view::Retention;
+use huddle_dashboard::live_view::ConfigFaultView;
 use huddle_dashboard::model_list::{ModelLists, catalog_list_urls};
 use huddle_dashboard::model_pick_answer::{
     ModelPicker, PickDone, PickPath, PickResult, PickState as AnswerState,
@@ -38,14 +39,14 @@ use huddle_procs::live::start_token;
 use huddle_router::capture::recorder::RecorderSink;
 use huddle_router::connect::{DrainOutcome, TunnelTracker};
 use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
-use huddle_router::health::FdGauge;
+use huddle_router::health::{FdGauge, HealthFault};
 use huddle_router::keycache::sources_for;
 use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
 use huddle_setup::model_pick::{PickState, apply_pick, checked_ids};
 use tokio::sync::{mpsc, watch};
 
 use crate::capture_boot;
-use crate::config_state::{self, Change, ConfigState, FileFaults};
+use crate::config_state::{Change, ConfigState, FileFaults};
 use crate::handover::{serve_handover, takeover as take_over_socket};
 use crate::history_sink::HistoryBridge;
 use crate::history_upkeep::{self, FillPlan};
@@ -540,6 +541,16 @@ async fn engine(
         let config = dashboard_hosts::config_path(&paths);
         Arc::new(move || dashboard_retention(&config))
     };
+    dashboard.config_faults = {
+        let faults = Arc::clone(&faults);
+        Arc::new(move || {
+            [faults.config.broken(), faults.providers.broken()]
+                .into_iter()
+                .flatten()
+                .map(|broken| ConfigFaultView::of(&broken.fault, broken.mode))
+                .collect()
+        })
+    };
     // The database is created and migrated once, here, so the writer threads that open it next
     // never race to create it.
     let opened = tokio::task::spawn_blocking({
@@ -621,6 +632,7 @@ async fn engine(
     if let Some(file) = faults.held_by() {
         router.hold_lanes(file);
     }
+    router.set_config_faults(health_faults(&faults));
     let _ = key_source.set(Arc::downgrade(&router));
     router.set_capture_sink(recorder);
     capture_now.bind(router.capture_flag());
@@ -1338,7 +1350,7 @@ async fn reload_tick(
     if held_before.is_some() {
         faults.providers.reduce();
         if let Change::Broke(broken) = &mut providers_change {
-            broken.mode = config_state::Mode::Reduced;
+            broken.mode = FaultMode::Reduced;
         }
     }
     for change in [config_change, providers_change] {
@@ -1348,6 +1360,7 @@ async fn reload_tick(
             Change::Fixed { file, .. } => log(format!("huddle-router: {file} parses again")),
         }
     }
+    router.set_config_faults(health_faults(faults));
     apply_capture(capture_now, config.capture, log);
     *dashboard_hosts_now
         .write()
@@ -1370,6 +1383,18 @@ async fn reload_tick(
             log(format!("huddle-router: now serving {}", names.join(", ")));
         }
     }
+}
+
+/// The settings files held as broken, as the health answer names them.
+fn health_faults(faults: &FileFaults) -> Vec<HealthFault> {
+    [faults.config.broken(), faults.providers.broken()]
+        .into_iter()
+        .flatten()
+        .map(|broken| HealthFault {
+            file: broken.fault.file,
+            mode: broken.mode.name(),
+        })
+        .collect()
 }
 
 /// The providers providers.toml enables now, read off the async runtime; none when it cannot be
@@ -1404,10 +1429,11 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
 }
 
 /// How much history the dashboard says is kept: what the next prune will use, or why it prunes
-/// none.
+/// none. A config.toml that does not parse is the config banner's to say.
 fn dashboard_retention(config: &Path) -> Retention {
     match history_upkeep::retention_days(config) {
         Ok(days) => Retention::Days(days),
+        Err(history_upkeep::PruneSkip::ConfigUnreadable) => Retention::ConfigFault,
         Err(skip) => Retention::NotPruning(skip.cause()),
     }
 }
@@ -1779,10 +1805,7 @@ mod tests {
         assert_eq!(dashboard_retention(&config), Retention::Days(7));
         std::fs::write(&config, "[history]\nkeep_days = 365\nsecret-marker = = 1\n")
             .expect("write");
-        assert_eq!(
-            dashboard_retention(&config),
-            Retention::NotPruning("config.toml cannot be read or does not parse")
-        );
+        assert_eq!(dashboard_retention(&config), Retention::ConfigFault);
         std::fs::write(&config, "[history]\nkeep_days = \"secret-marker\"\n").expect("write");
         assert_eq!(
             dashboard_retention(&config),

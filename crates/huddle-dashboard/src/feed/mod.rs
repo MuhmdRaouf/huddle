@@ -186,6 +186,8 @@ pub fn start(
         text_db: std::path::PathBuf::new(),
         // The daemon points this at the config file once it knows the config folder.
         retention: Arc::new(move || Retention::Days(keep_days)),
+        // The daemon points this at its settings-file faults.
+        config_faults: Arc::new(Vec::new),
         ping_every: crate::dashboard::PING_EVERY,
     }
 }

@@ -65,6 +65,7 @@ async fn router(quota_url: String) -> u16 {
         history: None,
         admin: Some(Arc::new(dashboard).handler()),
         dashboard_hosts: Arc::new(Vec::new),
+        config_faults: Arc::new(Vec::new),
     }));
     let (_tx, rx) = watch::channel(false);
     tokio::spawn(async move {

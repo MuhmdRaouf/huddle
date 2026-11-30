@@ -537,7 +537,7 @@ function applyCustom(){const f=DT.from,t=Math.min(DT.to,Date.now()),m=customErr(
  if(m){const n=$('#rerr');if(n)setHtml(n,esc(m));return}
  HIST.range='custom';HIST.from=f;HIST.to=t;rememberRange(f,t);applyRange()}
 /* rp:end */
-function loadMeta(){hget('/huddle-router/history?view=meta').then(d=>{const k=num(d.keep_days);if(d.not_pruning){HIST.skip=String(d.not_pruning);HIST.keep=Infinity}else if(k>0){HIST.skip='';HIST.keep=k}else return;if(!HIST.picking)renderRangeBar()},()=>{})}
+function loadMeta(){hget('/huddle-router/history?view=meta').then(d=>{const k=num(d.keep_days);if(d.not_pruning){HIST.skip=String(d.not_pruning);HIST.keep=Infinity}else if(d.config_fault){HIST.skip='';HIST.keep=Infinity}else if(k>0){HIST.skip='';HIST.keep=k}else return;if(!HIST.picking)renderRangeBar()},()=>{})}
 const pricesLine=d=>d?`<div class="legendrow">Estimated from list prices. Prices retrieved ${esc(d.prices_retrieved)}; Claude prices retrieved ${esc(d.claude_prices_retrieved)}.</div>`:'';
 const priceNote=()=>liveRange()?'':pricesLine(HIST.bk);
 
@@ -605,8 +605,11 @@ function navHtml(){return NAV.map(([g,items])=>`<div><div class="gl">${g}</div>$
 const dashHost=()=>arr(SNAP.hosts)[0]||location.host||'huddle router';
 const dashUrl=()=>arr(SNAP.hosts)[0]||location.host;
 function rcard(){return `<div class="r1">${dot(LOST?'bad':'ok',!LOST)}Router ${LOST?'down':'up'}${location.port?`<span class="chip">:${esc(location.port)}</span>`:''}</div><div class="r2"><div><span>Uptime</span><b>${upCell().replace(/ \d+s$/,'')}</b></div><div><span>CPU</span><b>${cpuCell()}</b></div><div><span>Memory</span><b>${mb(RT.rss)}</b></div></div>`}
+/* A settings file that does not parse: the router's own sentence, one line per file, as text. */
+function cfgBanner(){const b=$('#cfgban'),t=arr(SNAP.config_faults).map(f=>String(f&&f.sentence||'')).filter(Boolean).join('\n');if(b.textContent!==t)b.textContent=t;b.hidden=!t}
 function shell(){patch($('#nav'),navHtml());patch($('#rcard'),rcard());$('#clock').textContent=clock(NOW);
  $('#vchip').textContent=SNAP.version?'v'+SNAP.version:'';
+ cfgBanner();
  const hb=$('#hostbtn');hb.dataset.copy=dashUrl();patch(hb,`${dot(LOST?'bad':'ok',!LOST)}<span><span class="t blk">${esc(dashHost())}</span><span class="s">${location.host?'→ '+esc(location.host):'router'}</span></span>`);
  $('#livew').textContent=LOST?'Reconnecting':'Live';
  const lp=$('#livedot');lp.className='dot '+(LOST?'bad':'ok pulse')}

@@ -151,6 +151,47 @@ pub fn read(path: &Path) -> Result<Vec<String>, DashboardHostsError> {
     Ok(hosts)
 }
 
+/// Why the hosts the router would trust cannot be listed. Neither carries text of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostsProblem {
+    /// The file does not parse; the fault names where.
+    DoesNotParse(crate::fault::Fault),
+    /// A listed host is not a bare host name.
+    BadHost,
+}
+
+impl fmt::Display for HostsProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HostsProblem::DoesNotParse(fault) => write!(f, "{fault}"),
+            HostsProblem::BadHost => {
+                write!(
+                    f,
+                    "a [dashboard] host in config.toml is not a bare host name"
+                )
+            }
+        }
+    }
+}
+
+/// The hosts the router would trust from the file at `path`, from the same one read the router
+/// makes: sorted and deduplicated, none for a missing file. Every problem is named without a
+/// byte of the file, so a status line or the dashboard can show it.
+pub fn trusted_hosts(path: &Path) -> Result<Vec<String>, HostsProblem> {
+    let raw = match crate::fault::read_config(path) {
+        Ok(None) => return Ok(Vec::new()),
+        Ok(Some(file)) => file.hosts,
+        Err(fault) => return Err(HostsProblem::DoesNotParse(fault)),
+    };
+    let mut hosts = raw
+        .iter()
+        .map(|host| normalize(host).map_err(|_| HostsProblem::BadHost))
+        .collect::<Result<Vec<_>, _>>()?;
+    hosts.sort();
+    hosts.dedup();
+    Ok(hosts)
+}
+
 /// Lists `raw`; a host already listed leaves the file as it is.
 pub fn add(path: &Path, raw: &str) -> Result<Change, DashboardHostsError> {
     let host = normalize(raw)?;

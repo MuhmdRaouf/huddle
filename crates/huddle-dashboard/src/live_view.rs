@@ -105,6 +105,32 @@ pub struct SnapshotInputs {
     pub hosts: Vec<String>,
     /// Each set-up provider's quota, as the quota fetcher last answered.
     pub quota: BTreeMap<String, QuotaView>,
+    /// The settings files that do not parse now, config.toml first.
+    pub config_faults: Vec<ConfigFaultView>,
+}
+
+/// A settings file that does not parse, as the dashboard shows it: typed fields and the one
+/// sentence every surface shows. Never a byte of the file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConfigFaultView {
+    pub file: &'static str,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    /// `reduced` or `last_good`.
+    pub mode: &'static str,
+    pub sentence: String,
+}
+
+impl ConfigFaultView {
+    pub fn of(fault: &huddle_config::fault::Fault, mode: huddle_config::fault::FaultMode) -> Self {
+        ConfigFaultView {
+            file: fault.file,
+            line: fault.position.map(|position| position.line),
+            column: fault.position.map(|position| position.column),
+            mode: mode.name(),
+            sentence: fault.sentence(Some(mode)),
+        }
+    }
 }
 
 /// The router card's counters.
@@ -213,6 +239,8 @@ pub struct Snapshot {
     pub hosts: Vec<String>,
     /// What each provider says is left of its plan or balance, by provider id.
     pub providers: BTreeMap<String, ProviderView>,
+    /// The settings files that do not parse now; the page shows each sentence in its banner.
+    pub config_faults: Vec<ConfigFaultView>,
 }
 
 /// The machine's part of a snapshot: the shared reading plus the ids of the sessions that
@@ -350,6 +378,7 @@ pub fn snapshot(live: &LiveState, now_ms: u64, inputs: &SnapshotInputs) -> Snaps
         harnesses: inputs.harnesses.clone(),
         hosts: inputs.hosts.clone(),
         providers: provider_views(&inputs.quota, plan),
+        config_faults: inputs.config_faults.clone(),
     }
 }
 
@@ -562,7 +591,8 @@ mod tests {
                 "plugins",
                 "harnesses",
                 "hosts",
-                "providers"
+                "providers",
+                "config_faults"
             ])
         );
         assert_eq!(json["version"], "0.0.2");

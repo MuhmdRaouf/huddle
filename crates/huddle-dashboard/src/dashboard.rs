@@ -25,8 +25,8 @@ use crate::history_cache::{CacheKey, HistoryCache, HistoryLimit, newest_signatur
 use crate::history_view::{self, Query, Refusal, Retention};
 use crate::join;
 use crate::live_view::{
-    self, JobRow, ProcessUsage, SessionsReading, Snapshot, SnapshotInputs, Supervision, Wiring,
-    WiringState,
+    self, ConfigFaultView, JobRow, ProcessUsage, SessionsReading, Snapshot, SnapshotInputs,
+    Supervision, Wiring, WiringState,
 };
 use crate::model_pick_answer::ModelPicker;
 use crate::quota::QuotaFetcher;
@@ -140,6 +140,8 @@ pub struct DashboardInputs {
     pub text_db: PathBuf,
     /// How much history the router keeps (`[history] keep_days`), or why it prunes none.
     pub retention: Arc<dyn Fn() -> Retention + Send + Sync>,
+    /// The settings files that do not parse now, with how the router took each.
+    pub config_faults: Arc<dyn Fn() -> Vec<ConfigFaultView> + Send + Sync>,
     /// How often an idle feed sends its keep-alive comment: `PING_EVERY` unless a test sets it.
     pub ping_every: Duration,
 }
@@ -234,6 +236,7 @@ impl Default for DashboardInputs {
             history: Arc::new(|| None),
             text_db: PathBuf::new(),
             retention: Arc::new(|| Retention::Days(DEFAULT_KEEP_DAYS)),
+            config_faults: Arc::new(Vec::new),
             ping_every: PING_EVERY,
         }
     }
@@ -1083,6 +1086,7 @@ impl Dashboard {
             connections: (self.inputs.connections)(),
             supervision: (self.inputs.supervision)(),
             hosts: (self.inputs.hosts)(),
+            config_faults: (self.inputs.config_faults)(),
             plugins: checking(),
             harnesses: checking(),
             ..SnapshotInputs::default()

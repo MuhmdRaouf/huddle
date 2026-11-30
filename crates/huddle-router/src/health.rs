@@ -42,6 +42,14 @@ impl FdGauge {
     }
 }
 
+/// A settings file the router holds as broken, and how it took it: `reduced` (broken at start)
+/// or `last_good` (broke while it ran). The health answer stays healthy with one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HealthFault {
+    pub file: &'static str,
+    pub mode: &'static str,
+}
+
 #[derive(Serialize)]
 struct HealthBody<'a> {
     ok: bool,
@@ -51,6 +59,8 @@ struct HealthBody<'a> {
     open_files_limit: Option<u64>,
     open_files: Option<u64>,
     history_dropped: Option<u64>,
+    #[serde(skip_serializing_if = "<[HealthFault]>::is_empty")]
+    config_faults: &'a [HealthFault],
 }
 
 /// `history_dropped` is the rows the history sink lost; `None` when nothing records history.
@@ -58,6 +68,7 @@ pub fn health_answer(
     providers: &[String],
     fds: &FdGauge,
     history_dropped: Option<u64>,
+    config_faults: &[HealthFault],
 ) -> Response<RespBody> {
     let (open_files_limit, open_files) = fds.get();
     let body = HealthBody {
@@ -68,6 +79,7 @@ pub fn health_answer(
         open_files_limit,
         open_files,
         history_dropped,
+        config_faults,
     };
     // Serializing this fixed shape cannot fail; an empty body keeps the answer well-formed.
     let json = serde_json::to_string(&body).unwrap_or_default();

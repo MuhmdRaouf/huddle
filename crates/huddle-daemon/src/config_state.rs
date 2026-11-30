@@ -4,42 +4,20 @@
 
 use std::sync::RwLock;
 
-use huddle_config::fault::{CONFIG_FILE, Fault, PROVIDERS_FILE};
-
-/// How the router runs while the file is broken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// The file was broken when the router started: Claude models only, no provider lane, and
-    /// for config.toml no capture and no dashboard host.
-    Reduced,
-    /// The file broke while the router ran: it keeps the settings of its last good read.
-    LastGood,
-}
+use huddle_config::fault::{CONFIG_FILE, Fault, FaultMode, PROVIDERS_FILE};
 
 /// A fault and the mode it put the router in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Broken {
     pub fault: Fault,
-    pub mode: Mode,
+    pub mode: FaultMode,
 }
 
 impl Broken {
-    /// The one log line for this fault: the file, the parser's position and what the router does
-    /// meanwhile. Never a byte of the file.
+    /// The one log line for this fault: the sentence every surface shows. Never a byte of the
+    /// file.
     pub fn log_line(&self) -> String {
-        let providers = self.fault.file == PROVIDERS_FILE;
-        let meanwhile = match (self.mode, providers) {
-            (Mode::Reduced, false) => {
-                "serving Claude models only, capturing nothing and deleting nothing"
-            }
-            (Mode::LastGood, false) => "keeping the last good settings and deleting nothing",
-            (Mode::Reduced, true) => "serving Claude models only",
-            (Mode::LastGood, true) => "keeping the last good provider lanes",
-        };
-        format!(
-            "huddle-router: {}: fix it; {meanwhile} until it parses",
-            self.fault
-        )
+        format!("huddle-router: {}", self.fault.sentence(Some(self.mode)))
     }
 }
 
@@ -70,7 +48,7 @@ impl ConfigState {
         ConfigState {
             broken: RwLock::new(fault.map(|fault| Broken {
                 fault,
-                mode: Mode::Reduced,
+                mode: FaultMode::Reduced,
             })),
         }
     }
@@ -91,7 +69,7 @@ impl ConfigState {
     /// Whether the router runs in reduced mode now.
     pub fn reduced(&self) -> bool {
         self.broken()
-            .is_some_and(|broken| broken.mode == Mode::Reduced)
+            .is_some_and(|broken| broken.mode == FaultMode::Reduced)
     }
 
     /// Turns a fault into reduced mode: the router has no last good state of this file to keep,
@@ -99,7 +77,7 @@ impl ConfigState {
     pub fn reduce(&self) {
         let mut broken = self.broken.write().unwrap_or_else(|e| e.into_inner());
         if let Some(broken) = broken.as_mut() {
-            broken.mode = Mode::Reduced;
+            broken.mode = FaultMode::Reduced;
         }
     }
 
@@ -112,10 +90,10 @@ impl ConfigState {
             (None, None) => Change::Same,
             (Some(was), None) => Change::Fixed {
                 file: was.fault.file,
-                left_reduced: was.mode == Mode::Reduced,
+                left_reduced: was.mode == FaultMode::Reduced,
             },
             (was, Some(fault)) => {
-                let mode = was.as_ref().map_or(Mode::LastGood, |was| was.mode);
+                let mode = was.as_ref().map_or(FaultMode::LastGood, |was| was.mode);
                 let now = Broken { fault, mode };
                 let change = if was.as_ref() == Some(&now) {
                     Change::Same
@@ -171,7 +149,7 @@ mod tests {
         assert!(matches!(
             state.apply(Some(fault(4))),
             Change::Broke(Broken {
-                mode: Mode::Reduced,
+                mode: FaultMode::Reduced,
                 ..
             })
         ));
@@ -193,7 +171,7 @@ mod tests {
         let Change::Broke(broken) = state.apply(Some(fault(2))) else {
             panic!("want a break");
         };
-        assert_eq!(broken.mode, Mode::LastGood);
+        assert_eq!(broken.mode, FaultMode::LastGood);
         assert!(!state.reduced());
         assert!(!state.deletes_allowed());
         assert_eq!(
@@ -256,20 +234,20 @@ mod tests {
         };
         let reduced = Broken {
             fault: fault.clone(),
-            mode: Mode::Reduced,
+            mode: FaultMode::Reduced,
         };
         assert_eq!(
             reduced.log_line(),
-            "huddle-router: providers.toml does not parse (line 2, column 1): fix it; serving Claude models only until it parses"
+            "huddle-router: providers.toml does not parse (line 2, column 1): fix it. Until then huddle serves Claude models only."
         );
         let last_good = Broken {
             fault,
-            mode: Mode::LastGood,
+            mode: FaultMode::LastGood,
         };
         assert!(
             last_good
                 .log_line()
-                .ends_with("keeping the last good provider lanes until it parses")
+                .ends_with("Until then the running router keeps its last good provider lanes.")
         );
     }
 
@@ -277,12 +255,12 @@ mod tests {
     fn s89_the_log_line_names_the_file_and_position_only() {
         let line = Broken {
             fault: fault(3),
-            mode: Mode::Reduced,
+            mode: FaultMode::Reduced,
         }
         .log_line();
         assert_eq!(
             line,
-            "huddle-router: config.toml does not parse (line 3, column 1): fix it; serving Claude models only, capturing nothing and deleting nothing until it parses"
+            "huddle-router: config.toml does not parse (line 3, column 1): fix it. Until then huddle serves Claude models only, captures nothing and deletes nothing."
         );
     }
 }

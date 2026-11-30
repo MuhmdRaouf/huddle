@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use huddle_config::atomic::write_atomic;
 use huddle_config::clock::now_ms;
+use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
+use huddle_config::fault::{self, FaultMode};
 use huddle_config::paths::Paths;
 use huddle_daemon::start::IF_INSTALLED;
 use huddle_setup::settings::ledger_path;
@@ -126,6 +128,7 @@ fn session_start(env: &Env, paths: &Paths, exe: &Path) {
     }
     // Best effort: the agent files are cosmetic, and a hook never fails a session.
     let _ = huddle_setup::agent_files::sync(paths);
+    let mut started = false;
     if let Ok(port) = huddle_config::paths::router_port(env) {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         if let Err(error) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
@@ -134,16 +137,29 @@ fn session_start(env: &Env, paths: &Paths, exe: &Path) {
                 log_busy(paths, &probe_reason(paths, &error));
             } else {
                 start_router_detached(exe, SESSION_START);
+                started = true;
             }
         }
     }
-    let lines = session_providers(env, paths);
+    let mut lines = config_faults(paths, started);
+    lines.extend(session_providers(env, paths));
     if !lines.is_empty() {
         let message = lines.join("\n");
         if let Ok(json) = serde_json::to_string(&serde_json::json!({ "systemMessage": message })) {
             let _ = writeln!(std::io::stdout(), "{json}");
         }
     }
+}
+
+/// One sentence per settings file that does not parse: a parse check only, no router call. A
+/// router this hook just started runs on the broken file in reduced mode; a running one may keep
+/// what it had, so its sentence names no mode.
+fn config_faults(paths: &Paths, started: bool) -> Vec<String> {
+    let mode = started.then_some(FaultMode::Reduced);
+    fault::check_all(&dashboard_hosts::config_path(paths), &paths.config_dir)
+        .iter()
+        .map(|fault| fault.sentence(mode))
+        .collect()
 }
 
 /// One pass over the enabled providers: re-applies a plugin update's wiring removal, keeps one

@@ -22,7 +22,7 @@ use tokio::sync::{oneshot, watch};
 use crate::anthropic::client_stalled_answer;
 use crate::connect::{TunnelTracker, drive_through_drain};
 use crate::crashlog::Logger;
-use crate::health::{FdGauge, HEALTH_PATH, health_answer};
+use crate::health::{FdGauge, HEALTH_PATH, HealthFault, health_answer};
 use crate::live::HistorySink;
 use crate::models_guard::{PickerRefusal, picker_refusal};
 use crate::upstream::{IDLE_TIMEOUT, MAX_BUF_SIZE};
@@ -325,6 +325,8 @@ pub struct EntryCtx {
     /// The hosts besides the loopback that may reach the dashboard's read-only paths, read
     /// fresh per request so a config change applies without a restart.
     pub dashboard_hosts: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// The settings files the daemon holds as broken, for the health answer.
+    pub config_faults: Arc<dyn Fn() -> Vec<HealthFault> + Send + Sync>,
 }
 
 /// What a request's Host header says about who is asking.
@@ -626,7 +628,12 @@ pub fn entry_handler(ctx: Arc<EntryCtx>) -> Handler {
             if req.uri().path() == HEALTH_PATH {
                 if req.method() == Method::GET {
                     let dropped = ctx.history.as_ref().map(|sink| sink.dropped());
-                    return health_answer(&(ctx.providers)(), &ctx.fds, dropped);
+                    return health_answer(
+                        &(ctx.providers)(),
+                        &ctx.fds,
+                        dropped,
+                        &(ctx.config_faults)(),
+                    );
                 }
                 return not_found();
             }

@@ -140,6 +140,9 @@ pub enum Retention {
     Days(u64),
     /// Pruning is skipped; the cause names the file or the key, never their text.
     NotPruning(&'static str),
+    /// Pruning is skipped because config.toml does not parse; the page's config banner says so,
+    /// so the history note does not say it again.
+    ConfigFault,
 }
 
 /// Why a request did not parse.
@@ -202,7 +205,7 @@ fn window_of(
     // While pruning is skipped every row is still on disk, so no window is cut.
     let earliest = match retention {
         Retention::Days(days) => now_ms.saturating_sub(days.saturating_mul(DAY)),
-        Retention::NotPruning(_) => 0,
+        Retention::NotPruning(_) | Retention::ConfigFault => 0,
     };
     let end = now_ms + 1;
     let window = match (from, to) {
@@ -848,6 +851,9 @@ fn meta_answer(retention: Retention) -> Value {
         Retention::Days(days) => json!({ "view": "meta", "keep_days": days }),
         Retention::NotPruning(cause) => {
             json!({ "view": "meta", "keep_days": null, "not_pruning": cause })
+        }
+        Retention::ConfigFault => {
+            json!({ "view": "meta", "keep_days": null, "config_fault": true })
         }
     }
 }

@@ -2,8 +2,9 @@
 
 use std::io::Write;
 
-use huddle_config::dashboard_hosts;
+use huddle_config::dashboard_hosts::{self, HostsProblem};
 use huddle_config::env::Env;
+use huddle_config::fault::{self, Moment};
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
 use huddle_daemon::start::{
@@ -30,7 +31,13 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     // one; a stale record leaves pid, port, version and started unknown.
     let record = read_record(&paths)
         .filter(|record| record.pid > 0 && is_alive(record.pid) && record.port == port);
-    let Some(answer) = health(port, HEALTH_WAIT) else {
+    let answer = health(port, HEALTH_WAIT);
+    if !json {
+        for line in fault_sentences(&paths, answer.as_ref()) {
+            let _ = writeln!(std::io::stdout(), "{line}");
+        }
+    }
+    let Some(answer) = answer else {
         // A live parent with a worker record holds the socket while its worker restarts.
         return match record.filter(|record| record.worker > 0) {
             Some(record) => restarting(json, &record),
@@ -42,6 +49,23 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     } else {
         answer_plain(port, &answer, record.as_ref(), &paths)
     }
+}
+
+/// One sentence per settings file that does not parse: how the running router took it, from its
+/// health answer, or what the next start does when nothing answers.
+pub(crate) fn fault_sentences(paths: &Paths, answer: Option<&HealthAnswer>) -> Vec<String> {
+    fault::check_all(&dashboard_hosts::config_path(paths), &paths.config_dir)
+        .iter()
+        .map(|fault| {
+            let moment = match answer {
+                None => Moment::NextStart,
+                Some(answer) => answer
+                    .mode_of(fault.file)
+                    .map_or(Moment::Unknown, Moment::Running),
+            };
+            fault.sentence_at(moment)
+        })
+        .collect()
 }
 
 /// Nothing answers on the port: exit 6, on stdout for `--json` and the next steps on stderr
@@ -154,13 +178,16 @@ fn restarts_phrase(record: &RouterRecord) -> String {
     }
 }
 
-/// The dashboard hosts the next config read yields, or the error that makes the router accept
-/// loopback only.
+/// The dashboard hosts the next config read yields, or why it yields none. No text of the file:
+/// a parse fault is named by the sentence above this line.
 fn hosts_line(paths: &Paths) -> String {
-    match dashboard_hosts::read(&dashboard_hosts::config_path(paths)) {
+    match dashboard_hosts::trusted_hosts(&dashboard_hosts::config_path(paths)) {
         Ok(hosts) if hosts.is_empty() => "dashboard hosts: none".to_string(),
         Ok(hosts) => format!("dashboard hosts: {}", hosts.join(", ")),
-        Err(error) => format!("dashboard hosts: {error}"),
+        Err(HostsProblem::DoesNotParse(_)) => {
+            "dashboard hosts: config.toml does not parse".to_string()
+        }
+        Err(problem) => format!("dashboard hosts: {problem}"),
     }
 }
 

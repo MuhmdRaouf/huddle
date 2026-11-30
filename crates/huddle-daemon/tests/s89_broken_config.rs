@@ -431,3 +431,83 @@ async fn s90_fixing_config_keeps_the_providers_hold() {
     assert_eq!(status, 200, "{body}");
     daemon.stop().await;
 }
+
+#[tokio::test]
+async fn s91_the_dashboard_answer_carries_the_fault() {
+    let daemon = Daemon::start(BROKEN, |paths| write_providers(paths, BROKEN_PROVIDERS)).await;
+    let (status, body) = daemon
+        .get("/huddle-router/state", None)
+        .await
+        .expect("state");
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains(KEY), "{body}");
+    let state: serde_json::Value = serde_json::from_str(&body).expect("json");
+    let faults = state["config_faults"].as_array().expect("config_faults");
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    assert_eq!(faults[0]["file"], "config.toml");
+    assert_eq!(faults[0]["line"], 6);
+    assert!(faults[0]["column"].as_u64().is_some(), "{faults:?}");
+    assert_eq!(faults[0]["mode"], "reduced");
+    let sentence = faults[0]["sentence"].as_str().expect("sentence");
+    assert!(
+        sentence.starts_with("config.toml does not parse (line 6, column ")
+            && sentence.ends_with(
+                ": fix it. Until then huddle serves Claude models only, captures nothing and deletes nothing."
+            ),
+        "{sentence}"
+    );
+    assert_eq!(faults[1]["file"], "providers.toml");
+    assert_eq!(faults[1]["line"], 2);
+    assert_eq!(faults[1]["mode"], "reduced");
+
+    let (status, meta) = daemon
+        .get("/huddle-router/history?view=meta", None)
+        .await
+        .expect("meta");
+    assert_eq!(status, 200, "{meta}");
+    let meta: serde_json::Value = serde_json::from_str(&meta).expect("json");
+    assert_eq!(meta["config_fault"], true, "{meta}");
+    assert!(
+        meta.get("not_pruning").is_none(),
+        "one cause, said once: {meta}"
+    );
+
+    write_config(&daemon.paths, GOOD);
+    write_providers(&daemon.paths, "providers = [\"kimi\"]\n");
+    daemon.wait_for_line("now serving kimi").await;
+    let (_, body) = daemon
+        .get("/huddle-router/state", None)
+        .await
+        .expect("state");
+    let state: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(state["config_faults"], serde_json::json!([]));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn s91_the_health_answer_carries_each_faults_mode() {
+    let daemon = Daemon::start(BROKEN, |_| {}).await;
+    let health: serde_json::Value =
+        serde_json::from_str(&daemon.wait_for_health().await).expect("json");
+    assert_eq!(health["ok"], true, "reduced mode stays healthy");
+    assert_eq!(
+        health["config_faults"],
+        serde_json::json!([{"file": "config.toml", "mode": "reduced"}])
+    );
+    write_config(&daemon.paths, GOOD);
+    daemon.wait_for_line("config.toml parses again").await;
+    let health: serde_json::Value =
+        serde_json::from_str(&daemon.wait_for_health().await).expect("json");
+    assert!(health.get("config_faults").is_none(), "{health}");
+    write_config(&daemon.paths, BROKEN);
+    daemon
+        .wait_for_line("Until then the running router keeps its last good settings")
+        .await;
+    let health: serde_json::Value =
+        serde_json::from_str(&daemon.wait_for_health().await).expect("json");
+    assert_eq!(
+        health["config_faults"],
+        serde_json::json!([{"file": "config.toml", "mode": "last_good"}])
+    );
+    daemon.stop().await;
+}

@@ -49,7 +49,7 @@ fn x6_an_accept_error_logs_one_line_per_minute() {
 }
 
 async fn body_text(gauge: &FdGauge) -> String {
-    let answer = health_answer(&[], gauge, None);
+    let answer = health_answer(&[], gauge, None, &[]);
     let bytes = BodyExt::collect(answer.into_body())
         .await
         .expect("body")

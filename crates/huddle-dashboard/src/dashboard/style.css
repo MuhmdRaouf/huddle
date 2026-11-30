@@ -544,3 +544,4 @@ details.fold{margin:22px 0 0}details.fold summary{cursor:pointer;color:var(--mut
 .legendrow>span{display:inline-flex;align-items:center;gap:6px}
 
 td.hostcmd .cmd{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.cfgban{white-space:pre-line;margin:12px 16px 0;padding:10px 14px;border:1px solid var(--bad);border-radius:8px;color:var(--bad);font-size:13px}
