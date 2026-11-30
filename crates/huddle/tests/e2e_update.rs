@@ -313,3 +313,79 @@ fn e3_update_hands_a_stale_router_over_though_the_link_is_current() {
     assert_eq!(stdout_of(&out), format!("huddle {OLD} → {new}\n"));
     assert_eq!(router_calls(&root), format!("start {new}\n"));
 }
+
+/// A `mv` on PATH that refuses to move anything onto a versioned binary, as a full disk or a
+/// read-only bin folder would; every other move goes through.
+fn failing_copy_into_bin(root: &Path) {
+    write_executable(
+        &shims(root).join("mv"),
+        "#!/bin/sh\ncase \"$3\" in */huddle-[0-9]*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    )
+    .expect("write mv");
+}
+
+#[test]
+fn s49_a_failed_copy_into_bin_keeps_the_working_install() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    install(&root, OLD);
+    let version = pinned_version();
+    let base = fake_release(&root, &version, false);
+    let latest = latest_url(&root, &version);
+    failing_copy_into_bin(&root);
+
+    let out = update(&home, &base, &latest);
+
+    assert_ne!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{OLD}")));
+    let cache = root.join(".cache/huddle");
+    let leftovers: Vec<String> = fs::read_dir(&cache)
+        .map(|entries| {
+            entries
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "downloads left in the cache: {leftovers:?}"
+    );
+    assert_eq!(temps_in_bin(&root), Vec::<String>::new());
+}
+
+/// The `.huddle.*` temp files left in the bin folder.
+fn temps_in_bin(root: &Path) -> Vec<String> {
+    fs::read_dir(root.join(".local/share/huddle/bin"))
+        .expect("read bin")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".huddle."))
+        .collect()
+}
+
+#[test]
+fn s49_a_failed_link_switch_keeps_the_old_link_and_says_so() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    install(&root, OLD);
+    let version = pinned_version();
+    let base = fake_release(&root, &version, false);
+    let latest = latest_url(&root, &version);
+    write_executable(
+        &shims(&root).join("mv"),
+        "#!/bin/sh\ncase \"$3\" in */bin/huddle) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    )
+    .expect("write mv");
+
+    let out = update(&home, &base, &latest);
+
+    assert_ne!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    assert!(
+        !stdout_of(&out).contains('→'),
+        "a failed link switch reported success: {}",
+        stdout_of(&out)
+    );
+    assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{OLD}")));
+    assert_eq!(temps_in_bin(&root), Vec::<String>::new());
+    assert_eq!(router_calls(&root), "", "the new router was started");
+}

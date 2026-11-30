@@ -395,3 +395,66 @@ fn x15_a_local_build_says_it_is_building_and_names_the_log() {
         "the building line follows the download line: {stderr}"
     );
 }
+
+#[test]
+fn s49_a_failed_move_of_the_built_binary_exits_and_leaves_no_link() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let shim_dir = shims(&root, true);
+    write_exec(
+        &shim_dir.join("mv"),
+        "#!/bin/sh\ncase \"$3\" in */huddle-[0-9]*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    );
+    let src = checkout(&root, "src");
+    let base = format!("file://{}", root.join("none").display());
+
+    let out = run(&home, &shim_dir, &base, Some(&src), &dist_run(), &["setup"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("could not copy the built huddle"),
+        "{stderr}"
+    );
+    let bin_dir = root.join(".local/share/huddle/bin");
+    let link = bin_dir.join("huddle");
+    assert!(
+        fs::symlink_metadata(&link).is_err() || link.exists(),
+        "bin/huddle dangles"
+    );
+    let left: Vec<String> = fs::read_dir(&bin_dir)
+        .expect("read bin")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".huddle.") || n == &format!("huddle-{version}.local"))
+        .collect();
+    assert!(left.is_empty(), "left in bin: {left:?}");
+}
+
+#[test]
+fn s49_a_killed_download_leaves_no_temp_file() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, false);
+    // The curl writes half a file, then the script is killed: its pid is in the temp name.
+    write_exec(
+        &shim_dir.join("curl"),
+        "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=$2; shift 2 ;;\n    *) shift ;;\n  esac\ndone\necho partial >\"$out\"\npid=${out##*/.huddle.}\npid=${pid%%.*}\nkill -TERM \"$pid\"\nexit 0\n",
+    );
+    let base = format!("file://{}", root.join("none").display());
+
+    let out = run(&home, &shim_dir, &base, None, &dist_run(), &["setup"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(143),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let left: Vec<String> = fs::read_dir(root.join(".cache/huddle"))
+        .expect("read cache")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".huddle."))
+        .collect();
+    assert!(left.is_empty(), "temp files left in the cache: {left:?}");
+}

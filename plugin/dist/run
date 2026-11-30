@@ -70,6 +70,11 @@ if [ "$os" = unsupported ] || [ "$arch" = unsupported ]; then
   exit 127
 fi
 
+# A killed or failed setup or update leaves none of its own temp files behind.
+trap 'rm -f "$cache_home/.huddle.$$.download" "$cache_home/.huddle.$$.sums" "$bin_dir/.huddle.$$.landing" "$bin_dir/.huddle.$$.build" "$bin_dir/.huddle.$$.link"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
 asset=huddle-$os-$arch
 url=$base/v$version/$asset
 sums_url=$base/v$version/SHA256SUMS
@@ -147,7 +152,13 @@ fetch_release() {
     exit 127
   fi
   # The rename into place stays inside bin_dir, so a reader never sees a half-copied binary.
-  chmod 755 "$tmp" && mv -f "$tmp" "$bin_dir/.huddle.$$.landing" && mv -f "$bin_dir/.huddle.$$.landing" "$target"
+  # A failed copy (a full disk, a read-only bin folder) stops here and leaves the install as it was.
+  landing=$bin_dir/.huddle.$$.landing
+  if ! { chmod 755 "$tmp" && mv -f "$tmp" "$landing" && mv -f "$landing" "$target"; }; then
+    rm -f "$tmp" "$landing"
+    printf 'huddle: could not copy huddle %s into %s\n' "$version" "$bin_dir" >&2
+    exit 1
+  fi
   rm -f "$target.local"
 }
 
@@ -193,7 +204,11 @@ build_local() {
   if command -v codesign >/dev/null 2>&1; then
     codesign -s - -f -i huddle "$tmp" >/dev/null 2>&1 || true
   fi
-  mv -f "$tmp" "$target" && : >"$target.local"
+  if ! { mv -f "$tmp" "$target" && : >"$target.local"; }; then
+    rm -f "$tmp"
+    printf 'huddle: could not copy the built huddle into %s\n' "$bin_dir" >&2
+    exit 1
+  fi
 }
 
 # The version of the router that answers on the port; empty when none does or it does not say.
@@ -277,7 +292,16 @@ elif [ ! -x "$target" ] || [ -e "$target.local" ]; then
     build_local
   fi
 fi
-point_link
+# The link moves only onto a binary that is there: a dangling link would silence every hook.
+if [ ! -x "$target" ]; then
+  printf 'huddle: huddle %s is not in %s; the install is unchanged\n' "$version" "$bin_dir" >&2
+  exit 1
+fi
+if ! point_link; then
+  rm -f "$bin_dir/.huddle.$$.link"
+  printf 'huddle: could not point %s at huddle %s\n' "$link" "$version" >&2
+  exit 1
+fi
 if [ "$word" = update ]; then
   if [ "$was_running" = 1 ] && ! "$target" router start >/dev/null; then
     printf 'huddle: huddle %s is installed but the router did not hand over; run huddle router start\n' "$version" >&2

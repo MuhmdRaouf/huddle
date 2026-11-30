@@ -130,6 +130,60 @@ fn setup_downloads_verifies_installs_and_runs_the_binary() {
 }
 
 #[test]
+fn s49_a_failed_copy_into_bin_leaves_no_dangling_link() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let base = fake_release(&root, &version, false);
+    let shim_dir = shims(&root, "Linux", "x86_64");
+    write_executable(
+        &shim_dir.join("mv"),
+        "#!/bin/sh\ncase \"$3\" in */huddle-[0-9]*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    )
+    .expect("write mv");
+
+    let out = run_bootstrap(&home, &shim_dir, &base, &["setup", "--install"]);
+
+    assert_ne!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
+    let link = root.join(".local/share/huddle/bin/huddle");
+    assert!(
+        fs::symlink_metadata(&link).is_err() || link.exists(),
+        "bin/huddle points at a file that does not exist: {:?}",
+        fs::read_link(&link)
+    );
+    let temps: Vec<String> = fs::read_dir(root.join(".local/share/huddle/bin"))
+        .expect("read bin")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".huddle."))
+        .collect();
+    assert!(temps.is_empty(), "temp files left in bin: {temps:?}");
+}
+
+#[test]
+fn s49_a_failed_link_switch_on_a_first_setup_patches_nothing() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let version = pinned_version();
+    let base = fake_release(&root, &version, false);
+    let shim_dir = shims(&root, "Linux", "x86_64");
+    write_executable(
+        &shim_dir.join("mv"),
+        "#!/bin/sh\ncase \"$3\" in */bin/huddle) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+    )
+    .expect("write mv");
+
+    let out = run_bootstrap(&home, &shim_dir, &base, &["setup", "--install"]);
+
+    assert_ne!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
+    assert_eq!(stdout_of(&out), "", "the binary ran setup without a link");
+    assert!(
+        stderr_of(&out).contains("could not point"),
+        "{}",
+        stderr_of(&out)
+    );
+}
+
+#[test]
 fn x15_setup_says_what_it_downloads() {
     let home = TempHome::new();
     let root = home.root().to_path_buf();

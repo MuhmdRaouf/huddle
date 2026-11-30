@@ -1203,3 +1203,21 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a map keyed by a name from outside the page (a folder, a repository, a session, a
   model, a lane, a hash key) has no inherited keys (`Object.create(null)`), and a page is opened
   only when `PAGES` has it as its own key.
+
+## 2026-11-30, a failed copy into bin left the huddle link dangling
+
+- **What happened:** a read of the code found that when setup or update could not copy the new
+  binary into `bin/` (a full disk, a read-only or missing folder), it still pointed `bin/huddle`
+  at the missing file. `settings.json` kept the proxy on the router, the hooks found no binary
+  and stayed silent, nothing brought the router back after the next reboot, and
+  `/huddle:uninstall` said to run setup first. An update broke an install that worked.
+- **Cause:** `fetch_release`'s status was its trailing `rm -f`'s, always 0, whatever its chmod
+  and moves did; the link switch and the local build's move were never checked either.
+- **Guard:** crates/huddle/tests/bootstrap_download.rs:s49_a_failed_copy_into_bin_leaves_no_dangling_link,
+  crates/huddle/tests/bootstrap_download.rs:s49_a_failed_link_switch_on_a_first_setup_patches_nothing,
+  crates/huddle/tests/e2e_update.rs:s49_a_failed_copy_into_bin_keeps_the_working_install,
+  crates/huddle/tests/e2e_update.rs:s49_a_failed_link_switch_keeps_the_old_link_and_says_so,
+  crates/huddle/tests/bootstrap_cargo.rs:s49_a_failed_move_of_the_built_binary_exits_and_leaves_no_link,
+  crates/huddle/tests/bootstrap_cargo.rs:s49_a_killed_download_leaves_no_temp_file
+- **Rule:** the link moves only after the binary is in place, every step's status is checked,
+  and a failed or killed run removes its own temp files.
