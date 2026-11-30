@@ -3,7 +3,7 @@
 //! a release whose newest built-in model is another one never moves its row or agent. Only a
 //! provider huddle has written nothing for gets the newest built-in model.
 
-use huddle_catalog::models::{base_id, is_known, newest};
+use huddle_catalog::models::{base_id, is_known, newest, plain_id};
 use huddle_catalog::providers::Provider;
 use huddle_config::models_file::{self, ModelsFileError};
 use huddle_config::paths::Paths;
@@ -17,8 +17,6 @@ use crate::settings::{SettingsError, load_doc, settings_path};
 pub enum Recorded {
     /// No file, or no entry for the provider.
     Missing,
-    /// The file could not be read or parsed.
-    Unreadable,
     /// The provider's entry, an empty list included.
     Ids(Vec<String>),
 }
@@ -41,20 +39,17 @@ impl std::fmt::Display for KeptPickError {
 
 impl std::error::Error for KeptPickError {}
 
-/// The ids to record as the provider's pick, None when nothing is to be recorded: an entry is
-/// already there, or the file cannot be read (it is never overwritten). With no entry, the pick
-/// is what huddle wrote into `/model` for the provider, in that order, an id the catalog knows
-/// without its `[1m]` suffix; with nothing written, the newest built-in model.
+/// The ids to record as the provider's pick, None when an entry is already there (it is never
+/// overwritten). With no entry, the pick is what huddle wrote into `/model` for the provider, in
+/// that order, an id the catalog knows without its `[1m]` suffix, and only ids `/model` can show
+/// ([`plain_id`]); with no such id written, the newest built-in model.
 pub fn pick_to_record(
     provider: &Provider,
     recorded: &Recorded,
     written: &[String],
 ) -> Option<Vec<String>> {
     match recorded {
-        Recorded::Ids(_) | Recorded::Unreadable => None,
-        Recorded::Missing if written.is_empty() => {
-            newest(provider).map(|model| vec![model.id.to_string()])
-        }
+        Recorded::Ids(_) => None,
         Recorded::Missing => {
             let mut ids: Vec<String> = Vec::new();
             for id in written {
@@ -63,9 +58,12 @@ pub fn pick_to_record(
                 } else {
                     id.as_str()
                 };
-                if ids.iter().all(|seen| seen != id) {
+                if plain_id(id) && ids.iter().all(|seen| seen != id) {
                     ids.push(id.to_string());
                 }
+            }
+            if ids.is_empty() {
+                return newest(provider).map(|model| vec![model.id.to_string()]);
             }
             Some(ids)
         }
@@ -108,7 +106,8 @@ pub fn written_rows(
 
 /// Records the provider's pick in models.toml when it has none (see [`pick_to_record`]). An
 /// unreadable models.toml, settings.json or ledger is an error and nothing is written, so the
-/// caller leaves the provider's rows and agents as they are. A recorded pick is never changed.
+/// caller leaves the provider's rows and agents as they are. A recorded pick is never changed,
+/// a pick saved after the read included: the write checks for an entry under the file's lock.
 pub fn record(paths: &Paths, provider: &Provider) -> Result<(), KeptPickError> {
     let recorded = match models_file::chosen(&paths.config_dir, provider.id) {
         Ok(None) => Recorded::Missing,
@@ -122,7 +121,8 @@ pub fn record(paths: &Paths, provider: &Provider) -> Result<(), KeptPickError> {
     let ledger = read_ledger(&ledger_path(paths, provider.id)).map_err(KeptPickError::Settings)?;
     let written = written_rows(provider, &doc, ledger.as_ref());
     match pick_to_record(provider, &recorded, &written) {
-        Some(ids) => models_file::set_chosen(&paths.config_dir, provider.id, &ids)
+        Some(ids) => models_file::set_chosen_if_absent(&paths.config_dir, provider.id, &ids)
+            .map(|_| ())
             .map_err(KeptPickError::Models),
         None => Ok(()),
     }
@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn q6_pick_to_record_table() {
         let kimi = provider_by_id("kimi").expect("kimi");
-        let cases: [(Recorded, Vec<String>, Option<Vec<String>>); 8] = [
+        let cases: [(Recorded, Vec<String>, Option<Vec<String>>); 7] = [
             // A fresh setup: nothing written, the newest built-in model.
             (Recorded::Missing, ids(&[]), Some(ids(&["kimi-k3.1-pro"]))),
             // An old install: what huddle wrote, in that order.
@@ -170,14 +170,37 @@ mod tests {
             // A recorded pick, an empty one included, stays.
             (Recorded::Ids(ids(&["kimi-k3"])), ids(&[]), None),
             (Recorded::Ids(Vec::new()), ids(&["kimi-k3"]), None),
-            // An unreadable file is never overwritten.
-            (Recorded::Unreadable, ids(&["kimi-k3"]), None),
         ];
         for (recorded, written, want) in cases {
             assert_eq!(
                 pick_to_record(kimi, &recorded, &written),
                 want,
                 "{recorded:?} {written:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn c02_pick_to_record_drops_ids_that_are_not_plain() {
+        let kimi = provider_by_id("kimi").expect("kimi");
+        let newest_id = newest(kimi).expect("newest").id.to_string();
+        let long_id = format!("kimi-{}", "a".repeat(92));
+        assert_eq!(long_id.len(), 97);
+        let cases: [(Vec<String>, Option<Vec<String>>); 3] = [
+            // No plain id left: the newest built-in model, as with nothing written.
+            (ids(&["kimi-k3 beta"]), Some(vec![newest_id])),
+            // An id past the length limit goes; the plain one stays.
+            (
+                vec![long_id, "kimi-k3".to_string()],
+                Some(ids(&["kimi-k3"])),
+            ),
+            (ids(&["kimi-k3"]), Some(ids(&["kimi-k3"]))),
+        ];
+        for (written, want) in cases {
+            assert_eq!(
+                pick_to_record(kimi, &Recorded::Missing, &written),
+                want,
+                "{written:?}"
             );
         }
     }

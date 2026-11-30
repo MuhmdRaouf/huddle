@@ -132,6 +132,34 @@ pub fn set_chosen(dir: &Path, provider: &str, ids: &[String]) -> Result<(), Mode
     })
 }
 
+/// Stores `ids` as [`set_chosen`] would, only when `provider` has no entry yet; true when it
+/// wrote. The entry is looked for under the same lock as the write, so a pick saved after the
+/// caller's read is never overwritten.
+pub fn set_chosen_if_absent(
+    dir: &Path,
+    provider: &str,
+    ids: &[String],
+) -> Result<bool, ModelsFileError> {
+    check_id(provider).map_err(|id| ModelsFileError::BadProvider { id })?;
+    for id in ids {
+        check_id(id).map_err(|id| ModelsFileError::BadModelId { id })?;
+    }
+    let wanted = dedup(ids);
+    let mut wrote = false;
+    edit(dir, |doc, file| {
+        let table = chosen_table_mut(doc, file)?;
+        if table.contains_key(provider) {
+            return Ok(Edit::Unchanged);
+        }
+        let mut array: Array = wanted.iter().map(String::as_str).collect();
+        array.fmt();
+        table.insert(provider, toml_edit::value(array));
+        wrote = true;
+        Ok(Edit::Write)
+    })?;
+    Ok(wrote)
+}
+
 /// Drops `provider`'s key. The file is removed when nothing is left in it that huddle did not
 /// write; a missing file or key is no change.
 pub fn forget(dir: &Path, provider: &str) -> Result<(), ModelsFileError> {

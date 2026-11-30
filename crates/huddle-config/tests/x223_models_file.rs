@@ -1,4 +1,6 @@
-use huddle_config::models_file::{ModelsFileError, chosen, forget, models_path, set_chosen};
+use huddle_config::models_file::{
+    ModelsFileError, chosen, forget, models_path, set_chosen, set_chosen_if_absent,
+};
 use huddle_testkit::temp_home::TempHome;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -122,4 +124,25 @@ fn x223_forget_removes_only_that_provider() {
     let text = fs::read_to_string(models_path(home.root())).expect("a user line keeps the file");
     assert!(text.contains("# mine"), "{text}");
     assert_eq!(chosen(home.root(), "zai").expect("read"), None);
+}
+
+#[test]
+fn c02_set_chosen_if_absent_keeps_an_entry_written_meanwhile() {
+    let home = TempHome::new();
+    set_chosen(home.root(), "kimi", &ids(&["kimi-k2.6"])).expect("set");
+    let path = models_path(home.root());
+    let bytes = fs::read(&path).expect("bytes");
+    let wrote = set_chosen_if_absent(home.root(), "kimi", &ids(&["kimi-k3"])).expect("if absent");
+    assert!(!wrote);
+    assert_eq!(fs::read(&path).expect("bytes"), bytes);
+
+    let fresh = TempHome::new();
+    let wrote = set_chosen_if_absent(fresh.root(), "kimi", &ids(&["kimi-k3"])).expect("if absent");
+    assert!(wrote);
+    let other = TempHome::new();
+    set_chosen(other.root(), "kimi", &ids(&["kimi-k3"])).expect("set");
+    assert_eq!(
+        fs::read(models_path(fresh.root())).expect("bytes"),
+        fs::read(models_path(other.root())).expect("bytes")
+    );
 }
