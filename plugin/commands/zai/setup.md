@@ -1,5 +1,5 @@
 ---
-description: Set Z.ai GLM up: key, huddle-router lane, GLM in /model
+description: "Set Z.ai GLM up: key, huddle-router lane, GLM in /model"
 disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---

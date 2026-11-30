@@ -109,3 +109,55 @@ fn s51_every_command_but_run_is_user_only() {
     );
     assert!(!front_matter(&plugin("commands/run.md")).contains("disable-model-invocation"));
 }
+
+/// The frontmatter faults a strict YAML parser refuses: a repeated key, an unquoted value that
+/// holds `: ` or ` #` or starts with a YAML indicator, and a quoted value that is not closed.
+fn frontmatter_faults(front: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    for line in front.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            faults.push(format!("not a key: {line}"));
+            continue;
+        };
+        if keys.contains(&key) {
+            faults.push(format!("repeated key {key}"));
+        }
+        keys.push(key);
+        let value = value.trim();
+        match value.chars().next() {
+            Some(quote @ ('\'' | '"')) => {
+                if value.len() < 2 || !value.ends_with(quote) {
+                    faults.push(format!("{key}: an unclosed quote"));
+                }
+            }
+            Some(first) => {
+                if "[]{},&*!|>%@`#".contains(first) {
+                    faults.push(format!("{key}: starts with {first} unquoted"));
+                }
+                if value.contains(": ") || value.contains(" #") {
+                    faults.push(format!("{key}: holds `: ` or ` #` unquoted"));
+                }
+            }
+            None => {}
+        }
+    }
+    faults
+}
+
+#[test]
+fn s82_every_command_has_valid_yaml_frontmatter() {
+    let faults: Vec<String> = command_files()
+        .iter()
+        .flat_map(|file| {
+            frontmatter_faults(front_matter(&plugin(file)))
+                .into_iter()
+                .map(move |fault| format!("{file}: {fault}"))
+        })
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "invalid frontmatter:\n{}",
+        faults.join("\n")
+    );
+}

@@ -1,5 +1,5 @@
 ---
-description: DeepSeek models: list them, pick which appear in /model
+description: "DeepSeek models: list them, pick which appear in /model"
 argument-hint: '[add|remove|set <model name or id>...]'
 disable-model-invocation: true
 allowed-tools: Bash(sh:*), AskUserQuestion
