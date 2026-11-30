@@ -1,14 +1,18 @@
-//! Scans of the request table that add rows into maps in memory on the calling thread.
+//! Scans of the request table that add rows into maps in memory: a long range in slices, a
+//! thread and read connection each, a short one on the calling thread.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::path::Path;
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread;
 
 use rusqlite::Row as SqlRow;
 use rusqlite::types::ValueRef;
 
 use crate::error::HistoryError;
-use crate::history::History;
+use crate::history::{History, to_db};
 use crate::query::opt_count;
 use crate::row::Range;
 
@@ -234,65 +238,338 @@ impl Sums {
     }
 }
 
+/// The connections a long range is read on, a slice of the range each.
+pub(crate) const LONG_SLICES: usize = 4;
+
+/// A range this long or longer is read in slices; a shorter one on the calling thread.
+const LONG_FROM_MS: u64 = 30 * 86_400_000;
+
+/// A long range is read in slices only when it holds about this many rows or more. Fewer rows
+/// take one connection under 60 ms on this Mac, and each slice holds its own page cache and its
+/// own map of every key it meets, so slicing a small history costs memory for little time.
+pub(crate) const SLICE_FROM_ROWS: u64 = 200_000;
+
+/// The most scan threads the process runs at once: one long call's slices. A long call takes a
+/// thread for each of its slices before it starts and waits while fewer are free, so
+/// concurrent long calls queue instead of multiplying, and the dashboard's four reads at once
+/// scan one after another. Two long calls side by side hold more than 100 MB at their peak
+/// when ten 90-day calls arrive at once on a million rows.
+const SCAN_THREADS: usize = LONG_SLICES;
+
+/// The scan threads free in this process, shared by every handle. It holds a count, not data:
+/// a call that waits for it holds no other lock and no connection.
+struct ThreadBudget {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+static BUDGET: ThreadBudget = ThreadBudget {
+    free: Mutex::new(SCAN_THREADS),
+    freed: Condvar::new(),
+};
+
+/// `n` scan threads taken from the budget; dropping it gives them back, on every path.
+struct Threads(usize);
+
+impl Threads {
+    /// Waits until `n` threads are free, then takes them. `n` is at most `SCAN_THREADS`.
+    fn take(n: usize) -> Threads {
+        let n = n.min(SCAN_THREADS);
+        let mut free = BUDGET.free.lock().unwrap_or_else(PoisonError::into_inner);
+        while *free < n {
+            free = BUDGET
+                .freed
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *free -= n;
+        Threads(n)
+    }
+}
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        let mut free = BUDGET.free.lock().unwrap_or_else(PoisonError::into_inner);
+        *free += self.0;
+        BUDGET.freed.notify_all();
+    }
+}
+
+/// Cuts `lo..hi` into up to `parts` consecutive slices whose inner edges sit on the grid of
+/// `align_ms` shifted by `offset_ms` (a zone east of UTC is positive), so a bucket aligned to
+/// that grid never straddles two slices. The first slice starts at `range.from_ms` and the last
+/// ends at `range.to_ms`, so together they cover `range` exactly.
+fn cut(range: Range, lo: u64, hi: u64, align_ms: u64, offset_ms: i64, parts: u64) -> Vec<Range> {
+    let step = hi.saturating_sub(lo) / parts.max(1);
+    let align = i64::try_from(align_ms.max(1)).unwrap_or(i64::MAX);
+    let mut edges = vec![range.from_ms];
+    for i in 1..parts {
+        let at = i64::try_from(lo + i * step).unwrap_or(i64::MAX) + offset_ms;
+        let edge = u64::try_from(at.div_euclid(align) * align - offset_ms).unwrap_or(0);
+        if edges.last().is_some_and(|last| edge > *last) && edge < range.to_ms {
+            edges.push(edge);
+        }
+    }
+    edges.push(range.to_ms);
+    edges
+        .windows(2)
+        .map(|w| Range {
+            from_ms: w[0],
+            to_ms: w[1],
+        })
+        .collect()
+}
+
 impl History {
-    /// Runs `work` over `range` on this handle's one read connection and returns its result as
-    /// the single slice. No thread and no connection is created: a call's memory is its own
-    /// maps and one connection's page cache. The grid arguments are the callers' bucket
-    /// alignment, which one whole scan has no use for.
-    pub(crate) fn sliced<T>(
+    /// This handle with every range read on its own connection, as one slice.
+    #[cfg(test)]
+    pub(crate) fn one_connection(mut self) -> History {
+        self.slices = 1;
+        self
+    }
+
+    /// This handle with a long range read in slices from `rows` rows on.
+    #[cfg(test)]
+    pub(crate) fn slicing_from(mut self, rows: u64) -> History {
+        self.slice_from_rows = rows;
+        self
+    }
+
+    /// The slices `sliced_in` reads `range` in. A range of 30 days or more over a file, holding
+    /// about `SLICE_FROM_ROWS` rows or more, is cut into `LONG_SLICES` parts of the rows' time
+    /// span, on the bucket grid of `align_ms` and `offset_ms`; anything else is one slice.
+    pub(crate) fn slices_of(
         &self,
         range: Range,
         align_ms: u64,
-        work: impl Fn(&History, Range) -> Result<T, HistoryError>,
+        offset_ms: i64,
+    ) -> Result<Vec<Range>, HistoryError> {
+        let whole = vec![range];
+        let long = range.to_ms.saturating_sub(range.from_ms) >= LONG_FROM_MS;
+        if self.slices < 2 || !long || self.file().is_none() {
+            return Ok(whole);
+        }
+        let Some((first, last)) = self.bounds()? else {
+            return Ok(whole);
+        };
+        let lo = range.from_ms.max(first);
+        let hi = range.to_ms.min(last.saturating_add(1));
+        if lo >= hi || self.rows_about(lo, hi)? < self.slice_from_rows {
+            return Ok(whole);
+        }
+        Ok(cut(range, lo, hi, align_ms, offset_ms, self.slices as u64))
+    }
+
+    /// About how many rows `lo..hi` holds: the span of the row ids at its two ends, from two
+    /// seeks of the time index. Rows come in time order, so the span counts them, plus any
+    /// removed between; it only decides how a range is read, never what the answer is.
+    fn rows_about(&self, lo: u64, hi: u64) -> Result<u64, HistoryError> {
+        let (first, last): (Option<i64>, Option<i64>) = self.conn.query_row(
+            "SELECT (SELECT id FROM requests INDEXED BY requests_at_ms
+                     WHERE at_ms >= ?1 ORDER BY at_ms LIMIT 1),
+                    (SELECT id FROM requests INDEXED BY requests_at_ms
+                     WHERE at_ms < ?2 ORDER BY at_ms DESC LIMIT 1)",
+            [to_db(lo), to_db(hi)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(first
+            .zip(last)
+            .map_or(0, |(first, last)| last.abs_diff(first).saturating_add(1)))
+    }
+
+    /// The path of this handle's file; `None` for a database with no file.
+    fn file(&self) -> Option<&str> {
+        self.conn.path().filter(|path| !path.is_empty())
+    }
+
+    /// Runs `work` over `range` and returns its results in slice order. A long range runs one
+    /// slice per thread, each on its own read connection opened and closed by that thread; a
+    /// short one runs whole on this handle's connection and this thread.
+    pub(crate) fn sliced<T: Send>(
+        &self,
+        range: Range,
+        align_ms: u64,
+        work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
     ) -> Result<Vec<T>, HistoryError> {
         self.sliced_in(range, align_ms, 0, work)
     }
 
-    /// `sliced`, with the bucket grid shifted by `offset_ms`.
-    pub(crate) fn sliced_in<T>(
+    /// `sliced`, with the slice edges on the grid of `align_ms` shifted by `offset_ms`.
+    pub(crate) fn sliced_in<T: Send>(
         &self,
         range: Range,
-        _align_ms: u64,
-        _offset_ms: i64,
-        work: impl Fn(&History, Range) -> Result<T, HistoryError>,
+        align_ms: u64,
+        offset_ms: i64,
+        work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
     ) -> Result<Vec<T>, HistoryError> {
-        work(self, range).map(|one| vec![one])
+        let slices = self.slices_of(range, align_ms, offset_ms)?;
+        self.run_slices(slices, work)
+    }
+
+    /// Runs `work` over each of `slices`: one slice on this thread and connection, several on a
+    /// thread and read connection each, joined before this returns, on success and on error.
+    pub(crate) fn run_slices<T: Send>(
+        &self,
+        slices: Vec<Range>,
+        work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
+    ) -> Result<Vec<T>, HistoryError> {
+        let (Some(path), [_, _, ..]) = (self.file(), slices.as_slice()) else {
+            return slices.into_iter().map(|slice| work(self, slice)).collect();
+        };
+        let _threads = Threads::take(slices.len());
+        let work = &work;
+        thread::scope(|scope| {
+            let jobs: Vec<_> = slices
+                .into_iter()
+                .map(|slice| {
+                    thread::Builder::new()
+                        .name("history-scan".into())
+                        .spawn_scoped(scope, move || {
+                            let reader = History::open_read(Path::new(path))?;
+                            work(&reader, slice)
+                        })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|job| match job {
+                    Ok(job) => job.join().unwrap_or(Err(HistoryError::Worker)),
+                    Err(err) => Err(HistoryError::Io(err)),
+                })
+                .collect()
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+    use std::time::Duration;
 
     use huddle_testkit::temp_home::TempHome;
 
     use crate::history::History;
-    use crate::row::Range;
-    use crate::scan::push_digits;
+    use crate::row::{Range, Row};
+    use crate::scan::{LONG_SLICES, SCAN_THREADS, push_digits};
 
     const DAY: u64 = 86_400_000;
 
-    #[test]
-    fn l26_a_history_call_spawns_no_threads() {
-        let home = TempHome::new();
-        let history = History::open(&home.root().join("scratch/history/huddle.db")).expect("open");
+    /// A database at `path` with one row an hour over the 90 days before `now`.
+    fn hourly(path: &std::path::Path, now: u64) {
+        let mut history = History::open(path).expect("open");
+        let rows: Vec<Row> = (0..90 * 24)
+            .map(|h| Row {
+                at_ms: now - 90 * DAY + h * 3_600_000,
+                model: "m".into(),
+                lane: "zai".into(),
+                status: 200,
+                ..Row::default()
+            })
+            .collect();
+        history.insert(&rows).expect("insert");
+    }
+
+    /// The threads `sliced_in` ran its slices on, for a range of `days` ending at `now`.
+    fn threads_for(history: &History, now: u64, days: u64) -> Vec<thread::ThreadId> {
         let seen = Mutex::new(Vec::new());
         let range = Range {
-            from_ms: 0,
-            to_ms: 90 * DAY,
+            from_ms: now - days * DAY,
+            to_ms: now + 1,
         };
-        let parts = history
+        history
             .sliced_in(range, DAY, 0, |_, slice| {
                 seen.lock().expect("lock").push(thread::current().id());
                 Ok(slice)
             })
             .expect("sliced");
-        let seen = seen.into_inner().expect("lock");
-        assert!(!parts.is_empty());
+        seen.into_inner().expect("lock")
+    }
+
+    #[test]
+    fn p13_a_ninety_day_call_reads_on_four_connections_and_a_seven_day_call_on_one() {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        let now = 1_800_000_000_000;
+        hourly(&path, now);
+        let history = History::open_read(&path)
+            .expect("open read")
+            .slicing_from(1);
+        let long = threads_for(&history, now, 90);
+        let distinct: HashSet<_> = long.iter().collect();
+        assert_eq!(long.len(), 4, "90 days ran {} slices", long.len());
+        assert_eq!(distinct.len(), 4, "90 days ran on {distinct:?}");
+        assert!(!distinct.contains(&thread::current().id()));
+        let short = threads_for(&history, now, 7);
+        assert_eq!(
+            short,
+            vec![thread::current().id()],
+            "7 days left this thread"
+        );
+        let edge = threads_for(&history, now, 29);
+        assert_eq!(
+            edge,
+            vec![thread::current().id()],
+            "29 days left this thread"
+        );
+    }
+
+    #[test]
+    fn p13_a_long_range_over_few_rows_reads_on_one_connection() {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        let now = 1_800_000_000_000;
+        hourly(&path, now);
+        let history = History::open_read(&path).expect("open read");
+        assert_eq!(threads_for(&history, now, 90), vec![thread::current().id()]);
+        let rows = 90 * 24;
+        let at_the_line = History::open_read(&path)
+            .expect("open read")
+            .slicing_from(rows);
+        assert_eq!(threads_for(&at_the_line, now, 90).len(), LONG_SLICES);
+        let above = History::open_read(&path)
+            .expect("open read")
+            .slicing_from(rows + 1);
+        assert_eq!(threads_for(&above, now, 90), vec![thread::current().id()]);
+    }
+
+    #[test]
+    fn p13_concurrent_long_calls_queue_for_scan_threads() {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        let now = 1_800_000_000_000;
+        hourly(&path, now);
+        let live = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        let range = Range {
+            from_ms: now - 90 * DAY,
+            to_ms: now + 1,
+        };
+        thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    let history = History::open_read(&path)
+                        .expect("open read")
+                        .slicing_from(1);
+                    let parts = history
+                        .sliced_in(range, DAY, 0, |_, slice| {
+                            let now_live = live.fetch_add(1, Ordering::SeqCst) + 1;
+                            most.fetch_max(now_live, Ordering::SeqCst);
+                            thread::sleep(Duration::from_millis(30));
+                            live.fetch_sub(1, Ordering::SeqCst);
+                            Ok(slice)
+                        })
+                        .expect("sliced");
+                    assert_eq!(parts.len(), LONG_SLICES);
+                });
+            }
+        });
+        let most = most.into_inner();
+        assert!(most <= SCAN_THREADS, "{most} scan threads ran at once");
         assert!(
-            seen.iter().all(|id| *id == thread::current().id()),
-            "a slice ran on another thread: {seen:?}"
+            most >= LONG_SLICES,
+            "no call ran its slices side by side: {most}"
         );
     }
 

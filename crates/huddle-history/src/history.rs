@@ -6,6 +6,7 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use crate::error::HistoryError;
 use crate::row::{Credit, Row, Shape};
+use crate::scan::{LONG_SLICES, SLICE_FROM_ROWS};
 use crate::schema;
 use huddle_config::files::DIR_MODE;
 
@@ -36,6 +37,10 @@ const READ_CACHE_KIB: i64 = 512;
 /// The request history in one SQLite file.
 pub struct History {
     pub(crate) conn: Connection,
+    /// The most connections a long range is read on, a slice each.
+    pub(crate) slices: usize,
+    /// The rows a long range holds at least before it is read in slices.
+    pub(crate) slice_from_rows: u64,
 }
 
 pub(crate) fn to_db(value: u64) -> i64 {
@@ -63,7 +68,11 @@ impl History {
         // high-water mark on disk.
         conn.pragma_update(None, "journal_size_limit", 4_194_304)?;
         schema::migrate(&conn)?;
-        Ok(History { conn })
+        Ok(History {
+            conn,
+            slices: LONG_SLICES,
+            slice_from_rows: SLICE_FROM_ROWS,
+        })
     }
 
     /// Opens the file for writing only when it exists: no folder, file or schema is created, and
@@ -74,7 +83,11 @@ impl History {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(History { conn })
+        Ok(History {
+            conn,
+            slices: LONG_SLICES,
+            slice_from_rows: SLICE_FROM_ROWS,
+        })
     }
 
     /// Opens an existing file for reading only. Nothing is created, migrated or changed, and a
@@ -87,7 +100,11 @@ impl History {
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "cache_size", -READ_CACHE_KIB)?;
-        Ok(History { conn })
+        Ok(History {
+            conn,
+            slices: LONG_SLICES,
+            slice_from_rows: SLICE_FROM_ROWS,
+        })
     }
 
     /// Inserts the rows in one transaction.

@@ -29,3 +29,6 @@ pub use text::{
 };
 pub use unknown::UnknownCounts;
 pub use writer::Writer;
+
+#[cfg(test)]
+mod p13_same_answers;

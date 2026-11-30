@@ -339,6 +339,25 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** the fill reads a log one line at a time, keeps only the ids it was asked for, reads only the
   bytes appended since its last tick, and stops asking for an id after an hour.
 
+## 2026-11-15, ten 90-day history calls at once took the router from 40 MB to 151 MB
+
+- **What happened:** ten 90-day `by=session` history calls at once took the router's resident size from
+  40 MB to 151 MB.
+- **Cause:** every call over 6 hours or more read its range in up to 4 slices, each on a new thread and a
+  new read connection with its own page cache, and nothing bounded how many calls did so at once: ten
+  calls ran 40 scans side by side.
+- **Guard:** crates/huddle-history/src/scan.rs:p13_concurrent_long_calls_queue_for_scan_threads,
+  crates/huddle-history/src/scan.rs:p13_a_ninety_day_call_reads_on_four_connections_and_a_seven_day_call_on_one,
+  crates/huddle-history/src/scan.rs:p13_a_long_range_over_few_rows_reads_on_one_connection,
+  crates/huddle-history/tests/l26_flat_memory.rs:l26_one_90_day_call_stays_under_six_mib,
+  crates/huddle-history/tests/l26_flat_memory.rs:l26_ten_90_day_calls_in_a_row_stay_flat,
+  crates/huddle-history/tests/l26_flat_memory.rs:x176_four_heavy_90_day_calls_at_once_stay_under_30_mib
+- **Rule:** a history call runs on its caller's thread and connection, unless its range covers 30 days or
+  more and about 200,000 rows or more. Such a range is read in 4 slices, each on a thread and a read
+  connection (512 KiB page cache) that live only for the call and are joined before it returns. The
+  process runs at most 4 scan threads, so concurrent long calls wait for each other instead of
+  multiplying.
+
 ## 2026-11-15, a drain that hit its limit did not say what held it
 
 - **What happened:** an update handover left the old router running for the full 10 minutes, and its log

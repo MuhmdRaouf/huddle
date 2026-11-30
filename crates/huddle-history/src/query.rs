@@ -467,17 +467,24 @@ fn percentiles(times: &mut [u64]) -> (Option<u64>, Option<u64>) {
 }
 
 impl History {
+    /// The times of the oldest and the newest row, from two index lookups; `None` when the
+    /// table is empty.
+    pub(crate) fn bounds(&self) -> Result<Option<(u64, u64)>, HistoryError> {
+        let (first, last): (Option<i64>, Option<i64>) = self
+            .conn
+            .query_row(BOUNDS, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(first
+            .zip(last)
+            .map(|(first, last)| (from_db(first), from_db(last))))
+    }
+
     /// The table clause for a scan of `range`. A range that holds every row reads the table in
     /// row order (`NOT INDEXED`): stepping the time index and looking each row up costs more than
     /// reading every row once.
     fn scanned(&self, range: Range) -> Result<&'static str, HistoryError> {
-        let (first, last): (Option<i64>, Option<i64>) = self
-            .conn
-            .query_row(BOUNDS, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let whole = match (first, last) {
-            (Some(first), Some(last)) => to_db(range.from_ms) <= first && last < to_db(range.to_ms),
-            _ => false,
-        };
+        let whole = self
+            .bounds()?
+            .is_some_and(|(first, last)| range.from_ms <= first && last < range.to_ms);
         Ok(if whole {
             "requests NOT INDEXED"
         } else {
@@ -841,22 +848,39 @@ impl History {
     /// Matching rows in the filter's order, one page of them, and the count across all pages.
     ///
     /// SQLite skips `offset` rows and the search reads the next `limit + 1` in the sort order;
-    /// one extra row tells whether another page follows.
+    /// one extra row tells whether another page follows. A long range counts its slices on
+    /// their own connections; in the time order the slices follow each other, so the page is
+    /// read from the slices it falls in only, at the offset their counts give.
     pub fn search(&self, filter: Filter, page: Page) -> Result<SearchResult, HistoryError> {
+        let slices = self.slices_of(filter.range, 1, 0)?;
+        self.search_in(filter, page, slices)
+    }
+
+    fn search_in(
+        &self,
+        filter: Filter,
+        page: Page,
+        slices: Vec<Range>,
+    ) -> Result<SearchResult, HistoryError> {
         let limit = page.limit.min(MAX_PAGE);
-        let parts = self.sliced(filter.range, 1, |history, slice| {
-            history.search_part(
-                &Filter {
+        let take = limit.saturating_add(1);
+        let (total, mut found) = if let [_] = slices.as_slice() {
+            self.search_part(&filter, take, page.offset)?
+        } else {
+            let counts = self.run_slices(slices.clone(), |history, slice| {
+                history.count_part(&Filter {
                     range: slice,
                     ..filter.clone()
-                },
-                limit.saturating_add(1),
-                page.offset,
-            )
-        })?;
-        debug_assert!(parts.len() <= 1, "a search runs as one slice");
-        let total = parts.iter().map(|(n, _)| n).sum();
-        let mut found: Vec<(u64, Row)> = parts.into_iter().flat_map(|(_, rows)| rows).collect();
+                })
+            })?;
+            let total = counts.iter().sum();
+            let found = if filter.sort.key == SortKey::At && filter.before.is_none() {
+                self.page_of_slices(&filter, slices.into_iter().zip(counts), take, page.offset)?
+            } else {
+                self.page_part(&filter, take, page.offset)?
+            };
+            (total, found)
+        };
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let more = found.len() > limit;
         found.truncate(limit);
@@ -871,18 +895,76 @@ impl History {
         Ok(SearchResult { rows, total, next })
     }
 
+    /// `take` rows after the first `skip` in the time order, read from the slices they fall in.
+    /// The slices hold disjoint, consecutive times, so the order runs through them one after
+    /// another, last first when it is descending. The counts, read on other connections a
+    /// moment earlier, only find the slice the page starts in; each slice is then read for every
+    /// row still missing, so a row written or pruned since its count never leaves a gap in the
+    /// page or shortens it.
+    fn page_of_slices(
+        &self,
+        filter: &Filter,
+        counted: impl DoubleEndedIterator<Item = (Range, u64)>,
+        mut take: u64,
+        mut skip: u64,
+    ) -> Result<Vec<(u64, Row)>, HistoryError> {
+        let ordered: Vec<(Range, u64)> = if filter.sort.desc {
+            counted.rev().collect()
+        } else {
+            counted.collect()
+        };
+        let mut found = Vec::new();
+        for (slice, n) in ordered {
+            if take == 0 {
+                break;
+            }
+            if skip >= n {
+                skip -= n;
+                continue;
+            }
+            let part = Filter {
+                range: slice,
+                ..filter.clone()
+            };
+            let got = self.page_part(&part, take, skip)?;
+            take = take.saturating_sub(got.len() as u64);
+            found.extend(got);
+            skip = 0;
+        }
+        Ok(found)
+    }
+
     fn search_part(
         &self,
         filter: &Filter,
         take: u64,
         skip: u64,
     ) -> Result<(u64, Vec<(u64, Row)>), HistoryError> {
-        let (mut clause, mut args) = where_clause(filter);
+        Ok((
+            self.count_part(filter)?,
+            self.page_part(filter, take, skip)?,
+        ))
+    }
+
+    /// The rows the filter keeps, ignoring `before`.
+    fn count_part(&self, filter: &Filter) -> Result<u64, HistoryError> {
+        let (clause, args) = where_clause(filter);
         let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM requests WHERE {clause}"),
             params_from_iter(args.iter()),
             |r| r.get(0),
         )?;
+        Ok(from_db(total))
+    }
+
+    /// `take` rows after the first `skip` of the filter's order, with their ids.
+    fn page_part(
+        &self,
+        filter: &Filter,
+        take: u64,
+        skip: u64,
+    ) -> Result<Vec<(u64, Row)>, HistoryError> {
+        let (mut clause, mut args) = where_clause(filter);
         if let Some(cursor) = filter.before {
             args.push(Value::Integer(to_db(cursor.at_ms)));
             args.push(Value::Integer(to_db(cursor.id)));
@@ -938,7 +1020,7 @@ impl History {
                 Ok((count(r, 25)?, row))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((from_db(total), rows))
+        Ok(rows)
     }
 }
 
@@ -1009,7 +1091,8 @@ impl History {
         mut between: impl FnMut(),
     ) -> Result<(SearchResult, Vec<FacetCounts>), HistoryError> {
         let snapshot = self.conn.unchecked_transaction()?;
-        let found = self.search(filter.clone(), page)?;
+        // The search reads on this connection only, so it shares the snapshot with the facets.
+        let found = self.search_in(filter.clone(), page, vec![filter.range])?;
         between();
         let counts = self.facets(&filter, names)?;
         snapshot.commit()?;
@@ -1749,6 +1832,111 @@ mod p11 {
         for list in lists {
             let mut times = list.clone();
             assert_eq!(percentiles(&mut times), sorted_ranks(&list), "{list:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod p13 {
+    use huddle_testkit::temp_home::TempHome;
+
+    use super::{Filter, Sort, SortKey};
+    use crate::history::History;
+    use crate::row::{Range, Row};
+
+    const DAY: u64 = 86_400_000;
+    const NOW: u64 = 1_800_000_000_000;
+
+    /// A reader over 4,000 rows spread across 90 days, the slices it cuts and the true count of
+    /// each.
+    fn sliced() -> (TempHome, History, Filter, Vec<(Range, u64)>) {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        let rows: Vec<Row> = (0..4_000)
+            .map(|i| Row {
+                at_ms: NOW - 90 * DAY + i * (90 * DAY / 4_000),
+                model: format!("model-{}", i % 3),
+                lane: "zai".into(),
+                status: 200,
+                dur_ms: 100 + i,
+                ..Row::default()
+            })
+            .collect();
+        History::open(&path)
+            .expect("open")
+            .insert(&rows)
+            .expect("insert");
+        let reader = History::open_read(&path)
+            .expect("open read")
+            .slicing_from(1);
+        let filter = Filter::new(Range {
+            from_ms: NOW - 90 * DAY,
+            to_ms: NOW + 1,
+        });
+        let slices = reader.slices_of(filter.range, 1, 0).expect("slices");
+        assert_eq!(slices.len(), 4, "{slices:?}");
+        let counted = slices
+            .into_iter()
+            .map(|slice| {
+                let part = Filter {
+                    range: slice,
+                    ..filter.clone()
+                };
+                (slice, reader.count_part(&part).expect("count"))
+            })
+            .collect();
+        (home, reader, filter, counted)
+    }
+
+    /// Checks the sliced page, read with `counts` in place of the true counts, against the page
+    /// one statement reads: the same rows, and one past the limit, so the cursor survives.
+    fn same_page(
+        reader: &History,
+        filter: &Filter,
+        counted: &[(Range, u64)],
+        counts: [u64; 4],
+        take: u64,
+        skip: u64,
+    ) {
+        let given: Vec<(Range, u64)> = counted
+            .iter()
+            .zip(counts)
+            .map(|((slice, _), n)| (*slice, n))
+            .collect();
+        let got = reader
+            .page_of_slices(filter, given.into_iter(), take, skip)
+            .expect("page");
+        let want = reader.page_part(filter, take, skip).expect("page");
+        assert_eq!(want.len() as u64, take, "the fixture holds a full page");
+        let ids = |page: &[(u64, Row)]| page.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&got),
+            ids(&want),
+            "counts {counts:?}, take {take}, skip {skip}"
+        );
+        assert_eq!(got, want, "counts {counts:?}, take {take}, skip {skip}");
+    }
+
+    #[test]
+    fn p13_a_page_across_slices_ignores_counts_that_are_off() {
+        let (_home, reader, filter, counted) = sliced();
+        let truth: Vec<u64> = counted.iter().map(|(_, n)| *n).collect();
+        let [a, b, c, d] = [truth[0], truth[1], truth[2], truth[3]];
+        // Newest first: the newest slice counted one short (a row arrived after its count) and
+        // five long, with the page crossing into the slice before it.
+        for newest in [d - 1, d + 5] {
+            same_page(&reader, &filter, &counted, [a, b, c, newest], d + 21, 0);
+            same_page(&reader, &filter, &counted, [a, b, c, newest], 61, d - 30);
+        }
+        // Oldest first: the oldest slice counted long (rows pruned after its count) and short.
+        let mut ascending = filter.clone();
+        ascending.sort = Sort {
+            key: SortKey::At,
+            desc: false,
+        };
+        for oldest in [a + 50, a - 1] {
+            same_page(&reader, &ascending, &counted, [oldest, b, c, d], a + 21, 0);
+            same_page(&reader, &ascending, &counted, [oldest, b, c, d], 61, a - 30);
         }
     }
 }

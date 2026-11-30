@@ -12,7 +12,7 @@ const NOW: u64 = 1_800_000_000_000;
 const ROWS: u64 = 1_000_000;
 /// Views up to 7 days read a slice of the table, so each answers inside this.
 const SHORT_LIMIT: Duration = Duration::from_millis(300);
-/// A range of 30 days or longer is one cold scan of most of the table on one thread; repeat
+/// A range of 30 days or longer is one cold scan of most of the table on four connections; repeat
 /// questions are answered from the history cache.
 const LONG_LIMIT: Duration = Duration::from_millis(600);
 const LANES: [&str; 6] = ["anthropic", "zai", "kimi", "deepseek", "minimax", "qwen"];
