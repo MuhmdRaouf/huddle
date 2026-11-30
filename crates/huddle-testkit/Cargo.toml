@@ -9,6 +9,7 @@ publish.workspace = true
 autobins = false
 
 [dependencies]
+huddle-pki.workspace = true
 libc.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
@@ -27,3 +28,7 @@ path = "src/bin/test_guard.rs"
 [[bin]]
 name = "huddle-check-attribution"
 path = "src/bin/check_attribution.rs"
+
+[[bin]]
+name = "huddle-overhead-reference"
+path = "src/bin/overhead_reference.rs"

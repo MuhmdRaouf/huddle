@@ -314,7 +314,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The timing gates: release build only, alone on their runner so no other load competes with the timings. The router
-  # overhead gate, and the history gate (every view answers in 300 ms on a 90-day, million-row database).
+  # overhead gate, the history gate (every view answers in 300 ms on a 90-day, million-row database) and the history
+  # reads on four connections over that million rows. The same runs as `mise run test:timing`.
   overhead:
     name: "Test: router overhead"
     needs: plan
@@ -324,8 +325,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
+      - run: cargo build --release --locked -p huddle-testkit --bin huddle-overhead-reference
       - run: cargo test --release -p huddle --test router_overhead
       - run: cargo test --release -p huddle-history --test d1_speed -- --test-threads=1
+      - run: "cargo test --release -p huddle-history --lib -- p13_same_answers::"
 
   # 4. Release
 

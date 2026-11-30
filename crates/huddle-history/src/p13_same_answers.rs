@@ -189,7 +189,7 @@ fn p13_the_d1_shape_reads_the_same_on_four_connections() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a million rows: run in the release build")]
+#[cfg(not(debug_assertions))]
 fn p13_the_d1_fixture_reads_the_same_on_four_connections() {
     let rows: Vec<Row> = (0..1_000_000).map(|i| d1_row(i, 1_000_000)).collect();
     let (_home, path) = database(&rows);

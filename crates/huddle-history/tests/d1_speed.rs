@@ -1,5 +1,7 @@
 //! D1: every history view answers fast on a 90-day database of about a million rows.
 
+#![cfg(not(debug_assertions))]
+
 mod common;
 
 use std::time::{Duration, Instant};
@@ -62,7 +64,6 @@ fn timed<T>(what: &str, limit: Duration, work: impl FnOnce() -> T) {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "the budget is for the release build")]
 fn d1_every_view_answers_fast_on_ninety_days() {
     let home = TempHome::new();
     drop(seeded(&home));
@@ -117,7 +118,6 @@ fn d1_every_view_answers_fast_on_ninety_days() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "the budget is for the release build")]
 fn d1_reads_never_wait_on_the_writer() {
     let home = TempHome::new();
     let mut writer = seeded(&home);

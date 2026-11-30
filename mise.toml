@@ -53,6 +53,7 @@ run = [
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
   "mise run test:unit",
   "mise run test:e2e",
+  "mise run test:timing",
 ]
 
 # The unit suite: every crate's lib and bin tests, plus every integration test target outside
@@ -101,6 +102,17 @@ done < release/e2e-tests
 # eval: keep the argument list splitting under whatever shell mise picks for task scripts
 eval "cargo run -q -p huddle-testkit --bin huddle-test-guard -- $args --locked --no-fail-fast -- --test-threads=8" || exit $?
 '''
+
+# The timing budgets: compiled for the release build only, so no other suite runs them.
+[tasks."test:timing"]
+description = "The timing budgets in a release build: router overhead, the d1 history speed and p13 on a million rows"
+dir = "{{config_root}}"
+run = [
+  "cargo build -q --release --locked -p huddle-testkit --bin huddle-overhead-reference",
+  "cargo run -q -p huddle-testkit --bin huddle-test-guard -- --release -p huddle --test router_overhead --locked",
+  "cargo run -q -p huddle-testkit --bin huddle-test-guard -- --release -p huddle-history --test d1_speed --locked -- --test-threads=1",
+  "cargo run -q -p huddle-testkit --bin huddle-test-guard -- --release -p huddle-history --lib --locked -- p13_same_answers::",
+]
 
 [tasks."dashboard:check"]
 description = "Parse the joined dashboard script and fail on a syntax error or a duplicate top-level name (DASHBOARD_PAGE=<file> checks another page)"

@@ -19,6 +19,7 @@ mise run pins:check                             # every tool pin is exact; workf
 mise run check                                  # every gate: lint, fmt, clippy, tests
 mise run test:unit                              # the unit suite only: everything the e2e suite does not run
 mise run test:e2e                               # the e2e suite only: tests that start the real binary or a server
+mise run test:timing                            # the timing budgets, in a release build: router overhead, d1 speed, p13 on a million rows
 mise run docker:check                           # every gate inside the docker toolchain image
 mise run docker:build                           # both static linux binaries, size-checked, in docker
 cargo test --workspace                          # the whole suite
@@ -41,7 +42,7 @@ cargo run -q -p huddle-testkit --bin huddle-check-attribution  # no AI attributi
 - `crates/huddle-mcp`: the MCP tool registry (typed tools, the `Sources` trait with disk and router implementations) that every transport serves; `huddle mcp` is the stdio transport and `huddle-daemon` serves it over HTTP at `/mcp`.
 - `crates/huddle-history`: the `huddle.db` request history: writer, queries, pruning, prices.
 - `crates/huddle-setup`: the install, the settings patch and its undo.
-- `crates/huddle-testkit`: temp homes, ports, fake upstream, fake harness (dev only).
+- `crates/huddle-testkit`: temp homes, ports, fake upstream, fake harness, the overhead gate's reference process (dev only).
 - `plugin/`: what Claude Code installs for huddle (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `commands/` with `commands/<p>/{setup,remove,usage,models}.md` for each provider, `agents/delegate.md`, `skills/delegate/`, `dist/run`).
 - `.claude-plugin/marketplace.json`: the `muhmdraouf` marketplace with the `huddle` plugin.
 
@@ -80,6 +81,7 @@ cargo run -q -p huddle-testkit --bin huddle-check-attribution  # no AI attributi
 1. **TDD.** Write the failing test first, watch it fail, make it pass, then refactor. A bug fix starts with the test that shows the bug.
 2. **E2E for every user-facing path.** Unit tests prove the parts; an e2e in `crates/huddle/tests/` against the real binary proves the path a user takes works as a whole.
 3. **CI runs every test.** A test that runs on one machine only does not count. `mise run check` runs the gates locally; `.github/workflows/ci.yml` runs them on every push.
+4. **No test is ignored.** A timing budget is compiled for the release build only (`#[cfg(not(debug_assertions))]`) and runs in `mise run test:timing`; `huddle-testkit`'s `no_ignored_tests` fails on any `#[ignore`.
 
 ## Agent files
 

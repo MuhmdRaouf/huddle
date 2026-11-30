@@ -1,13 +1,11 @@
 //! The router's latency gate on the release build. Numbers are medians of paired deltas in one run.
 
+#![cfg(not(debug_assertions))]
+
 use huddle_pki::ca;
 use huddle_testkit::{ports::free_port, temp_home::TempHome};
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::server::{ClientHello, ResolvesServerCert};
-use rustls::sign::CertifiedKey;
-use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
-};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -25,8 +23,6 @@ const CHUNKS: usize = 200;
 const GAP: Duration = Duration::from_millis(10);
 const RUNS: usize = 20;
 const SIZES: [usize; 3] = [0, 100 * 1024, 2 * 1024 * 1024];
-const REFERENCE_UPSTREAM: &str = "OVERHEAD_REFERENCE_UPSTREAM";
-const REFERENCE_CA_DIR: &str = "OVERHEAD_REFERENCE_CA_DIR";
 
 trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
@@ -103,14 +99,6 @@ fn tls_client_config(ca_der: &[u8]) -> Arc<ClientConfig> {
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
-}
-
-#[derive(Debug)]
-struct FixedCert(Arc<CertifiedKey>);
-impl ResolvesServerCert for FixedCert {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0))
-    }
 }
 
 fn tls_connect(tcp: TcpStream, config: &Arc<ClientConfig>) -> Box<dyn Conn> {
@@ -194,16 +182,25 @@ impl Drop for Reference {
     }
 }
 
+/// The reference binary in the profile folder above this test binary: `target/<profile>/`, which
+/// holds `deps/` under cargo and `build/<package>/<hash>/out/` under mbx.
+fn reference_exe() -> PathBuf {
+    let exe = env::current_exe().expect("exe");
+    exe.ancestors()
+        .map(|dir| dir.join("huddle-overhead-reference"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no huddle-overhead-reference above {}: build it with `cargo build --release -p huddle-testkit --bin huddle-overhead-reference`, or run `mise run test:timing`",
+                exe.display()
+            )
+        })
+}
+
 fn start_reference(upstream: &str, ca_dir: &std::path::Path) -> Reference {
-    let mut child = Command::new(env::current_exe().expect("exe"))
-        .args([
-            "--exact",
-            "overhead_reference_helper",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env(REFERENCE_UPSTREAM, upstream)
-        .env(REFERENCE_CA_DIR, ca_dir)
+    let mut child = Command::new(reference_exe())
+        .arg(upstream)
+        .arg(ca_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -223,8 +220,7 @@ fn start_reference(upstream: &str, ca_dir: &std::path::Path) -> Reference {
     let Some((relay, twin)) = answer else {
         panic!("the reference process never said it was ready");
     };
-    // The child's harness reports a test that runs past one minute; that report goes to this pipe.
-    // Left unread, the write breaks the pipe and the child dies mid-run, dropping every socket.
+    // Left unread, a later write to this pipe breaks it and the child dies mid-run, dropping every socket.
     thread::spawn(move || {
         let mut sink = [0u8; 512];
         while let Ok(n) = reader.read(&mut sink) {
@@ -234,99 +230,6 @@ fn start_reference(upstream: &str, ca_dir: &std::path::Path) -> Reference {
         }
     });
     Reference { child, relay, twin }
-}
-
-/// The re-executed reference: a plain relay and a TLS twin to the fake, in a process of its own.
-#[test]
-#[ignore = "helper process for the overhead gate"]
-fn overhead_reference_helper() {
-    let Ok(upstream) = env::var(REFERENCE_UPSTREAM) else {
-        return;
-    };
-    let ca_dir = PathBuf::from(env::var(REFERENCE_CA_DIR).expect("ca dir"));
-    let relay = TcpListener::bind("127.0.0.1:0").expect("relay");
-    let twin = TcpListener::bind("127.0.0.1:0").expect("twin");
-    let ca = ca::load_or_create(&ca_dir, SystemTime::now()).expect("ca");
-    let leaf = ca
-        .leaf("api.anthropic.com", SystemTime::now())
-        .expect("leaf");
-    let config = Arc::new(
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("versions")
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(FixedCert(leaf.certified.clone()))),
-    );
-    let relay_addr = relay.local_addr().expect("addr").to_string();
-    let twin_addr = twin.local_addr().expect("addr").to_string();
-    {
-        let upstream = upstream.clone();
-        thread::spawn(move || accept_relay(relay, upstream));
-    }
-    thread::spawn(move || accept_twin(twin, config, upstream));
-    println!("ready {} {relay_addr} {twin_addr}", std::process::id());
-    io::stdout().flush().expect("flush");
-    let mut sink = [0u8; 16];
-    while io::stdin().read(&mut sink).unwrap_or(0) > 0 {}
-}
-
-fn accept_relay(listener: TcpListener, upstream: String) {
-    for client in listener.incoming() {
-        let Ok(client) = client else { return };
-        let upstream = upstream.clone();
-        thread::spawn(move || {
-            let Ok(server) = TcpStream::connect(&upstream) else {
-                return;
-            };
-            copy_both(Box::new(client), Box::new(server));
-        });
-    }
-}
-
-fn accept_twin(listener: TcpListener, config: Arc<ServerConfig>, upstream: String) {
-    for client in listener.incoming() {
-        let Ok(tcp) = client else { return };
-        let config = Arc::clone(&config);
-        let upstream = upstream.clone();
-        thread::spawn(move || {
-            let Ok(server) = TcpStream::connect(&upstream) else {
-                return;
-            };
-            let conn = ServerConnection::new(config).expect("server");
-            let tls = StreamOwned::new(conn, tcp);
-            copy_both(Box::new(tls), Box::new(server));
-        });
-    }
-}
-
-fn copy_both(mut a: Box<dyn Conn>, mut b: Box<dyn Conn>) {
-    // One thread each way would need a split; a sequential request then response is what these connections do.
-    let _ = forward_request(&mut a, &mut b);
-    let _ = io::copy(&mut b, &mut a);
-}
-
-fn forward_request(a: &mut Box<dyn Conn>, b: &mut Box<dyn Conn>) -> io::Result<()> {
-    let mut reader = BufReader::new(a);
-    let mut head = Vec::new();
-    let mut length = 0usize;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        head.extend_from_slice(line.as_bytes());
-        if line == "\r\n" {
-            break;
-        }
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            length = rest.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = vec![0u8; length];
-    reader.read_exact(&mut body)?;
-    b.write_all(&head)?;
-    b.write_all(&body)?;
-    b.flush()
 }
 
 fn start_router(home: &TempHome, port: u16, upstream: &str) {
@@ -386,7 +289,6 @@ fn read_connect(
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "the budget is for the release build")]
 fn the_router_stays_under_its_latency_budget() {
     let home = TempHome::new();
     let ca_dir = home.root().join(".local/share/huddle/ca");
