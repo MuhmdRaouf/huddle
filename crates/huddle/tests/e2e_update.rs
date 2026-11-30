@@ -339,7 +339,10 @@ fn s49_a_failed_copy_into_bin_keeps_the_working_install() {
 
     let out = update(&home, &base, &latest);
 
-    assert_ne!(out.status.code(), Some(0), "stdout: {}", stdout_of(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("could not copy"), "{stderr}");
+    assert!(!stderr.contains("could not download"), "{stderr}");
     assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{OLD}")));
     let cache = root.join(".cache/huddle");
     let leftovers: Vec<String> = fs::read_dir(&cache)

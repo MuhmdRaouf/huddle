@@ -85,7 +85,8 @@ fi
 # A killed or failed setup or update leaves none of its own temp files behind.
 trap 'rm -f "$cache_home/.huddle.$$.download" "$cache_home/.huddle.$$.sums" "$cache_home/.huddle.$$.gh" "$bin_dir/.huddle.$$.landing" "$bin_dir/.huddle.$$.build" "$bin_dir/.huddle.$$.link"' EXIT
 trap 'exit 130' INT
-trap 'exit 143' TERM HUP
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 asset=huddle-$os-$arch
 url=$base/v$version/$asset

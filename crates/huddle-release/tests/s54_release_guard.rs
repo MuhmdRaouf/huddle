@@ -94,13 +94,10 @@ fn s75_the_attestation_runs_in_its_own_job_without_cargo() {
         "the attest job runs cargo:\n{attest}"
     );
     assert!(!attest.contains("contents: write"), "{attest}");
-    let top = workflow
-        .split("\njobs:\n")
-        .next()
-        .expect("the top of the workflow");
     assert!(
-        !top.contains("id-token") && !top.contains("attestations"),
-        "the top-level permissions let every job attest:\n{top}"
+        !top_permissions_can_attest(&workflow),
+        "the top-level permissions let every job attest:\n{}",
+        top_permissions(&workflow)
     );
     for (id, text) in &jobs {
         if id != "attest" {
@@ -110,6 +107,38 @@ fn s75_the_attestation_runs_in_its_own_job_without_cargo() {
             );
         }
     }
+}
+
+/// The top-level `permissions:` block: its line and every line under it, up to the next line
+/// that starts at column 0.
+fn top_permissions(workflow: &str) -> String {
+    let mut block = Vec::new();
+    for line in workflow.lines() {
+        if block.is_empty() {
+            if line.starts_with("permissions:") {
+                block.push(line);
+            }
+        } else if line.starts_with(|c: char| !c.is_whitespace()) {
+            break;
+        } else {
+            block.push(line);
+        }
+    }
+    block.join("\n")
+}
+
+/// Whether the top-level `permissions:` block grants `id-token` or `attestations` to every job.
+fn top_permissions_can_attest(workflow: &str) -> bool {
+    let block = top_permissions(workflow);
+    block.contains("id-token") || block.contains("attestations")
+}
+
+#[test]
+fn c04_a_header_comment_naming_attestations_is_not_a_grant() {
+    let read_only = "name: Release\n\n# Publishes the binaries and their attestations.\n\non:\n  push:\n    tags: [\"v*\"]\n\npermissions:\n  contents: read\n\njobs:\n  attest:\n    permissions:\n      attestations: write\n";
+    assert!(!top_permissions_can_attest(read_only), "{read_only}");
+    let granted = "name: Release\n\non:\n  push:\n    tags: [\"v*\"]\n\npermissions:\n  contents: read\n  attestations: write\n\njobs:\n  build:\n    runs-on: ubuntu-26.04\n";
+    assert!(top_permissions_can_attest(granted), "{granted}");
 }
 
 /// The only top-level keys; `env:` and `defaults:` would reach every job.

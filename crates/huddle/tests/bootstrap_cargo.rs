@@ -465,6 +465,122 @@ fn s49_a_killed_download_leaves_no_temp_file() {
     assert!(left.is_empty(), "temp files left in the cache: {left:?}");
 }
 
+#[test]
+fn c04_a_hangup_exits_129_and_leaves_no_temp_file() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, false);
+    // The curl writes half a file, then the terminal hangs up: the pid is in the temp name.
+    write_exec(
+        &shim_dir.join("curl"),
+        "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=$2; shift 2 ;;\n    *) shift ;;\n  esac\ndone\necho partial >\"$out\"\npid=${out##*/.huddle.}\npid=${pid%%.*}\nkill -HUP \"$pid\"\nexit 0\n",
+    );
+    let base = format!("file://{}", root.join("none").display());
+
+    let out = run(&home, &shim_dir, &base, None, &dist_run(), &["setup"]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(129),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let left: Vec<String> = fs::read_dir(root.join(".cache/huddle"))
+        .expect("read cache")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".huddle."))
+        .collect();
+    assert!(left.is_empty(), "temp files left in the cache: {left:?}");
+}
+
+/// A `curl` on PATH that writes `code` where `-w` puts the HTTP status and exits `rc`.
+fn failing_curl(dir: &Path, code: &str, rc: u8) {
+    write_exec(
+        &dir.join("curl"),
+        &format!("#!/bin/sh\nprintf '%s' '{code}'\nexit {rc}\n"),
+    );
+}
+
+/// Setup against `https://releases.invalid/download` with a cargo shim and the given curl.
+fn setup_with_curl(code: &str, rc: u8) -> (TempHome, Output) {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    failing_curl(&shim_dir, code, rc);
+    let src = checkout(&root, "src");
+    let out = run(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        Some(&src),
+        &dist_run(),
+        &["setup"],
+    );
+    (home, out)
+}
+
+#[test]
+fn c04_an_http_503_is_named_and_builds_nothing() {
+    let (home, out) = setup_with_curl("503", 22);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(stderr.contains("answered HTTP 503"), "{stderr}");
+    assert!(
+        !stderr.contains("no huddle release is published"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("huddle: could not download huddle"),
+        "{stderr}"
+    );
+    assert!(cargo_calls(home.root()).is_empty(), "a build started");
+}
+
+#[test]
+fn c04_a_write_failure_is_named_and_builds_nothing() {
+    let (home, out) = setup_with_curl("", 23);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(stderr.contains("could not write the download"), "{stderr}");
+    assert!(
+        !stderr.contains("no huddle release is published"),
+        "{stderr}"
+    );
+    assert!(cargo_calls(home.root()).is_empty(), "a build started");
+}
+
+#[test]
+fn c04_a_real_http_404_means_no_release() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, false);
+    failing_curl(&shim_dir, "404", 22);
+    let src = checkout(&root, "src");
+
+    let out = run(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        Some(&src),
+        &dist_run(),
+        &["setup"],
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(
+        stderr.contains("huddle: no huddle release is published; install Rust (cargo) to build it from the marketplace checkout\n"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("huddle: could not download huddle"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("answered HTTP"), "{stderr}");
+}
+
 /// A `curl` on PATH that fails like a machine that is offline: it cannot resolve the host.
 fn offline_curl(dir: &Path) {
     write_exec(&dir.join("curl"), "#!/bin/sh\nexit 6\n");
@@ -579,7 +695,12 @@ fn s83_an_unreachable_download_with_nothing_installed_stops() {
         &["setup"],
     );
 
-    assert_eq!(out.status.code(), Some(127));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(
+        stderr.contains("huddle: could not download huddle"),
+        "{stderr}"
+    );
     assert!(fs::symlink_metadata(root.join(".local/share/huddle/bin/huddle")).is_err());
     assert!(cargo_calls(&root).is_empty());
 }
@@ -703,7 +824,7 @@ fn s83_update_without_curl_names_it_and_stays() {
 }
 
 #[test]
-fn s83_an_unreachable_download_with_a_broken_install_stops() {
+fn c04_an_unreachable_download_with_a_broken_install_stops_and_says_why() {
     // A link to a binary whose --version fails, and a link to nothing.
     for broken in ["fails", "dangling"] {
         let home = TempHome::new();
@@ -731,6 +852,10 @@ fn s83_an_unreachable_download_with_a_broken_install_stops() {
         assert_eq!(out.status.code(), Some(127), "{broken}: {stderr}");
         assert!(
             !stderr.contains("keeping the installed"),
+            "{broken}: {stderr}"
+        );
+        assert!(
+            stderr.contains("huddle: could not download huddle"),
             "{broken}: {stderr}"
         );
         assert!(cargo_calls(&root).is_empty(), "{broken}: a build started");

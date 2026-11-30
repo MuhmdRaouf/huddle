@@ -169,6 +169,11 @@ fn s49_a_failed_copy_into_bin_leaves_no_dangling_link() {
     let out = run_bootstrap(&home, &shim_dir, &base, &["setup", "--install"]);
 
     assert_ne!(out.status.code(), Some(0), "stderr: {}", stderr_of(&out));
+    assert!(
+        stderr_of(&out).contains("could not copy"),
+        "stderr: {}",
+        stderr_of(&out)
+    );
     let link = root.join(".local/share/huddle/bin/huddle");
     assert!(
         fs::symlink_metadata(&link).is_err() || link.exists(),

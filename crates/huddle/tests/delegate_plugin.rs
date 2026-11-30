@@ -161,3 +161,44 @@ fn s82_every_command_has_valid_yaml_frontmatter() {
         faults.join("\n")
     );
 }
+
+#[test]
+fn c04_every_agent_and_skill_has_valid_yaml_frontmatter() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugin");
+    let mut files: Vec<String> = Vec::new();
+    for entry in fs::read_dir(root.join("agents")).expect("read agents") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".md") {
+            files.push(format!("agents/{name}"));
+        }
+    }
+    for entry in fs::read_dir(root.join("skills")).expect("read skills") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if root.join("skills").join(&name).join("SKILL.md").is_file() {
+            files.push(format!("skills/{name}/SKILL.md"));
+        }
+    }
+    assert!(files.iter().any(|f| f.starts_with("agents/")), "{files:?}");
+    assert!(files.iter().any(|f| f.starts_with("skills/")), "{files:?}");
+    let faults: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            frontmatter_faults(front_matter(&plugin(file)))
+                .into_iter()
+                .map(move |fault| format!("{file}: {fault}"))
+        })
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "invalid frontmatter:\n{}",
+        faults.join("\n")
+    );
+}
