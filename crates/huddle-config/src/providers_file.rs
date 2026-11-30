@@ -177,12 +177,18 @@ fn parse_file(path: &Path) -> Result<FileShape, ProvidersFileError> {
 }
 
 /// Parses the current file for an in-place edit, starting from [`DEFAULT_PROVIDERS`] when the
-/// file is missing or unreadable, so a fresh config dir is a valid starting point. Every key,
-/// comment and blank line the user wrote stays.
+/// file is missing, so a fresh config dir is a valid starting point. A file that exists but
+/// cannot be read is refused. Every key, comment and blank line the user wrote stays.
 fn read_current(path: &Path) -> Result<DocumentMut, ProvidersFileError> {
     let text = match fs::read(path) {
         Ok(raw) => String::from_utf8_lossy(&raw).into_owned(),
-        Err(_) => DEFAULT_PROVIDERS.to_string(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DEFAULT_PROVIDERS.to_string(),
+        Err(err) => {
+            return Err(ProvidersFileError::Read {
+                file: path.display().to_string(),
+                message: err.to_string(),
+            });
+        }
     };
     text.parse::<DocumentMut>()
         .map_err(|err| ProvidersFileError::Invalid {

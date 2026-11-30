@@ -1163,3 +1163,12 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-setup/tests/settings_undo.rs:s71_the_pristine_copy_never_lands_in_a_planted_temp_file,
   crates/huddle-config/tests/atomic.rs:s71_a_planted_link_at_the_temp_name_never_receives_the_bytes
 - **Rule:** a private file is written through a temp file opened `create_new` with mode 0600.
+
+## 2026-11-30, an unreadable providers.toml was replaced by the default list
+
+- **What happened:** with `providers.toml` present but unreadable (a wrong mode after a restore,
+  an I/O error), a provider's setup rewrote it from the default list; every other enabled
+  provider's lane and the user's comments were gone, and those models fell through to Anthropic.
+- **Cause:** the edit path treated every read error as a missing file.
+- **Guard:** crates/huddle-config/tests/providers_file.rs:s72_an_unreadable_file_is_refused_not_replaced
+- **Rule:** only a missing file starts from the default; any other read error refuses the edit.

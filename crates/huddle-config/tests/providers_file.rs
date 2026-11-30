@@ -250,3 +250,29 @@ fn the_default_file_names_the_huddle_commands() {
         "{DEFAULT_PROVIDERS}"
     );
 }
+
+/// A providers.toml that exists but cannot be read is refused: it is never replaced by the
+/// default list, which would drop every other enabled provider's lane.
+#[test]
+fn s72_an_unreadable_file_is_refused_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    write_file(home.root(), "providers = [\"kimi\", \"qwen\"]\n");
+    let file = providers_path(home.root());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("chmod");
+    if fs::read(&file).is_ok() {
+        // Running as root reads any file; the fault cannot be shown here.
+        return;
+    }
+
+    let result = set_enabled(home.root(), "zai", true);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod back");
+    assert!(
+        matches!(result, Err(ProvidersFileError::Read { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).expect("read"),
+        "providers = [\"kimi\", \"qwen\"]\n"
+    );
+}
