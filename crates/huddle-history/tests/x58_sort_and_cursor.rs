@@ -1,7 +1,5 @@
 mod common;
 
-use std::time::Instant;
-
 use common::*;
 use huddle_history::{Cursor, Filter, Row, Sort, SortKey};
 use huddle_testkit::temp_home::TempHome;
@@ -137,26 +135,76 @@ fn x58_total_ignores_the_cursor() {
     assert_eq!(found.rows.len(), 10);
 }
 
+/// A deep page reached straight from its cursor holds the rows the walk page by page reaches
+/// there, and the statement that reads it seeks the time index instead of scanning or sorting
+/// every row. The statement is the one `page_part` in `src/query.rs` prepares for a search with
+/// a cursor in the default order.
 #[test]
-#[ignore = "timing run: cargo test -p huddle-history --test x58_sort_and_cursor -- --ignored --nocapture"]
-fn x58_page_one_and_page_500_cost_the_same() {
+fn x58_a_deep_page_by_its_cursor_matches_the_walk_and_seeks_the_index() {
+    const ROWS: u64 = 2_000;
+    const PAGE: u64 = 50;
+    const DEEP: u64 = 30;
     let home = TempHome::new();
     let mut history = open(&home);
-    let rows: Vec<Row> = (0..100_000u64).map(|i| row(1_000 + i, "m")).collect();
-    for chunk in rows.chunks(10_000) {
-        history.insert(chunk).expect("insert");
-    }
+    // Every four rows share one at_ms, so page edges fall inside ties; ids follow insertion.
+    let rows: Vec<Row> = (0..ROWS).map(|i| row(1_000 + i / 4, "m")).collect();
+    history.insert(&rows).expect("insert");
+
+    let mut walked = Vec::new();
     let mut before = None;
-    let mut timings = Vec::new();
-    for n in 1..=500 {
+    for _ in 0..DEEP {
         let mut filter = Filter::new(all());
         filter.before = before;
-        let started = Instant::now();
-        let found = history.search(filter, page(100, 0)).expect("search");
-        if [1, 2, 100, 250, 499, 500].contains(&n) {
-            timings.push((n, started.elapsed()));
-        }
+        let found = history.search(filter, page(PAGE, 0)).expect("search");
+        walked = found.rows;
         before = found.next;
     }
-    eprintln!("x58 timings: {timings:?}");
+    // The row just above page DEEP in the newest-first order is row `i` of the insert, id i + 1.
+    let i = ROWS - (DEEP - 1) * PAGE;
+    let mut filter = Filter::new(all());
+    filter.before = Some(Cursor {
+        at_ms: 1_000 + i / 4,
+        id: i + 1,
+    });
+    let direct = history.search(filter, page(PAGE, 0)).expect("search");
+    assert_eq!(direct.rows.len(), PAGE as usize);
+    assert_eq!(direct.rows, walked, "page {DEEP} by its cursor");
+
+    let raw = rusqlite::Connection::open(db_path(&home)).expect("open raw");
+    let mut plan = raw
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT at_ms, session, project, agent, model, lane, status, reason,
+                    ttft_ms, dur_ms, tokens_in, cache_read, cache_write, tokens_out, stop,
+                    upstream_id, stream, router_us, req_bytes, resp_bytes, attempts, conn,
+                    dial_ms, capture, cache_write_1h, id
+             FROM requests WHERE at_ms >= ?1 AND at_ms < ?2 AND (at_ms, id) < (?3, ?4)
+             ORDER BY at_ms DESC, id DESC LIMIT ?5 OFFSET ?6",
+        )
+        .expect("plan");
+    let range = all();
+    let steps: Vec<String> = plan
+        .query_map(
+            rusqlite::params![
+                range.from_ms as i64,
+                range.to_ms as i64,
+                (1_000 + i / 4) as i64,
+                (i + 1) as i64,
+                (PAGE + 1) as i64,
+                0i64
+            ],
+            |r| r.get(3),
+        )
+        .expect("plan")
+        .collect::<Result<_, _>>()
+        .expect("plan");
+    assert!(
+        steps.iter().any(|step| step.contains("requests_at_ms")),
+        "page {DEEP} does not read the time index: {steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .all(|step| step != "SCAN requests" && !step.contains("TEMP B-TREE")),
+        "page {DEEP} scans or sorts every row: {steps:?}"
+    );
 }

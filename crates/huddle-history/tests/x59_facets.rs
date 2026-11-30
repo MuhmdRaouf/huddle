@@ -1,7 +1,5 @@
 mod common;
 
-use std::time::Instant;
-
 use common::*;
 use huddle_history::{Facet, Filter, Row, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
@@ -149,37 +147,70 @@ fn x59_exactly_20_values_are_not_cut() {
     assert!(!is_cut(&home, Facet::Model));
 }
 
+/// The six facets of one pass over a few thousand varied rows match counts made by hand: per
+/// value, the most common first, ties by name, the top 20 only.
 #[test]
-#[ignore = "timing run: cargo test -p huddle-history --test x59_facets -- --ignored --nocapture"]
-fn x59_all_six_facets_over_100000_rows_are_timed() {
+fn x59_all_six_facets_match_counts_made_by_hand() {
+    const STATUSES: [u16; 6] = [200, 201, 429, 500, 0, 499];
+    const LANES: [&str; 6] = ["anthropic", "zai", "kimi", "deepseek", "minimax", "qwen"];
     let home = TempHome::new();
-    let mut history = open(&home);
-    let rows: Vec<Row> = (0..100_000u64)
+    let rows: Vec<Row> = (0..3_000u64)
         .map(|i| {
             let mut r = tagged(
                 1_000 + i,
                 &format!("m{}", i % 40),
-                "zai",
-                200 + (i % 3) as u16,
+                LANES[(i % 6) as usize],
+                STATUSES[(i % 6) as usize],
             );
-            r.project = Some(format!("p{}", i % 7));
-            r.agent = Some(format!("a{}", i % 5));
+            r.project = (!i.is_multiple_of(9)).then(|| format!("p{}", i % 7));
+            r.agent = (!i.is_multiple_of(11)).then(|| format!("a{}", i % 5));
+            r.reason = (!i.is_multiple_of(4)).then(|| format!("r{}", i % 3));
             r
         })
         .collect();
-    for chunk in rows.chunks(10_000) {
-        history.insert(chunk).expect("insert");
-    }
-    let names = [
-        Facet::Model,
-        Facet::Lane,
-        Facet::Project,
-        Facet::Status,
-        Facet::Reason,
-        Facet::Agent,
+    open(&home).insert(&rows).expect("insert");
+
+    let status = |r: &Row| match r.status {
+        499 => "left",
+        s if s == 0 || s >= 400 => "error",
+        _ => "ok",
+    };
+    let by_hand = |value: &dyn Fn(&Row) -> String| -> (Vec<(String, u64)>, bool) {
+        let mut counts: std::collections::BTreeMap<String, u64> = Default::default();
+        for r in &rows {
+            *counts.entry(value(r)).or_default() += 1;
+        }
+        let mut sorted: Vec<(String, u64)> = counts.into_iter().collect();
+        sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let cut = sorted.len() > 20;
+        sorted.truncate(20);
+        (sorted, cut)
+    };
+    let expected = [
+        (Facet::Model, by_hand(&|r| r.model.clone())),
+        (Facet::Lane, by_hand(&|r| r.lane.clone())),
+        (
+            Facet::Project,
+            by_hand(&|r| r.project.clone().unwrap_or_default()),
+        ),
+        (Facet::Status, by_hand(&|r| status(r).to_string())),
+        (
+            Facet::Reason,
+            by_hand(&|r| r.reason.clone().unwrap_or_default()),
+        ),
+        (
+            Facet::Agent,
+            by_hand(&|r| r.agent.clone().unwrap_or_default()),
+        ),
     ];
-    let started = Instant::now();
-    let found = history.facets(&Filter::new(all()), &names).expect("facets");
-    eprintln!("x59 six facets over 100,000 rows: {:?}", started.elapsed());
+    let names: Vec<Facet> = expected.iter().map(|(facet, _)| *facet).collect();
+    let found = open(&home)
+        .facets(&Filter::new(all()), &names)
+        .expect("facets");
     assert_eq!(found.len(), 6);
+    for (counts, (facet, (values, cut))) in found.iter().zip(&expected) {
+        assert_eq!(counts.facet, *facet);
+        assert_eq!(&counts.values, values, "{facet:?}");
+        assert_eq!(counts.cut, *cut, "{facet:?} cut");
+    }
 }

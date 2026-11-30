@@ -1,22 +1,20 @@
-//! P13: the measurements behind reading a long range on four connections. Timing runs only:
-//! `cargo test --release -p huddle-history --test p13_four_connections -- --ignored --nocapture`.
+//! P13: the dashboard's 90-day reads on four read connections at once answer what one
+//! connection answers alone, and a write made beside those long reads is in the next answer.
 
 mod common;
 
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
 use huddle_history::{GroupBy, History, Range, Row, ScanBudget};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
-const ROWS: u64 = 1_000_000;
+const ROWS: u64 = 2_000;
 const LANES: [&str; 6] = ["anthropic", "zai", "kimi", "deepseek", "minimax", "qwen"];
 
-/// The d1 speed test's rows.
+/// The d1 speed test's rows, `ROWS` of them over the 90 days.
 fn generated(i: u64) -> Row {
     let mut r = row(
         NOW - 90 * DAY + i * (90 * DAY / ROWS),
@@ -36,70 +34,14 @@ fn generated(i: u64) -> Row {
     r
 }
 
-/// The L26 memory test's rows: 55,000 over 90 days, 3,000 sessions.
-fn l26_row(i: u64) -> Row {
-    let mut r = row(
-        NOW - 90 * DAY + i * (90 * DAY / 55_000),
-        &format!("model-{}", i % 12),
-    );
-    r.session = Some(format!("session-{}", i % 3_000));
-    r.project = Some(format!("project-{}", i % 40));
-    r.tokens_in = Some(1000 + i % 500);
-    r.tokens_out = Some(200 + i % 300);
-    r
-}
-
-fn seed(path: &std::path::Path, rows: u64, make: fn(u64) -> Row) {
-    let mut history = History::open(path).expect("open");
-    let mut next = 0;
-    while next < rows {
-        let end = (next + 50_000).min(rows);
-        let chunk: Vec<Row> = (next..end).map(make).collect();
-        history.insert(&chunk).expect("insert");
-        next = end;
-    }
-}
-
-/// Ten heavy 90-day calls at once, the resident size sampled every 5 ms.
-fn ten_at_once(label: &str, path: &std::path::Path) {
-    let budget = ScanBudget::new();
-    heavy_call(path, &budget);
-    let before = rss_kib();
-    let peak = AtomicU64::new(before);
-    let done = AtomicBool::new(false);
-    let started = Instant::now();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            while !done.load(Ordering::Relaxed) {
-                peak.fetch_max(rss_kib(), Ordering::Relaxed);
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let calls: Vec<_> = (0..10)
-            .map(|_| scope.spawn(|| heavy_call(path, &budget)))
-            .collect();
-        for call in calls {
-            call.join().expect("call");
-        }
-        done.store(true, Ordering::Relaxed);
-    });
-    let took = started.elapsed();
-    let after = rss_kib();
-    println!(
-        "{label}: ten calls at once: rss before {} MB, peak {} MB, after {} MB, wall {took:?}",
-        before / 1024,
-        peak.into_inner() / 1024,
-        after / 1024
-    );
-}
-
-#[test]
-#[ignore = "timing run: cargo test --release -p huddle-history --test p13_four_connections -- --ignored --nocapture"]
-fn p13_measure_memory_on_the_l26_fixture() {
-    let home = TempHome::new();
-    let path = db_path(&home);
-    seed(&path, 55_000, l26_row);
-    ten_at_once("l26 fixture", &path);
+fn seeded(home: &TempHome) -> std::path::PathBuf {
+    let path = db_path(home);
+    let rows: Vec<Row> = (0..ROWS).map(generated).collect();
+    History::open(&path)
+        .expect("open")
+        .insert(&rows)
+        .expect("insert");
+    path
 }
 
 fn ninety_days() -> Range {
@@ -109,116 +51,103 @@ fn ninety_days() -> Range {
     }
 }
 
-/// This process's resident size in KiB, as `ps` reads it.
-fn rss_kib() -> u64 {
-    let out = Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("ps");
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0)
-}
-
-/// One dashboard-sized 90-day call: session totals and day buckets on its own read handle.
-fn heavy_call(path: &std::path::Path, budget: &ScanBudget) {
+/// The dashboard's heavy 90-day reads on their own read handle, each printed with `{:?}`.
+fn heavy_call(path: &std::path::Path, budget: &ScanBudget) -> Vec<String> {
     let reader = History::open_read(path, budget).expect("open read");
+    vec![
+        format!(
+            "{:?}",
+            reader
+                .totals(ninety_days(), GroupBy::Session)
+                .expect("totals")
+        ),
+        format!(
+            "{:?}",
+            reader
+                .totals(ninety_days(), GroupBy::Reason)
+                .expect("totals")
+        ),
+        format!(
+            "{:?}",
+            reader
+                .buckets(ninety_days(), DAY, None, None)
+                .expect("buckets")
+        ),
+    ]
+}
+
+/// The rows a 90-day reason total counts.
+fn counted(reader: &History) -> u64 {
     reader
-        .totals(ninety_days(), GroupBy::Session)
-        .expect("totals");
-    reader
-        .buckets(ninety_days(), DAY, None, None)
-        .expect("buckets");
+        .totals(ninety_days(), GroupBy::Reason)
+        .expect("totals")
+        .iter()
+        .map(|t| t.n)
+        .sum()
+}
+
+/// Sets its flag when dropped.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 #[test]
-#[ignore = "timing run: cargo test --release -p huddle-history --test p13_four_connections -- --ignored --nocapture"]
-fn p13_measure_the_d1_fixture() {
+fn p13_four_heavy_calls_at_once_answer_what_one_call_answers() {
     let home = TempHome::new();
-    let path = db_path(&home);
-    seed(&path, ROWS, generated);
-    ten_at_once("d1 fixture", &path);
-
-    // The dashboard's four reads at once, five rounds.
+    let path = seeded(&home);
+    let alone = heavy_call(&path, &ScanBudget::new());
+    assert!(alone.iter().all(|answer| answer.len() > 2), "{alone:?}");
     let budget = ScanBudget::new();
-    for round in 1..=5 {
-        let started = Instant::now();
-        thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    let reader = History::open_read(&path, &budget).expect("open read");
-                    reader
-                        .totals(ninety_days(), GroupBy::Reason)
-                        .expect("totals");
-                });
-            }
-        });
-        println!(
-            "four totals 90d Reason at once, round {round}: {:?}",
-            started.elapsed()
-        );
+    let answers: Vec<Vec<String>> = thread::scope(|scope| {
+        let calls: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| heavy_call(&path, &budget)))
+            .collect();
+        calls
+            .into_iter()
+            .map(|call| call.join().expect("call"))
+            .collect()
+    });
+    for (n, answer) in answers.iter().enumerate() {
+        assert_eq!(answer, &alone, "call {n} at once");
     }
-
-    // What a fresh read connection costs: open it and run a first statement.
-    let minute = Range {
-        from_ms: NOW - 60_000,
-        to_ms: NOW,
-    };
-    let started = Instant::now();
-    for _ in 0..200 {
-        let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
-        reader.totals(minute, GroupBy::Lane).expect("totals");
-    }
-    let fresh = started.elapsed() / 200;
-    let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
-    let started = Instant::now();
-    for _ in 0..200 {
-        reader.totals(minute, GroupBy::Lane).expect("totals");
-    }
-    let kept = started.elapsed() / 200;
-    println!("a short call on a fresh connection: {fresh:?}; on a kept one: {kept:?}");
 }
 
-/// The writer's insert times while four 90-day reads loop beside it.
 #[test]
-#[ignore = "timing run: cargo test --release -p huddle-history --test p13_four_connections -- --ignored --nocapture"]
-fn p13_measure_the_writer_beside_long_reads() {
+fn p13_a_write_beside_long_reads_is_in_the_next_answer() {
     let home = TempHome::new();
-    let path = db_path(&home);
-    seed(&path, ROWS, generated);
+    let path = seeded(&home);
     let mut writer = History::open(&path).expect("open");
+    let watcher = History::open_read(&path, &ScanBudget::new()).expect("open read");
+    assert_eq!(counted(&watcher), ROWS);
     let done = AtomicBool::new(false);
-    let mut took = Vec::new();
     let budget = ScanBudget::new();
+    let mut seen = Vec::new();
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 let reader = History::open_read(&path, &budget).expect("open read");
                 while !done.load(Ordering::Relaxed) {
-                    reader
-                        .totals(ninety_days(), GroupBy::Reason)
-                        .expect("totals");
+                    counted(&reader);
                 }
             });
         }
-        thread::sleep(Duration::from_millis(200));
-        for batch in 0..40 {
-            let rows: Vec<Row> = (0..1_000)
-                .map(|i| generated(ROWS - 1 - (batch * 1_000 + i) % ROWS))
+        // Stops the readers however this closure ends, so a failed insert never hangs the test.
+        let _stop = Stop(&done);
+        let mut written = ROWS;
+        for batch in 0..10 {
+            let rows: Vec<Row> = (0..100)
+                .map(|i| generated(ROWS - 1 - (batch * 100 + i) % ROWS))
                 .collect();
-            let started = Instant::now();
             writer.insert(&rows).expect("insert");
-            took.push(started.elapsed());
-            thread::sleep(Duration::from_millis(20));
+            written += 100;
+            seen.push((written, counted(&watcher)));
         }
-        done.store(true, Ordering::Relaxed);
     });
-    took.sort();
-    println!(
-        "1,000-row inserts beside four 90-day reads: min {:?}, median {:?}, max {:?}",
-        took[0],
-        took[took.len() / 2],
-        took[took.len() - 1]
-    );
+    for (written, answered) in seen {
+        assert_eq!(answered, written, "the next answer after {written} rows");
+    }
 }

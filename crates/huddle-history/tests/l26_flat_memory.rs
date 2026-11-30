@@ -7,10 +7,10 @@
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Instant;
 
 use common::{DAY, db_path, row};
 use huddle_history::{GroupBy, History, Range, Row, ScanBudget};
@@ -204,14 +204,64 @@ fn x176_four_heavy_90_day_calls_at_once_stay_under_30_mib() {
     );
 }
 
+/// A 90-day call answers the totals and day buckets a straight sum of the rows gives.
 #[test]
-#[ignore = "timing run: cargo test -p huddle-history --test l26_flat_memory -- --ignored --nocapture"]
-fn l26_one_90_day_call_time() {
+fn l26_a_90_day_call_answers_the_straight_sums_of_its_rows() {
+    const SMALL: u64 = 2_000;
     let _alone = one_at_a_time();
-    let (_home, path, range) = seeded();
-    let started = Instant::now();
+    let home = TempHome::new();
+    let path = db_path(&home);
+    let rows: Vec<Row> = (0..SMALL)
+        .map(|i| {
+            let mut r = row(
+                NOW - 90 * DAY + i * (90 * DAY / SMALL),
+                &format!("model-{}", i % 12),
+            );
+            r.session = Some(format!("session-{}", i % 300));
+            r.tokens_in = Some(1000 + i % 500);
+            r.tokens_out = Some(200 + i % 300);
+            r
+        })
+        .collect();
+    History::open(&path)
+        .expect("open")
+        .insert(&rows)
+        .expect("insert");
+    let range = Range {
+        from_ms: NOW - 90 * DAY,
+        to_ms: NOW + 1,
+    };
+
+    let mut sessions: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut days: BTreeMap<(u64, String), (u64, u64, u64)> = BTreeMap::new();
+    for r in &rows {
+        let (tok_in, tok_out) = (r.tokens_in.unwrap_or(0), r.tokens_out.unwrap_or(0));
+        for sums in [
+            sessions
+                .entry(r.session.clone().unwrap_or_default())
+                .or_default(),
+            days.entry((r.at_ms - r.at_ms % DAY, r.model.clone()))
+                .or_default(),
+        ] {
+            sums.0 += 1;
+            sums.1 += tok_in;
+            sums.2 += tok_out;
+        }
+    }
+
     let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
-    reader.totals(range, GroupBy::Session).expect("totals");
-    reader.buckets(range, DAY, None, None).expect("buckets");
-    println!("one call took {:?}", started.elapsed());
+    let totals: BTreeMap<String, (u64, u64, u64)> = reader
+        .totals(range, GroupBy::Session)
+        .expect("totals")
+        .into_iter()
+        .map(|t| (t.key, (t.n, t.tok_in, t.tok_out)))
+        .collect();
+    assert_eq!(totals, sessions, "session totals");
+    let buckets: BTreeMap<(u64, String), (u64, u64, u64)> = reader
+        .buckets(range, DAY, None, None)
+        .expect("buckets")
+        .into_iter()
+        .map(|b| ((b.start_ms, b.model), (b.n, b.tok_in, b.tok_out)))
+        .collect();
+    assert_eq!(buckets, days, "day buckets");
 }
