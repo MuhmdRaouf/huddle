@@ -18,8 +18,8 @@ use crate::env_file::merge_no_proxy;
 use crate::ledger_file;
 use crate::model_entries::equals_pristine;
 use crate::settings::{
-    Ledger, SettingsError, backup_path, drop_pristine, ledger_path, load_doc, pristine_doc,
-    settings_path, sha256_hex, write_doc,
+    Ledger, SettingsError, backup_path, drop_pristine, ledger_path, load_doc, lock_settings,
+    pristine_doc, settings_path, sha256_hex, write_doc,
 };
 
 /// What one `undo` did.
@@ -34,6 +34,7 @@ pub enum UndoOutcome {
 }
 
 pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
+    let _lock = lock_settings(paths)?;
     let Some(ledger) = read_ledger(&ledger_path(paths))? else {
         drop_pristine(paths)?;
         return Ok(UndoOutcome::Nothing);

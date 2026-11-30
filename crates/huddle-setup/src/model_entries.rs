@@ -64,6 +64,17 @@ fn wanted(paths: &Paths, provider: &Provider) -> Result<Vec<ModelInfo>, Settings
 /// Idempotent: a run with nothing to change writes nothing. A result equal to the pristine copy
 /// gets the pristine bytes. A wrong-typed key refuses with nothing written.
 pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome, SettingsError> {
+    apply_waiting(paths, provider, crate::settings::LOCK_WAIT)
+}
+
+/// [`apply`] with its own wait for the settings lock; `Duration::ZERO` tries once and answers
+/// `Locked` while another huddle command holds it.
+pub fn apply_waiting(
+    paths: &Paths,
+    provider: &'static Provider,
+    wait: std::time::Duration,
+) -> Result<ModelOutcome, SettingsError> {
+    let _lock = crate::settings::lock_settings_waiting(paths, wait)?;
     let settings = settings_path(paths);
     let (original, loaded) = load_doc(&settings)?;
     check_shapes(&settings, &loaded)?;
@@ -609,6 +620,7 @@ pub enum RemoveOutcome {
 /// file nothing else touched comes back byte for byte, a file something else changed keeps its
 /// new shape and loses only this provider's entries. The ledger and the backup go with them.
 pub fn remove(paths: &Paths, provider: &'static Provider) -> Result<RemoveOutcome, SettingsError> {
+    let _lock = crate::settings::lock_settings(paths)?;
     let Some(ledger) = read_ledger(&ledger_path(paths, provider.id))? else {
         return Ok(RemoveOutcome::Nothing);
     };

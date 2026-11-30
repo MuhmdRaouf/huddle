@@ -148,3 +148,45 @@ fn the_uppercase_keys_are_written_and_the_lowercase_one_only_read() {
     assert_eq!(doc["env"]["https_proxy"], "http://corp:3128");
     assert!(doc["env"].get("HTTPS_PROXY").is_none());
 }
+
+/// Two huddle commands that edit settings.json at once take turns: a patch waits while another
+/// huddle writer holds the settings lock, so neither write is lost between compare and rename.
+#[test]
+fn s73_a_patch_waits_for_another_huddle_writer() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    fs::create_dir_all(&paths.state_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(&settings, "{}\n").expect("write");
+    let lock = fs::File::create(paths.state_dir.join("settings.lock")).expect("lock file");
+    lock.lock().expect("hold the lock");
+
+    let worker = {
+        let paths = paths.clone();
+        let target = target.clone();
+        std::thread::spawn(move || apply_proxy(&paths, &target).map(|outcome| outcome.changed))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(
+        fs::read_to_string(&settings).expect("read"),
+        "{}\n",
+        "the patch wrote while another writer held the lock"
+    );
+    lock.unlock().expect("release");
+    assert!(worker.join().expect("join").expect("patch"));
+    assert_ne!(fs::read_to_string(&settings).expect("read"), "{}\n");
+}
+
+/// The settings lock is a plain state file: 0644, like the rest of the state folder.
+#[test]
+fn s73_the_settings_lock_is_a_0644_state_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let mode = fs::metadata(paths.state_dir.join("settings.lock"))
+        .expect("lock file")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o644);
+}

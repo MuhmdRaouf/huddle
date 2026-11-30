@@ -3,17 +3,20 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use huddle_config::paths::Paths;
 use serde_json::{Map, Value};
 
 use crate::env_file::{EnvPlan, EnvView, RouteMode, RouterTarget, plan_env};
 use crate::ledger_file;
-use huddle_config::files::{DIR_MODE, create_dir};
+use huddle_config::files::{DIR_MODE, FILE_MODE, create_dir};
 
 /// The env keys this patch reads; a present one that is not a string refuses the patch.
 const ENV_KEYS: [&str; 6] = [
@@ -47,6 +50,10 @@ pub enum SettingsError {
     Changed {
         path: PathBuf,
     },
+    /// Another huddle command held the settings lock for the whole wait.
+    Locked {
+        path: PathBuf,
+    },
 }
 
 impl std::fmt::Display for SettingsError {
@@ -63,6 +70,11 @@ impl std::fmt::Display for SettingsError {
             SettingsError::Changed { path } => write!(
                 f,
                 "{}: changed while huddle edited it; nothing changed",
+                path.display()
+            ),
+            SettingsError::Locked { path } => write!(
+                f,
+                "{}: another huddle command is editing settings.json; nothing changed",
                 path.display()
             ),
         }
@@ -173,6 +185,52 @@ fn remove_file_if_there(path: &Path) -> Result<(), SettingsError> {
             path: path.to_path_buf(),
             source,
         }),
+    }
+}
+
+/// How long a settings edit waits for another huddle command's edit to finish.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_RETRY: Duration = Duration::from_millis(50);
+
+/// `settings.lock` in the state dir (0644, like every state file): huddle's commands that edit settings.json take turns on it,
+/// so a write never lands between another's compare and rename. The lock lives in huddle's own
+/// folder, never beside the user's settings.json.
+pub fn settings_lock_path(paths: &Paths) -> PathBuf {
+    paths.state_dir.join("settings.lock")
+}
+
+/// Takes the settings lock, waiting up to [`LOCK_WAIT`]. The lock is held while the returned
+/// file lives, so the caller keeps it for the whole read, compare and write.
+pub fn lock_settings(paths: &Paths) -> Result<File, SettingsError> {
+    lock_settings_waiting(paths, LOCK_WAIT)
+}
+
+/// [`lock_settings`] with its own wait; `Duration::ZERO` tries once.
+pub fn lock_settings_waiting(paths: &Paths, wait: Duration) -> Result<File, SettingsError> {
+    let path = settings_lock_path(paths);
+    let io_error = |source| SettingsError::Io {
+        path: path.clone(),
+        source,
+    };
+    create_dir(&paths.state_dir, DIR_MODE).map_err(|source| SettingsError::Io {
+        path: paths.state_dir.clone(),
+        source,
+    })?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(FILE_MODE)
+        .open(&path)
+        .map_err(io_error)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOCK_RETRY),
+            Err(TryLockError::WouldBlock) => return Err(SettingsError::Locked { path }),
+            Err(TryLockError::Error(source)) => return Err(io_error(source)),
+        }
     }
 }
 
@@ -287,6 +345,7 @@ pub fn write_doc(
 /// a run with nothing to change writes nothing. A file that moved under the edit is redone once
 /// on the file as it now stands.
 pub fn apply_proxy(paths: &Paths, target: &RouterTarget) -> Result<PatchOutcome, SettingsError> {
+    let _lock = lock_settings(paths)?;
     match apply_once(paths, target) {
         Err(SettingsError::Changed { .. }) => apply_once(paths, target),
         outcome => outcome,

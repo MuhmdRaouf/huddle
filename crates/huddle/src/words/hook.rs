@@ -136,7 +136,13 @@ fn session_providers(env: &Env, paths: &Paths) -> Vec<String> {
         // A provider with no recorded pick gets the rows huddle already wrote as its pick. When
         // that cannot be read or written, its rows and agents stay as they are.
         if huddle_setup::kept_pick::record(paths, provider).is_ok() {
-            let _ = huddle_setup::model_entries::apply(paths, provider);
+            // One try at the settings lock: a session never waits on another huddle command,
+            // and the next session applies again.
+            let _ = huddle_setup::model_entries::apply_waiting(
+                paths,
+                provider,
+                std::time::Duration::ZERO,
+            );
             let _ = huddle_setup::agent_files::sync_provider(paths, provider);
         }
         if !key_present(env, paths, provider) {

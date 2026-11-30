@@ -1222,3 +1222,13 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle/tests/bootstrap_cargo.rs:s49_a_killed_download_leaves_no_temp_file
 - **Rule:** the link moves only after the binary is in place, every step's status is checked,
   and a failed or killed run removes its own temp files.
+
+## 2026-11-30, two huddle commands could lose each other's settings.json edit
+
+- **What happened:** two huddle commands editing settings.json at once (setup and a provider's
+  setup from the dashboard) could both pass the "file unchanged" check before either renamed, so
+  one write was lost without an error.
+- **Cause:** the compare and the rename were not serialized between huddle's own writers.
+- **Guard:** crates/huddle-setup/tests/settings_patch.rs:s73_a_patch_waits_for_another_huddle_writer
+- **Rule:** every huddle command that edits settings.json holds the settings lock in the state
+  folder for its whole read, compare and write.

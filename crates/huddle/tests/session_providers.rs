@@ -180,3 +180,36 @@ fn a_session_start_keeps_a_provider_set_up_inside_huddle() {
     assert!(enabled.contains("zai"), "zai stays on: {enabled}");
     wait_running(&home, port);
 }
+
+/// Another huddle command holds the settings lock: session start tries it once, skips the
+/// provider's rows silently and returns at once, never waiting out the lock.
+#[test]
+fn s73_session_start_skips_a_held_settings_lock() {
+    let home = TempHome::new();
+    let port = free_port();
+    let _stop = StopOnDrop(&home, port);
+    set_up_state(&home);
+    let lock =
+        fs::File::create(home.root().join(".local/state/huddle/settings.lock")).expect("lock file");
+    lock.lock().expect("hold the lock");
+
+    let started = Instant::now();
+    let out = huddle(
+        &home,
+        port,
+        Some("abcdefghijklmnop"),
+        &["hook", "session-start"],
+    );
+    let took = started.elapsed();
+    lock.unlock().expect("release");
+
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(took < Duration::from_secs(2), "session start took {took:?}");
+    assert!(
+        !home.root().join(".claude/settings.json").exists(),
+        "settings.json was written while the lock was held"
+    );
+    wait_running(&home, port);
+}
