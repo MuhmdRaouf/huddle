@@ -83,20 +83,49 @@ impl FillState {
 }
 
 /// `[history] keep_days` of the config file; the default when the file, the table or the key
-/// is missing or not a positive integer.
+/// is missing or not a positive integer, or the file does not parse.
 pub fn keep_days(config_path: &Path) -> u64 {
     std::fs::read_to_string(config_path)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("history")?.get("keep_days")?.as_integer())
+        .map_or(DEFAULT_KEEP_DAYS, |table| keep_days_in(&table))
+}
+
+/// The keep time a prune may use: `None` when the config file is there but cannot be read or
+/// does not parse, so a broken file never prunes at the default.
+fn prune_keep_days(config_path: &Path) -> Option<u64> {
+    match std::fs::read_to_string(config_path) {
+        Ok(text) => text
+            .parse::<toml::Table>()
+            .ok()
+            .map(|table| keep_days_in(&table)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(DEFAULT_KEEP_DAYS),
+        Err(_) => None,
+    }
+}
+
+/// `[history] keep_days` of a parsed config; the default when the table or the key is missing or
+/// not a positive integer.
+fn keep_days_in(table: &toml::Table) -> u64 {
+    table
+        .get("history")
+        .and_then(|history| history.get("keep_days")?.as_integer())
         .and_then(|days| u64::try_from(days).ok())
         .filter(|days| *days > 0)
         .unwrap_or(DEFAULT_KEEP_DAYS)
 }
 
-/// Deletes the rows older than the configured keep time. Returns how many went.
-pub fn prune(db_path: &Path, config_path: &Path, now_ms: u64) -> Result<usize, HistoryError> {
-    History::open(db_path)?.prune(keep_days(config_path), now_ms)
+/// Deletes the rows older than the configured keep time. Returns how many went, or `None` when
+/// the config file cannot be read or does not parse and nothing was pruned.
+pub fn prune(
+    db_path: &Path,
+    config_path: &Path,
+    now_ms: u64,
+) -> Result<Option<usize>, HistoryError> {
+    let Some(days) = prune_keep_days(config_path) else {
+        return Ok(None);
+    };
+    History::open(db_path)?.prune(days, now_ms).map(Some)
 }
 
 /// Fills the rows of the last `window_ms` whose usage is unknown from the session logs under
@@ -323,9 +352,29 @@ mod tests {
             .insert(&[row(NOW - 8 * DAY, None), row(NOW - 6 * DAY, None)])
             .expect("insert");
 
-        assert_eq!(prune(&db, &config, NOW).expect("prune"), 1);
+        assert_eq!(prune(&db, &config, NOW).expect("prune"), Some(1));
 
         assert_eq!(rows_of(&history).len(), 1);
+    }
+
+    #[test]
+    fn s16_a_config_that_does_not_parse_skips_the_prune() {
+        let home = TempHome::new();
+        let db = home.root().join("huddle.db");
+        let config = home.root().join("config.toml");
+        std::fs::write(
+            &config,
+            "[history]\nkeep_days = 365\n[capture]\nenabled = true\nenabled = false\n",
+        )
+        .expect("write");
+        let mut history = History::open(&db).expect("open");
+        history
+            .insert(&[row(NOW - 100 * DAY, None), row(NOW - 6 * DAY, None)])
+            .expect("insert");
+
+        assert_eq!(prune(&db, &config, NOW).expect("prune"), None);
+
+        assert_eq!(rows_of(&history).len(), 2);
     }
 
     #[test]

@@ -1081,3 +1081,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a range from a link is checked before it is applied; one huddle cannot show leaves the
   link and the page keeps its current range. The picker writes an error only into a message line
   that exists.
+
+## 2026-11-30, a config.toml that did not parse pruned history at 90 days
+
+- **What happened:** a user with `[history] keep_days = 365` who left a typo or a duplicate key
+  anywhere in `config.toml` lost every row older than 90 days at the next daily prune, with no
+  log line.
+- **Cause:** `keep_days` answered the 90-day default for a file that did not parse, the same as
+  for a missing key, and the prune used that answer.
+- **Guard:** crates/huddle-daemon/src/history_upkeep.rs:s16_a_config_that_does_not_parse_skips_the_prune
+- **Rule:** a prune runs only on a `config.toml` that is missing or parses. A file that cannot be
+  read or does not parse skips the prune and writes one log line per pass.

@@ -1258,7 +1258,8 @@ async fn sample_fds(gauge: &Arc<FdGauge>) {
     }
 }
 
-/// One prune of the history database, off the async runtime. A failure is one log line.
+/// One prune of the history database, off the async runtime. A failure, or a prune skipped
+/// over a broken config file, is one log line.
 async fn prune_history(paths: &Paths, log: &Logger) {
     let db = paths.state_dir.join(HISTORY_FILE);
     let config = dashboard_hosts::config_path(paths);
@@ -1266,7 +1267,11 @@ async fn prune_history(paths: &Paths, log: &Logger) {
     let pruned =
         tokio::task::spawn_blocking(move || history_upkeep::prune(&db, &config, now)).await;
     match pruned {
-        Ok(Ok(_)) => {}
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => log(
+            "huddle-router: history prune skipped: config.toml cannot be read or does not parse"
+                .to_string(),
+        ),
         Ok(Err(error)) => log(format!("huddle-router: history prune: {error}")),
         Err(error) => log(format!("huddle-router: history prune: {error}")),
     }
