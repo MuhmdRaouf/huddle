@@ -24,7 +24,7 @@ fn script(body: &str) -> String {
          {get_state}\n\
          (async()=>{{{body}}})();\n",
         helpers = page_js::between("const HFLY=", "function loadHistory("),
-        get_state = page_js::line("function getState("),
+        get_state = page_js::between("function getState(", "\n/* ---------- refresh"),
     )
 }
 

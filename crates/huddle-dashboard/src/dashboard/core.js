@@ -720,7 +720,10 @@ const RECENT_PAGES=['requests','errors','agents','router'];
 const wantRecent=()=>RECENT_PAGES.includes(page)||!!DR;
 function stateUrl(){const q=[wantRecent()?ringQuery():'recent=0',page==='harnesses'?'harnesses=fresh':''].filter(Boolean);return '/huddle-router/state'+(q.length?'?'+q.join('&'):'')}
 let HAVE_RECENT=false,STREAM_FULL=false;
-function getState(){if(document.visibilityState==='hidden')return;return timedJson(stateUrl(),STATE_WAIT,false).then(s=>onSnapshot(ringIn(s)),()=>{LOST=true;update(SNAP)})}
+function getState(){if(document.visibilityState==='hidden')return;const n=++STATE_SEQ,old=()=>n<STATE_SHOWN;
+ return timedJson(stateUrl(),STATE_WAIT,false).then(s=>{if(old())return;STATE_SHOWN=n;onSnapshot(ringIn(s))},()=>{if(old())return;LOST=true;update(SNAP)})}
+/* two state requests can be in flight (the poll and needRecent or the Harnesses page): an answer older than the one shown is dropped */
+let STATE_SEQ=0,STATE_SHOWN=0;
 /* ---------- refresh: one clock for the live snapshot and the history panels ---------- */
 /* rf:start */
 const RF_CHOICES=[['off','Off',0],['rt','Realtime',1e3],['1s','1s',1e3],['5s','5s',5e3],['10s','10s',1e4],['30s','30s',3e4],['1m','1m',6e4],['5m','5m',3e5],['15m','15m',9e5],['30m','30m',18e5],['1h','1h',36e5]].map(([k,t,ms])=>({k,t,ms}));
