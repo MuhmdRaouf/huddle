@@ -1278,3 +1278,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   = T` counts; `authorization failed` does not). It also masks the token after `Bearer` wherever
   that word stands on its own. Every match in a token counts: the mask runs from the earliest value to the
   token's end, and a value that starts in the next token masks that one too.
+
+## 2026-11-30, a refused thread could abort the router or its supervisor
+
+- **What happened:** under thread pressure, one local connection to `handover.sock`, one worker
+  restart, or one short tool run (`run_tool`) could end the router or its supervisor.
+- **Cause:** those paths started threads with `std::thread::spawn`, which panics when the OS
+  refuses a thread, and `panic=abort` turns that panic into the process ending.
+- **Guard:** crates/huddle-daemon/src/supervisor.rs:s25_the_daemon_control_paths_start_no_bare_thread,
+  crates/huddle-procs/tests/run_tool.rs:s25_run_tool_starts_no_bare_thread
+- **Rule:** the daemon's control paths and `run_tool` start threads with `thread::Builder`. A
+  refused handover answer drops that connection and logs one line; a refused worker reaper kills
+  the worker and counts as a failed start; a refused tool thread ends the tool's group and
+  returns the error.

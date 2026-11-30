@@ -789,12 +789,12 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
 
     let stdin = child.stdin.take();
     let bytes = spec.stdin.unwrap_or_default();
-    let stdin_thread = thread::spawn(move || {
+    let stdin_thread = tool_thread(&mut child, move || {
         if let Some(mut pipe) = stdin {
             // A write the child refuses is its answer, not ours to fix.
             let _ = pipe.write_all(&bytes);
         }
-    });
+    })?;
 
     // Set PIPE_DROP after the leader is reaped: a job it left behind may hold the pipes open.
     let dropped = Arc::new(AtomicBool::new(false));
@@ -803,7 +803,7 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
     let stdout_budget = Arc::clone(&budget);
     let stdout_stopper = Arc::clone(&stopped);
     let stdout_dropped = Arc::clone(&dropped);
-    let stdout_thread = thread::spawn(move || {
+    let stdout_thread = tool_thread(&mut child, move || {
         collect_pipe(
             stdout_pipe,
             &stdout_budget,
@@ -812,13 +812,13 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
             pid,
             spec.max_output,
         )
-    });
+    })?;
 
     let stderr_pipe = child.stderr.take();
     let stderr_budget = Arc::clone(&budget);
     let stderr_stopper = Arc::clone(&stopped);
     let stderr_dropped = Arc::clone(&dropped);
-    let stderr_thread = thread::spawn(move || {
+    let stderr_thread = tool_thread(&mut child, move || {
         collect_pipe(
             stderr_pipe,
             &stderr_budget,
@@ -827,7 +827,7 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
             pid,
             spec.max_output,
         )
-    });
+    })?;
 
     // Waiting polls so a fast tool never pays its own timeout budget; past the deadline the
     // group gets one SIGTERM and the poll keeps going until the child is reaped.
@@ -876,6 +876,18 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
         stdout,
         stderr,
         timed_out,
+    })
+}
+
+/// Starts one of a tool's helper threads. When the OS refuses it the tool's group is killed and
+/// reaped, and the error is the run's: a refused thread never panics the caller.
+fn tool_thread<T: Send + 'static>(
+    child: &mut Child,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<JoinHandle<T>> {
+    thread::Builder::new().spawn(work).inspect_err(|_| {
+        signal_group(child.id(), libc::SIGKILL);
+        let _ = child.wait();
     })
 }
 

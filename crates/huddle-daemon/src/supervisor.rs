@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use huddle_config::clock::{iso_utc_ms, now_ms};
@@ -191,7 +191,7 @@ pub async fn run(
         let child = spawn_worker(executable, &held.listener, &held.started_by)
             .map_err(|error| error.to_string())?;
         let pid = child.id();
-        wait_in_thread(child, exit_tx.clone());
+        wait_in_thread(child, exit_tx.clone()).map_err(|error| error.to_string())?;
         let workers = Workers {
             pid,
             ..workers.clone()
@@ -392,14 +392,33 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Reaps the worker on its own thread and reports how it ended.
-fn wait_in_thread(mut child: Child, exits: mpsc::UnboundedSender<(u32, ExitStatus)>) {
+/// Reaps the worker on its own thread and reports how it ended. When the OS refuses the thread,
+/// the worker is killed, since nothing would reap it, and the error is the start's failure.
+fn wait_in_thread(
+    child: Child,
+    exits: mpsc::UnboundedSender<(u32, ExitStatus)>,
+) -> std::io::Result<()> {
     let pid = child.id();
-    std::thread::spawn(move || {
-        if let Ok(status) = child.wait() {
-            let _ = exits.send((pid, status));
+    let slot = Arc::new(Mutex::new(Some(child)));
+    let waited = Arc::clone(&slot);
+    let spawned = std::thread::Builder::new()
+        .name("huddle-worker-wait".into())
+        .spawn(move || {
+            let taken = waited.lock().ok().and_then(|mut child| child.take());
+            if let Some(mut child) = taken
+                && let Ok(status) = child.wait()
+            {
+                let _ = exits.send((pid, status));
+            }
+        });
+    if let Err(source) = spawned {
+        if let Some(mut child) = slot.lock().ok().and_then(|mut child| child.take()) {
+            let _ = child.kill();
+            let _ = child.try_wait();
         }
-    });
+        return Err(source);
+    }
+    Ok(())
 }
 
 /// Starts `<executable> router serve --worker` with the listening socket on fd 3.
@@ -435,6 +454,21 @@ fn spawn_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s25_the_daemon_control_paths_start_no_bare_thread() {
+        // `thread::spawn` panics when the OS refuses a thread, and panic=abort ends the router.
+        for (file, text) in [
+            ("handover.rs", include_str!("handover.rs")),
+            ("supervisor.rs", include_str!("supervisor.rs")),
+        ] {
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            assert!(
+                !code.contains("thread::spawn("),
+                "{file} starts a bare thread"
+            );
+        }
+    }
 
     #[test]
     fn s1_fast_crashes_back_off() {

@@ -152,8 +152,14 @@ fn accept_loop(server: Arc<HandoverServer>, mut accept: impl FnMut() -> io::Resu
         match accept() {
             Ok(stream) => {
                 failing = false;
-                let server = Arc::clone(&server);
-                thread::spawn(move || answer(&server, stream));
+                let answering = Arc::clone(&server);
+                // A thread the OS refuses drops this connection; the taker sees it close.
+                if let Err(source) = thread::Builder::new()
+                    .name("huddle-handover-answer".into())
+                    .spawn(move || answer(&answering, stream))
+                {
+                    (server.log)(format!("huddle-router: handover answer thread: {source}"));
+                }
             }
             Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
             Err(source) => {

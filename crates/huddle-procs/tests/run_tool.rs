@@ -219,3 +219,16 @@ fn s18_the_budget_kill_ends_the_whole_group() {
     unsafe { libc::kill(job, libc::SIGKILL) };
     assert!(!survived, "the budget kill left the job running");
 }
+
+#[test]
+fn s25_run_tool_starts_no_bare_thread() {
+    // `thread::spawn` panics when the OS refuses a thread, and panic=abort ends the caller.
+    let text = include_str!("../src/stream.rs");
+    let start = text.find("pub fn run_tool(").expect("run_tool");
+    let body = &text[start..];
+    let body = &body[..body.find("\n}\n").expect("end of run_tool")];
+    assert!(
+        !body.contains("thread::spawn("),
+        "run_tool starts a bare thread"
+    );
+}
