@@ -204,6 +204,7 @@ fn providers_of(doc: &DocumentMut, file: &str) -> Result<Vec<String>, ProvidersF
         fault: Fault {
             file: PROVIDERS_FILE,
             position: None,
+            problem: crate::fault::Problem::Syntax,
         },
     };
     match doc.get("providers") {

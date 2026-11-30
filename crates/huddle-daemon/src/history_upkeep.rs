@@ -97,23 +97,16 @@ impl FillState {
 /// default would delete rows the user meant to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PruneSkip {
-    /// `config.toml` is there but cannot be read or does not parse.
+    /// `config.toml` is there but cannot be read or does not parse: a syntax error, an unknown
+    /// section or key, a wrong type, or a `keep_days` that is not a positive whole number.
     ConfigUnreadable,
-    /// `history` is there but is not a table (`history = 5`, `[[history]]`).
-    HistoryInvalid,
-    /// `[history] keep_days` is there but is not a positive whole number.
-    KeepDaysInvalid,
 }
 
 impl PruneSkip {
-    /// The cause in plain words. It names the file, the table or the key, never their text.
+    /// The cause in plain words. It names the file, never its text.
     pub fn cause(self) -> &'static str {
         match self {
             PruneSkip::ConfigUnreadable => "config.toml cannot be read or does not parse",
-            PruneSkip::HistoryInvalid => "[history] in config.toml is not a table",
-            PruneSkip::KeepDaysInvalid => {
-                "[history] keep_days in config.toml is not a positive whole number"
-            }
         }
     }
 
@@ -133,31 +126,14 @@ pub enum PruneOutcome {
 
 /// The keep time a prune uses, which the dashboard also shows: the default when the file,
 /// `[history]` or the key is missing; a skip when the file cannot be read or does not parse,
-/// `history` is not a table, or the key is not a positive whole number.
+/// which covers a `keep_days` that is not a positive whole number.
 pub fn retention_days(config_path: &Path) -> Result<u64, PruneSkip> {
     match huddle_config::fault::read_config(config_path) {
-        Ok(None) => Ok(DEFAULT_KEEP_DAYS),
-        Ok(Some(read)) => keep_days_in(&read.table),
+        Ok(read) => Ok(read
+            .and_then(|read| read.keep_days)
+            .unwrap_or(DEFAULT_KEEP_DAYS)),
         Err(_) => Err(PruneSkip::ConfigUnreadable),
     }
-}
-
-/// `[history] keep_days` of a parsed config: the default when `history` is absent or is a table
-/// without `keep_days`; a skip when `history` is there but is not a table, or `keep_days` is there
-/// but is not a positive whole number.
-fn keep_days_in(table: &toml::Table) -> Result<u64, PruneSkip> {
-    let Some(history) = table.get("history") else {
-        return Ok(DEFAULT_KEEP_DAYS);
-    };
-    let history = history.as_table().ok_or(PruneSkip::HistoryInvalid)?;
-    let Some(value) = history.get("keep_days") else {
-        return Ok(DEFAULT_KEEP_DAYS);
-    };
-    value
-        .as_integer()
-        .and_then(|days| u64::try_from(days).ok())
-        .filter(|days| *days > 0)
-        .ok_or(PruneSkip::KeepDaysInvalid)
 }
 
 /// Deletes the rows older than the configured keep time, until `stopping` says the daemon is
@@ -391,7 +367,7 @@ mod tests {
         std::fs::write(&path, "[history]\nkeep_days = 7\n").expect("write");
         assert_eq!(retention_days(&path), Ok(7));
         std::fs::write(&path, "[history]\nkeep_days = \"x\"\n").expect("write");
-        assert_eq!(retention_days(&path), Err(PruneSkip::KeepDaysInvalid));
+        assert_eq!(retention_days(&path), Err(PruneSkip::ConfigUnreadable));
         std::fs::write(&path, "not toml [").expect("write");
         assert_eq!(retention_days(&path), Err(PruneSkip::ConfigUnreadable));
     }
@@ -429,7 +405,7 @@ mod tests {
 
             assert_eq!(
                 prune(&db, &config, NOW, || false).expect("prune"),
-                PruneOutcome::Skipped(PruneSkip::KeepDaysInvalid),
+                PruneOutcome::Skipped(PruneSkip::ConfigUnreadable),
                 "{value}"
             );
 
@@ -462,7 +438,7 @@ mod tests {
             let (outcome, left) = prune_under(config);
             assert_eq!(
                 outcome,
-                PruneOutcome::Skipped(PruneSkip::HistoryInvalid),
+                PruneOutcome::Skipped(PruneSkip::ConfigUnreadable),
                 "{config}"
             );
             assert_eq!(left, 2, "{config} pruned");

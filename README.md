@@ -565,9 +565,9 @@ request ends, or after 10 minutes.
 
 A finished request is one row in `huddle.db`, which holds no prompt, key or header value (`text.db` does, with capture on, see above).
 Rows are kept `[history] keep_days` days in `config.toml`, 90 by default. While
-`config.toml` does not parse, `history` is there but is not a table, or `keep_days` is there
-but is not a positive whole number, no rows are pruned: the router log and the dashboard say
-why, and the dashboard's history views show every kept row. The
+`config.toml` does not parse (a `keep_days` that is not a positive whole number included), no
+rows are pruned: the router log and the dashboard's banner say why, and the dashboard's history
+views show every kept row. The
 dashboard's time picker (15 min to 90 days, or an absolute from-to), the session and
 project totals and the request search read it. Claude models are priced
 at API list rates and shown as API-equivalent.
@@ -619,7 +619,7 @@ Files huddle writes on your machine:
    byte.
 
 - **The router will not start.** `huddle router status` prints the start command and the log path; `~/.local/state/huddle/router.log` names the failure.
-- **`config.toml` does not parse.** The router still starts and serves Claude models. Started on the broken file, it serves no provider model (each such request gets a 400 naming `config.toml`), captures nothing, trusts no dashboard host and deletes nothing. A file that breaks while the router runs keeps the router's last good settings and stops every prune. `router.log` names the file with the line and column once, never its text. Fix the file: the router takes it within 2 s, with no restart.
+- **`config.toml` does not parse.** It does not parse when it is not TOML, and also when it holds a section or key huddle does not know (`[capture] keepdays`), a value of the wrong type (`http2 = "no"`), or a value its setting refuses (`keep_days = 0`, a dashboard host that is not a bare name). The line names the key when it is a plain word, never a value. The router still starts and serves Claude models. Started on the broken file, it serves no provider model (each such request gets a 400 naming `config.toml`), captures nothing, trusts no dashboard host and deletes nothing. A file that breaks while the router runs keeps the router's last good settings and stops every prune. `router.log` names the file with the line and column once, never its text. Fix the file: the router takes it within 2 s, with no restart.
 - **`providers.toml` does not parse.** `huddle router start` and the session-start hook still start the router, and `router start` prints one line naming the file with the line and column. A router started on the broken file serves Claude models only: a provider model gets a 400 naming `providers.toml`. A file that breaks while the router runs keeps the lanes it had. `/huddle:<p>:setup` and `/huddle:<p>:remove` refuse the broken file with the same line and leave it as it is. An empty or missing file is not broken: it enables no provider. Fix the file: the router takes it within 2 s, with no restart.
 - **Where a broken file is shown.** The session start in Claude Code, `huddle status` and `huddle router status` (as their first line), the banner at the top of every dashboard page and `router.log` all say the same sentence: the file, the line and column, `fix it`, and what huddle does until then. The status words ask the running router how it took the break (its health answer lists each broken file under `config_faults` with `reduced` or `last_good`); with no router running they say what its next start does. None of them shows the file's text.
 - **The router crashed.** `huddle router status` shows `parent pid`, `worker pid` and `restarts`; a crashed worker comes back on its own within a second (status reads `restarting` until it answers) and `huddle router log` names how it ended (`worker exited (signal 9), restarted in 0 ms`). `huddle router stop` ends both.

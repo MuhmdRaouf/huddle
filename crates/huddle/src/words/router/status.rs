@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use huddle_config::dashboard_hosts::{self, HostsProblem};
+use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
 use huddle_config::fault::{self, Moment};
 use huddle_config::mcp_token::{McpToken, token_path};
@@ -184,10 +184,7 @@ fn hosts_line(paths: &Paths) -> String {
     match dashboard_hosts::trusted_hosts(&dashboard_hosts::config_path(paths)) {
         Ok(hosts) if hosts.is_empty() => "dashboard hosts: none".to_string(),
         Ok(hosts) => format!("dashboard hosts: {}", hosts.join(", ")),
-        Err(HostsProblem::DoesNotParse(_)) => {
-            "dashboard hosts: config.toml does not parse".to_string()
-        }
-        Err(problem) => format!("dashboard hosts: {problem}"),
+        Err(_) => "dashboard hosts: config.toml does not parse".to_string(),
     }
 }
 

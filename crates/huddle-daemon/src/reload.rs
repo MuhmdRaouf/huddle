@@ -9,9 +9,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use huddle_config::capture::CaptureSettings;
-use huddle_config::dashboard_hosts;
-use huddle_config::fault::{self, Fault};
-use huddle_config::providers_file::{providers_path, read_enabled};
+use huddle_config::fault::{self, Fault, Problem};
+use huddle_config::providers_file::{ProvidersFileError, providers_path, read_enabled};
 
 /// How often the daemon polls providers.toml.
 pub const POLL: Duration = Duration::from_secs(2);
@@ -25,10 +24,24 @@ pub enum ReloadAction {
     Swap(Vec<String>),
 }
 
+/// The providers providers.toml enables, from one read of the file; its fault when it cannot be
+/// read or does not parse. A missing or empty file enables none.
+pub fn providers_now(config_dir: &Path, known: &[&str]) -> Result<Vec<String>, Fault> {
+    read_enabled(config_dir, known).map_err(|error| match error {
+        ProvidersFileError::Invalid { fault, .. } => fault,
+        // A read error names the path and the OS's reason only; it counts as a broken file.
+        _ => Fault {
+            file: fault::PROVIDERS_FILE,
+            position: None,
+            problem: Problem::Syntax,
+        },
+    })
+}
+
 /// Watches the router dir's providers.toml. One poll per tick: the poll stats the file first
-/// and reads it only when its fingerprint (mtime, length) changed, so an untouched file costs
-/// no read. What the read brings becomes a lane change; a file that does not parse keeps the
-/// lanes and holds its fault for the caller to log.
+/// and reads it once, only when its fingerprint (mtime, length) changed, so an untouched file
+/// costs no read. What the read brings becomes a lane change; a file that does not parse keeps
+/// the lanes and holds its fault for the caller to log.
 pub struct ProvidersWatch {
     config_dir: PathBuf,
     known: Vec<&'static str>,
@@ -38,22 +51,25 @@ pub struct ProvidersWatch {
     last: Option<Fingerprint>,
     /// Set while the file does not parse.
     fault: Option<Fault>,
-    last_error: Option<String>,
 }
 
 impl ProvidersWatch {
-    /// Takes the baseline fingerprint before the first read: a provider enabled while the daemon
-    /// starts changes the file after this snapshot, so the first tick swaps instead of missing it.
-    pub fn new(config_dir: PathBuf, known: Vec<&'static str>) -> ProvidersWatch {
+    /// Takes the baseline fingerprint, then makes the first read, which it answers too: a
+    /// provider enabled while the daemon starts changes the file after this snapshot, so the
+    /// first tick swaps instead of missing it.
+    pub fn new(
+        config_dir: PathBuf,
+        known: Vec<&'static str>,
+    ) -> (ProvidersWatch, Result<Vec<String>, Fault>) {
         let baseline = fingerprint(&providers_path(&config_dir));
-        let fault = fault::check_providers(&config_dir).err();
-        ProvidersWatch {
+        let first = providers_now(&config_dir, &known);
+        let watch = ProvidersWatch {
             config_dir,
             known,
             last: Some(baseline),
-            fault,
-            last_error: None,
-        }
+            fault: first.as_ref().err().cloned(),
+        };
+        (watch, first)
     }
 
     /// The fault of the last read, while the file does not parse.
@@ -61,31 +77,22 @@ impl ProvidersWatch {
         self.fault.clone()
     }
 
-    /// One poll. A file that does not parse keeps the lanes and holds its fault. Any other read
-    /// error is logged at most once per distinct error, and a read that succeeds resets the log
-    /// so a later error is reported again.
-    pub fn tick(&mut self, log: &dyn Fn(String)) -> ReloadAction {
+    /// One poll: one read when the fingerprint moved. A file that does not parse keeps the lanes
+    /// and holds its fault.
+    pub fn tick(&mut self) -> ReloadAction {
         let now = fingerprint(&providers_path(&self.config_dir));
         if self.last.as_ref() == Some(&now) {
             return ReloadAction::Keep;
         }
         self.last = Some(now);
-        self.fault = fault::check_providers(&self.config_dir).err();
-        if self.fault.is_some() {
-            return ReloadAction::Keep;
-        }
-        match read_enabled(&self.config_dir, &self.known) {
-            Err(err) => {
-                let line = format!("huddle-router: {err}");
-                if self.last_error.as_deref() != Some(line.as_str()) {
-                    log(line.clone());
-                    self.last_error = Some(line);
-                }
-                ReloadAction::Keep
-            }
+        match providers_now(&self.config_dir, &self.known) {
             Ok(names) => {
-                self.last_error = None;
+                self.fault = None;
                 ReloadAction::Swap(names)
+            }
+            Err(fault) => {
+                self.fault = Some(fault);
+                ReloadAction::Keep
             }
         }
     }
@@ -111,7 +118,6 @@ pub struct ConfigWatch {
     last: Option<Fingerprint>,
     /// The answer of the last read; a tick whose fingerprint matches answers it again.
     read: ConfigRead,
-    last_error: Option<String>,
 }
 
 impl ConfigWatch {
@@ -120,58 +126,29 @@ impl ConfigWatch {
             path,
             last: None,
             read: ConfigRead::default(),
-            last_error: None,
         }
     }
 
-    /// One poll. A file that does not parse keeps the hosts and capture of the last good read
-    /// and answers its fault; the caller logs the fault. A host that is not a bare name lists
-    /// none, and `log` gets that error once per distinct error; a good read resets that, so a
-    /// later error is reported again.
-    pub fn tick(&mut self, log: &dyn Fn(String)) -> ConfigRead {
+    /// One poll. A file that does not parse (a syntax error, an unknown section or key, a wrong
+    /// type, a value out of range, a host that is not a bare name) keeps the hosts and capture of
+    /// the last good read and answers its fault; the caller logs the fault.
+    pub fn tick(&mut self) -> ConfigRead {
         let now = fingerprint(&self.path);
         if self.last.as_ref() == Some(&now) {
             return self.read.clone();
         }
         self.last = Some(now);
-        let file = match fault::read_config(&self.path) {
-            Ok(file) => file,
-            Err(fault) => {
-                self.read.fault = Some(fault);
-                return self.read.clone();
+        match fault::read_config(&self.path) {
+            Ok(file) => {
+                let file = file.unwrap_or_default();
+                self.read = ConfigRead {
+                    hosts: file.hosts,
+                    capture: file.capture,
+                    fault: None,
+                };
             }
-        };
-        self.read.fault = None;
-        let (raw_hosts, capture) = file.map_or_else(
-            || (Vec::new(), CaptureSettings::default()),
-            |file| (file.hosts, file.capture),
-        );
-        self.read.capture = capture;
-        let mut error = None;
-        let mut hosts = Vec::new();
-        for raw in &raw_hosts {
-            match dashboard_hosts::normalize(raw) {
-                Ok(host) => hosts.push(host),
-                Err(_) => {
-                    // The host's text stays out of the line, like every byte of the file.
-                    error = Some(format!(
-                        "huddle-router: {}: a [dashboard] host is not a bare host name",
-                        self.path.display()
-                    ));
-                    hosts.clear();
-                    break;
-                }
-            }
+            Err(fault) => self.read.fault = Some(fault),
         }
-        hosts.sort();
-        hosts.dedup();
-        self.read.hosts = hosts;
-        if let Some(line) = &error
-            && self.last_error.as_ref() != Some(line)
-        {
-            log(line.clone());
-        }
-        self.last_error = error;
         self.read.clone()
     }
 }
@@ -250,7 +227,7 @@ mod tests {
     use super::*;
     use huddle_config::capture::CaptureSettings;
     use huddle_testkit::temp_home::TempHome;
-    use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, thread, time::Duration};
+    use std::{fs, path::PathBuf, thread, time::Duration};
 
     const KNOWN: [&str; 5] = ["zai", "kimi", "deepseek", "minimax", "qwen"];
 
@@ -261,24 +238,14 @@ mod tests {
         thread::sleep(Duration::from_millis(20));
     }
 
-    fn logged() -> (Rc<RefCell<Vec<String>>>, impl Fn(String)) {
-        let lines = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&lines);
-        (lines, move |line: String| sink.borrow_mut().push(line))
-    }
-
     #[test]
     fn the_first_tick_after_a_provider_appears_swaps() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
-        assert_eq!(watch.tick(&log), ReloadAction::Keep, "no file yet");
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
+        assert_eq!(watch.tick(), ReloadAction::Keep, "no file yet");
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
     }
 
     #[test]
@@ -286,30 +253,25 @@ mod tests {
         let home = TempHome::new();
         let dir = home.root().join("router");
         write_providers(&dir, "providers = [\"zai\"]\n");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         assert_eq!(
-            watch.tick(&log),
+            watch.tick(),
             ReloadAction::Keep,
             "the baseline was taken at new"
         );
-        assert_eq!(watch.tick(&log), ReloadAction::Keep);
+        assert_eq!(watch.tick(), ReloadAction::Keep);
     }
 
     #[test]
     fn enabling_a_second_provider_swaps_again() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         write_providers(&dir, "providers = [\"zai\", \"kimi\"]\n");
         assert_eq!(
-            watch.tick(&log),
+            watch.tick(),
             ReloadAction::Swap(vec!["zai".to_string(), "kimi".to_string()])
         );
     }
@@ -318,39 +280,27 @@ mod tests {
     fn s57_disabling_every_provider_swaps_to_no_lanes() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         write_providers(&dir, "providers = []\n");
-        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
+        assert_eq!(watch.tick(), ReloadAction::Swap(Vec::new()));
     }
 
     #[test]
     fn s90_a_file_that_breaks_keeps_the_lanes_and_holds_its_fault() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         write_providers(&dir, "providers = [\nFAKE-TOKEN-0000 = = 1\n");
-        assert_eq!(watch.tick(&log), ReloadAction::Keep);
-        assert_eq!(watch.tick(&log), ReloadAction::Keep);
+        assert_eq!(watch.tick(), ReloadAction::Keep);
+        assert_eq!(watch.tick(), ReloadAction::Keep);
         let fault = watch.fault().expect("the fault");
         assert_eq!(fault.file, "providers.toml");
-        assert!(lines.borrow().is_empty(), "the caller logs the fault");
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         assert_eq!(watch.fault(), None);
     }
 
@@ -359,7 +309,7 @@ mod tests {
         let home = TempHome::new();
         let dir = home.root().join("router");
         write_providers(&dir, "providers = [");
-        let watch = ProvidersWatch::new(dir, KNOWN.to_vec());
+        let watch = ProvidersWatch::new(dir, KNOWN.to_vec()).0;
         assert!(watch.fault().is_some());
     }
 
@@ -367,17 +317,16 @@ mod tests {
     fn s90_an_empty_or_missing_file_is_no_fault_and_drops_the_lanes() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        watch.tick(&log);
+        watch.tick();
         write_providers(&dir, "");
-        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
+        assert_eq!(watch.tick(), ReloadAction::Swap(Vec::new()));
         assert_eq!(watch.fault(), None);
         write_providers(&dir, "providers = [\"zai\"]\n");
-        watch.tick(&log);
+        watch.tick();
         fs::remove_file(providers_path(&dir)).expect("remove");
-        assert_eq!(watch.tick(&log), ReloadAction::Swap(Vec::new()));
+        assert_eq!(watch.tick(), ReloadAction::Swap(Vec::new()));
         assert_eq!(watch.fault(), None);
     }
 
@@ -402,20 +351,13 @@ mod tests {
     fn l14_an_unchanged_file_is_not_read_again() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         let path = providers_path(&dir);
         make_unreadable(&path);
-        assert_eq!(watch.tick(&log), ReloadAction::Keep);
-        assert!(
-            lines.borrow().is_empty(),
-            "the unchanged file was read again: {lines:?}"
-        );
+        assert_eq!(watch.tick(), ReloadAction::Keep);
+        assert_eq!(watch.fault(), None, "the unchanged file was read again");
         make_readable_again(&path);
     }
 
@@ -423,16 +365,12 @@ mod tests {
     fn l14_a_changed_file_is_picked_up_on_the_next_tick() {
         let home = TempHome::new();
         let dir = home.root().join("router");
-        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec());
-        let (_lines, log) = logged();
+        let mut watch = ProvidersWatch::new(dir.clone(), KNOWN.to_vec()).0;
         write_providers(&dir, "providers = [\"zai\"]\n");
-        assert_eq!(
-            watch.tick(&log),
-            ReloadAction::Swap(vec!["zai".to_string()])
-        );
+        assert_eq!(watch.tick(), ReloadAction::Swap(vec!["zai".to_string()]));
         write_providers(&dir, "providers = [\"zai\", \"kimi\"]\n");
         assert_eq!(
-            watch.tick(&log),
+            watch.tick(),
             ReloadAction::Swap(vec!["zai".to_string(), "kimi".to_string()])
         );
     }
@@ -443,17 +381,15 @@ mod tests {
         let path = home.root().join("cfg").join("config.toml");
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
         let mut watch = ConfigWatch::new(path.clone());
-        let (lines, log) = logged();
-        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
+        assert_eq!(watch.tick().hosts, vec!["hub.raouf.me".to_string()]);
         make_unreadable(&path);
-        let skipped = watch.tick(&log);
+        let skipped = watch.tick();
         assert_eq!(
             skipped.hosts,
             vec!["hub.raouf.me".to_string()],
             "the skip keeps the hosts of the last read"
         );
         assert_eq!(skipped.fault, None, "the unchanged file was read again");
-        assert!(lines.borrow().is_empty(), "{lines:?}");
         make_readable_again(&path);
     }
 
@@ -462,42 +398,29 @@ mod tests {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
         let mut watch = ConfigWatch::new(path.clone());
-        let (_lines, log) = logged();
-        assert_eq!(watch.tick(&log), ConfigRead::default(), "no file yet");
+        assert_eq!(watch.tick(), ConfigRead::default(), "no file yet");
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
-        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
+        assert_eq!(watch.tick().hosts, vec!["hub.raouf.me".to_string()]);
         write_config(&path, "[dashboard]\nhosts = []\n");
-        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
+        assert_eq!(watch.tick().hosts, Vec::<String>::new());
     }
 
     #[test]
-    fn a_host_that_is_not_a_bare_name_lists_none_and_logs_once_per_distinct_error() {
+    fn s92_a_host_that_is_not_a_bare_name_is_a_fault() {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
         let mut watch = ConfigWatch::new(path.clone());
-        let (lines, log) = logged();
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
-        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
+        assert_eq!(watch.tick().hosts, vec!["hub.raouf.me".to_string()]);
         write_config(&path, "[dashboard]\nhosts = [\"secret marker\"]\n");
-        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
-        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
-        let logged = lines.borrow().clone();
-        assert_eq!(logged.len(), 1, "one line, not one per poll: {logged:?}");
-        assert!(logged[0].starts_with("huddle-router: "), "{logged:?}");
-        assert!(logged[0].contains("config.toml"), "{logged:?}");
-        assert!(
-            !logged[0].contains("secret marker"),
-            "no text of the file: {logged:?}"
-        );
-        write_config(&path, "[dashboard]\nhosts = []\n");
-        watch.tick(&log);
-        write_config(&path, "[dashboard]\nhosts = [\"secret marker\"]\n");
-        watch.tick(&log);
+        let read = watch.tick();
         assert_eq!(
-            lines.borrow().len(),
-            2,
-            "a new error after a good read logs again"
+            read.hosts,
+            vec!["hub.raouf.me".to_string()],
+            "the last good hosts stay"
         );
+        let fault = read.fault.expect("a fault");
+        assert!(!fault.to_string().contains("secret marker"), "{fault}");
     }
 
     #[test]
@@ -505,22 +428,20 @@ mod tests {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
         let mut watch = ConfigWatch::new(path.clone());
-        let (lines, log) = logged();
         write_config(
             &path,
             "[dashboard]\nhosts = [\"hub.raouf.me\"]\n[capture]\nenabled = true\n",
         );
-        let good = watch.tick(&log);
+        let good = watch.tick();
         assert!(good.capture.enabled);
         write_config(&path, "[capture]\nenabled = true\nFAKE-TOKEN-0000 = = 1\n");
-        let broken = watch.tick(&log);
+        let broken = watch.tick();
         assert_eq!(broken.hosts, good.hosts, "the host stays trusted");
         assert_eq!(broken.capture, good.capture, "capture stays as it was");
         let fault = broken.fault.expect("the fault");
         assert_eq!(fault.position.map(|p| p.line), Some(3));
-        assert!(lines.borrow().is_empty(), "the caller logs the fault");
         write_config(&path, "[capture]\nenabled = false\n");
-        let fixed = watch.tick(&log);
+        let fixed = watch.tick();
         assert_eq!(fixed.fault, None);
         assert!(!fixed.capture.enabled);
     }
@@ -534,8 +455,7 @@ mod tests {
             "[dashboard]\nhosts = [\"hub.raouf.me\"]\n[capture]\nenabled = \"yes\"\n",
         );
         let mut watch = ConfigWatch::new(path.clone());
-        let (_lines, log) = logged();
-        let first = watch.tick(&log);
+        let first = watch.tick();
         assert!(first.fault.is_some());
         assert!(first.hosts.is_empty());
         assert_eq!(first.capture, CaptureSettings::default());
@@ -546,28 +466,26 @@ mod tests {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
         let mut watch = ConfigWatch::new(path.clone());
-        let (lines, log) = logged();
         assert_eq!(
-            watch.tick(&log).capture,
+            watch.tick().capture,
             CaptureSettings::default(),
             "no file yet"
         );
         write_config(&path, "[capture]\nenabled = true\nkeep_days = 3\n");
-        let on = watch.tick(&log).capture;
+        let on = watch.tick().capture;
         assert!(on.enabled);
         assert_eq!(on.keep_days, 3);
         make_unreadable(&path);
         assert_eq!(
-            watch.tick(&log).capture,
+            watch.tick().capture,
             on,
             "an unchanged file is not read again"
         );
-        assert!(lines.borrow().is_empty(), "{lines:?}");
         make_readable_again(&path);
         write_config(&path, "[capture]\nenabled = false\n");
-        assert!(!watch.tick(&log).capture.enabled);
+        assert!(!watch.tick().capture.enabled);
         write_config(&path, "[capture]\nenabled = true\n");
-        assert!(watch.tick(&log).capture.enabled);
+        assert!(watch.tick().capture.enabled);
     }
 
     #[test]

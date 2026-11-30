@@ -511,3 +511,67 @@ async fn s91_the_health_answer_carries_each_faults_mode() {
     );
     daemon.stop().await;
 }
+
+/// S92: each of these is a broken config.toml: an unknown key, a wrong type, an unknown section,
+/// a value out of range. The router starts in reduced mode, deletes nothing, and names the key
+/// (a plain word) and line, never a value.
+const WRONG: [(&str, &str); 6] = [
+    (
+        "[capture]\nkeepdays = 30\n",
+        "config.toml: unknown key \"keepdays\" in [capture] (line 2)",
+    ),
+    (
+        "[history]\nkeep_days = \"ninety\"\n",
+        "config.toml: wrong type for \"keep_days\" in [history] (line 2)",
+    ),
+    (
+        "[router]\nhttp2 = \"no\"\n",
+        "config.toml: wrong type for \"http2\" in [router] (line 2)",
+    ),
+    (
+        "[captur]\nenabled = true\n",
+        "config.toml: unknown section [captur] (line 1)",
+    ),
+    (
+        "[history]\nkeep_days = 0\n",
+        "config.toml: value out of range for \"keep_days\" in [history] (line 2)",
+    ),
+    (
+        "[history]\nkeep_days = \"FAKE-TOKEN-0000\"\n",
+        "config.toml: wrong type for \"keep_days\" in [history] (line 2)",
+    ),
+];
+
+#[tokio::test]
+async fn s92_a_wrong_config_is_a_fault() {
+    for (text, named) in WRONG {
+        let daemon = Daemon::start(text, old_rows).await;
+        let (status, body) = daemon.message("kimi-k3").await;
+        assert_eq!(status, 400, "{text}: {body}");
+        assert!(body.contains("config.toml"), "{text}: {body}");
+        assert_eq!(messages(&daemon.kimi), 0, "{text}");
+        daemon.wait_for_line(named).await;
+        let (_, state) = daemon
+            .get("/huddle-router/state", None)
+            .await
+            .expect("state");
+        let parsed: serde_json::Value = serde_json::from_str(&state).expect("json");
+        let sentence = parsed["config_faults"][0]["sentence"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(sentence.starts_with(named), "{text}: {sentence}");
+        // The start's prunes run at once and beside the first requests.
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(history_rows(&daemon.paths), 1, "{text}: the old row stayed");
+        assert!(old_text_kept(&daemon.paths), "{text}: the old text stayed");
+        let logged = daemon.logged();
+        assert!(
+            logged
+                .iter()
+                .all(|line| !line.contains(KEY) && !line.contains("ninety")),
+            "{logged:?}"
+        );
+        assert!(!state.contains(KEY) && !state.contains("ninety"), "{state}");
+        daemon.stop().await;
+    }
+}

@@ -6,11 +6,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 use toml_edit::{Array, DocumentMut, Item};
 
 use crate::atomic::write_atomic;
+use crate::fault::{CONFIG_FILE, Fault, fault_at};
 use crate::paths::Paths;
 
 /// The file `setup --install` creates when `config.toml` is missing: every setting at its default.
@@ -55,8 +54,9 @@ pub enum DashboardHostsError {
     BadHost { host: String },
     /// Any read error other than a missing file: `<file>: <message>`.
     Read { file: String, message: String },
-    /// Malformed file, or a host in it that is not a bare name: `<file>: <detail>`.
-    Invalid { file: String, detail: String },
+    /// A file that does not parse (a host that is not a bare name included): the fault's
+    /// sentence, never a byte of the file.
+    Invalid { fault: Fault },
     /// Writing the file failed: `<file>: <message>`.
     Write { file: String, message: String },
 }
@@ -70,26 +70,12 @@ impl fmt::Display for DashboardHostsError {
             ),
             DashboardHostsError::Read { file, message }
             | DashboardHostsError::Write { file, message } => write!(f, "{file}: {message}"),
-            DashboardHostsError::Invalid { file, detail } => {
-                write!(f, "{file}: not valid config ({detail})")
-            }
+            DashboardHostsError::Invalid { fault } => write!(f, "{}", fault.sentence(None)),
         }
     }
 }
 
 impl std::error::Error for DashboardHostsError {}
-
-#[derive(Deserialize, Default)]
-struct ConfigFile {
-    #[serde(default)]
-    dashboard: DashboardSection,
-}
-
-#[derive(Deserialize, Default)]
-struct DashboardSection {
-    #[serde(default)]
-    hosts: Vec<String>,
-}
 
 /// `<config_dir>/config.toml`.
 pub fn config_path(paths: &Paths) -> PathBuf {
@@ -121,75 +107,19 @@ pub fn normalize(raw: &str) -> Result<String, DashboardHostsError> {
     Ok(host)
 }
 
-/// The listed hosts, sorted and deduplicated. A missing file lists none.
+/// The listed hosts, sorted and deduplicated. A missing file lists none; a file that does not
+/// parse, a host that is not a bare name included, is refused.
 pub fn read(path: &Path) -> Result<Vec<String>, DashboardHostsError> {
-    let file = path.display().to_string();
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(DashboardHostsError::Read {
-                file,
-                message: err.to_string(),
-            });
-        }
-    };
-    let parsed: ConfigFile = toml::from_str(&text).map_err(|err| DashboardHostsError::Invalid {
-        file: file.clone(),
-        detail: err.message().to_string(),
-    })?;
-    let mut hosts = Vec::new();
-    for raw in &parsed.dashboard.hosts {
-        let host = normalize(raw).map_err(|_| DashboardHostsError::Invalid {
-            file: file.clone(),
-            detail: format!("{raw:?} is not a bare host name"),
-        })?;
-        hosts.push(host);
-    }
-    hosts.sort();
-    hosts.dedup();
-    Ok(hosts)
-}
-
-/// Why the hosts the router would trust cannot be listed. Neither carries text of the file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostsProblem {
-    /// The file does not parse; the fault names where.
-    DoesNotParse(crate::fault::Fault),
-    /// A listed host is not a bare host name.
-    BadHost,
-}
-
-impl fmt::Display for HostsProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HostsProblem::DoesNotParse(fault) => write!(f, "{fault}"),
-            HostsProblem::BadHost => {
-                write!(
-                    f,
-                    "a [dashboard] host in config.toml is not a bare host name"
-                )
-            }
-        }
-    }
+    trusted_hosts(path).map_err(|fault| DashboardHostsError::Invalid { fault })
 }
 
 /// The hosts the router would trust from the file at `path`, from the same one read the router
-/// makes: sorted and deduplicated, none for a missing file. Every problem is named without a
-/// byte of the file, so a status line or the dashboard can show it.
-pub fn trusted_hosts(path: &Path) -> Result<Vec<String>, HostsProblem> {
-    let raw = match crate::fault::read_config(path) {
-        Ok(None) => return Ok(Vec::new()),
-        Ok(Some(file)) => file.hosts,
-        Err(fault) => return Err(HostsProblem::DoesNotParse(fault)),
-    };
-    let mut hosts = raw
-        .iter()
-        .map(|host| normalize(host).map_err(|_| HostsProblem::BadHost))
-        .collect::<Result<Vec<_>, _>>()?;
-    hosts.sort();
-    hosts.dedup();
-    Ok(hosts)
+/// makes: sorted and deduplicated, none for a missing file. A problem is the file's fault, which
+/// names no byte of the file, so a status line or the dashboard can show it.
+pub fn trusted_hosts(path: &Path) -> Result<Vec<String>, Fault> {
+    Ok(crate::fault::read_config(path)?
+        .map(|file| file.hosts)
+        .unwrap_or_default())
 }
 
 /// Lists `raw`; a host already listed leaves the file as it is.
@@ -234,8 +164,7 @@ fn write(path: &Path, hosts: &[String]) -> Result<(), DashboardHostsError> {
     let mut doc = text
         .parse::<DocumentMut>()
         .map_err(|err| DashboardHostsError::Invalid {
-            file: file.clone(),
-            detail: err.message().to_string(),
+            fault: fault_at(CONFIG_FILE, &text, err.span()),
         })?;
     let Some(section) = doc
         .entry("dashboard")
@@ -243,8 +172,7 @@ fn write(path: &Path, hosts: &[String]) -> Result<(), DashboardHostsError> {
         .as_table_like_mut()
     else {
         return Err(DashboardHostsError::Invalid {
-            file,
-            detail: "dashboard is not a table".to_string(),
+            fault: fault_at(CONFIG_FILE, &text, None),
         });
     };
     match section.get_mut("hosts").and_then(Item::as_array_mut) {

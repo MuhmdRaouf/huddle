@@ -143,7 +143,7 @@ fn t2_adding_a_dashboard_host_keeps_the_other_settings() {
     let path = home.root().join("config.toml");
     fs::write(
         &path,
-        "note = \"mine\"\n\n[history]\nkeep_days = 30\n\n[extra]\nflag = true\n",
+        "[router]\nhttp2 = false\n\n[history]\nkeep_days = 30\n\n[capture]\nmax_mb = 10\n",
     )
     .expect("write");
 
@@ -151,16 +151,16 @@ fn t2_adding_a_dashboard_host_keeps_the_other_settings() {
     let table: toml::Table =
         toml::from_str(&fs::read_to_string(&path).expect("read")).expect("toml");
     assert_eq!(table["history"]["keep_days"].as_integer(), Some(30));
-    assert_eq!(table["note"].as_str(), Some("mine"));
-    assert_eq!(table["extra"]["flag"].as_bool(), Some(true));
+    assert_eq!(table["router"]["http2"].as_bool(), Some(false));
+    assert_eq!(table["capture"]["max_mb"].as_integer(), Some(10));
     assert_eq!(read(&path), Ok(vec!["a.example".into()]));
 
     remove(&path, "a.example").expect("remove");
     let table: toml::Table =
         toml::from_str(&fs::read_to_string(&path).expect("read")).expect("toml");
     assert_eq!(table["history"]["keep_days"].as_integer(), Some(30));
-    assert_eq!(table["note"].as_str(), Some("mine"));
-    assert_eq!(table["extra"]["flag"].as_bool(), Some(true));
+    assert_eq!(table["router"]["http2"].as_bool(), Some(false));
+    assert_eq!(table["capture"]["max_mb"].as_integer(), Some(10));
     assert_eq!(read(&path), Ok(vec![]));
 }
 
@@ -179,8 +179,9 @@ keep_days = 30
 # reached over tailscale
 hosts = [\"a.example\"] # first host
 
-[extra]
-flag = true
+[capture]
+# a little room
+max_mb = 10
 ";
     fs::write(&path, hand).expect("write");
 

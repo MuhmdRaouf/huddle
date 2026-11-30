@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use super::plugins::installed_version;
 use super::{Check, Facts, Level};
-use huddle_config::dashboard_hosts::HostsProblem;
 
 pub fn checks(facts: &Facts) -> Vec<Check> {
     vec![
@@ -153,19 +152,12 @@ fn providers_file(facts: &Facts) -> Check {
 fn config_file(facts: &Facts) -> Check {
     match &facts.config_hosts {
         // The page's banner names where the file breaks, so the check does not say it again.
-        Err(HostsProblem::DoesNotParse(_)) => check(
+        Err(_) => check(
             "config",
             "config.toml",
             Level::Fail,
             "does not parse".into(),
             "",
-        ),
-        Err(problem) => check(
-            "config",
-            "config.toml",
-            Level::Fail,
-            "invalid".into(),
-            &problem.to_string(),
         ),
         Ok(0) => check("config", "config.toml", Level::Pass, "defaults".into(), ""),
         Ok(hosts) => check(
@@ -312,13 +304,15 @@ mod tests {
         let mut f = facts(&keys);
         f.config_hosts = Ok(2);
         assert_eq!(check(&checks(&f), "config").value, "2 dashboard hosts");
-        f.config_hosts = Err(HostsProblem::BadHost);
+        f.config_hosts = Err(huddle_config::fault::Fault {
+            file: "config.toml",
+            position: None,
+            problem: huddle_config::fault::Problem::Syntax,
+        });
         let list = checks(&f);
         assert_eq!(check(&list, "config").level, Level::Fail);
-        assert_eq!(
-            check(&list, "config").detail,
-            "a [dashboard] host in config.toml is not a bare host name"
-        );
+        assert_eq!(check(&list, "config").value, "does not parse");
+        assert_eq!(check(&list, "config").detail, "");
     }
 
     #[test]
@@ -331,8 +325,8 @@ mod tests {
             ),
             (
                 "[dashboard]\nhosts = [\"FAKE-TOKEN-0000 x\"]\n",
-                "invalid",
-                "a [dashboard] host in config.toml is not a bare host name",
+                "does not parse",
+                "",
             ),
         ] {
             let home = huddle_testkit::temp_home::TempHome::new();

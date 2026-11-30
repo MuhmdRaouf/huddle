@@ -115,6 +115,24 @@ pub struct FileFaults {
 }
 
 impl FileFaults {
+    /// Ends every hold with `read`, the one read of providers.toml made for it: the lanes to
+    /// build, or, when that read finds the file broken, its fault, which now holds the lanes in
+    /// reduced mode: there are no last good lanes to keep.
+    pub fn leave_hold(&self, read: Result<Vec<String>, Fault>) -> Result<Vec<String>, Broken> {
+        match read {
+            Ok(names) => Ok(names),
+            Err(fault) => {
+                let broken = Broken {
+                    fault: fault.clone(),
+                    mode: FaultMode::Reduced,
+                };
+                self.providers.apply(Some(fault));
+                self.providers.reduce();
+                Err(broken)
+            }
+        }
+    }
+
     /// The file that holds every provider lane, while one does: a file the router started on
     /// broken, config.toml first.
     pub fn held_by(&self) -> Option<&'static str> {
@@ -131,12 +149,13 @@ impl FileFaults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use huddle_config::fault::Position;
+    use huddle_config::fault::{Position, Problem};
 
     fn fault(line: usize) -> Fault {
         Fault {
             file: "config.toml",
             position: Some(Position { line, column: 1 }),
+            problem: Problem::Syntax,
         }
     }
 
@@ -188,6 +207,7 @@ mod tests {
         let providers = Fault {
             file: "providers.toml",
             position: None,
+            problem: Problem::Syntax,
         };
         let faults = FileFaults {
             config: ConfigState::at_start(None),
@@ -218,6 +238,7 @@ mod tests {
         faults.providers.apply(Some(Fault {
             file: "providers.toml",
             position: None,
+            problem: Problem::Syntax,
         }));
         faults.providers.reduce();
         faults.config.apply(None);
@@ -227,10 +248,35 @@ mod tests {
     }
 
     #[test]
+    fn s92_a_file_that_breaks_between_two_reads_keeps_the_hold() {
+        // Started on a broken config.toml with a good providers.toml; config.toml is then fixed,
+        // and the second read, made to end the hold, finds providers.toml broken.
+        let faults = FileFaults {
+            config: ConfigState::at_start(Some(fault(1))),
+            providers: ConfigState::at_start(None),
+        };
+        faults.config.apply(None);
+        assert_eq!(faults.held_by(), None);
+        let read = Err(Fault {
+            file: "providers.toml",
+            position: Some(Position { line: 2, column: 1 }),
+            problem: Problem::Syntax,
+        });
+        let broken = faults.leave_hold(read).expect_err("the hold stays");
+        assert_eq!(broken.mode, FaultMode::Reduced);
+        assert_eq!(faults.held_by(), Some("providers.toml"));
+        assert_eq!(
+            faults.leave_hold(Ok(vec!["kimi".to_string()])),
+            Ok(vec!["kimi".to_string()])
+        );
+    }
+
+    #[test]
     fn s90_the_providers_log_line_says_what_the_lanes_do() {
         let fault = Fault {
             file: "providers.toml",
             position: Some(Position { line: 2, column: 1 }),
+            problem: Problem::Syntax,
         };
         let reduced = Broken {
             fault: fault.clone(),

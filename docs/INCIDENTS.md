@@ -1525,3 +1525,26 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   or missing file is valid and enables no provider. Each file is read once per check, and that read feeds every reader, so no
   parser message that quotes the file reaches a line. A text prune checks `config.toml` again in
   its own task right before it deletes.
+
+## 2026-11-30, a misspelled key in config.toml deleted captured text by the defaults
+
+- **What happened:** a review found that each reader of `config.toml` ignored a key it did not
+  know and fell back on its own for a value of the wrong type. `[capture] keepdays = 30` was
+  ignored, so the text prune deleted captured text at the default 7 days. `keep_days = "ninety"`
+  skipped the history prune without a word on the dashboard banner, and `http2 = "no"` kept
+  HTTP/2 on without saying so. The words that edit the file quoted the parser's message, which
+  can hold a value from the file.
+- **Cause:** the file had no one typed shape: each reader decoded only its own table, and
+  unknown keys were not refused.
+- **Guard:** crates/huddle-daemon/tests/s89_broken_config.rs:s92_a_wrong_config_is_a_fault,
+  crates/huddle-config/src/fault.rs:s92_every_default_config_is_no_fault,
+  crates/huddle-config/src/fault.rs:s92_a_fault_names_a_plain_key_and_never_a_value,
+  crates/huddle/tests/s92_config_fault_words.rs:s92_the_fault_never_shows_a_value,
+  crates/huddle/tests/s92_config_fault_words.rs:s92_the_writers_keep_a_good_file_and_its_comments,
+  crates/huddle-daemon/src/config_state.rs:s92_a_file_that_breaks_between_two_reads_keeps_the_hold
+- **Rule:** `config.toml` decodes into one typed shape that knows every section and key, with
+  unknown ones refused; an unknown key, a wrong type or a value out of range is a broken file,
+  with the same reduced mode, last good settings and no deletion as a syntax error. A fault names
+  the key only when it is a plain word, never a value. The words that edit the file refuse a
+  broken one, change nothing, and keep every comment of a good one. A read of providers.toml made
+  to end a hold that finds the file broken keeps the lanes held.

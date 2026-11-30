@@ -18,10 +18,9 @@ use huddle_config::capture::CaptureSettings;
 use huddle_config::clock::{iso_utc_ms, now_ms};
 use huddle_config::dashboard_hosts;
 use huddle_config::env::Env;
-use huddle_config::fault::{self, FaultMode};
+use huddle_config::fault::{self, Fault, FaultMode};
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::Paths;
-use huddle_config::providers_file::read_enabled;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::feed::{self, FeedSources, RouterRecord as FeedRecord};
 use huddle_dashboard::history_cache::HistoryLimit;
@@ -53,7 +52,9 @@ use crate::history_upkeep::{self, FillPlan};
 use crate::mcp_http::{self, McpGuard, with_mcp};
 use crate::nochain::clean_proxy_env;
 use crate::periodic::{Job, Runner, Schedule};
-use crate::reload::{CaptureState, ConfigRead, ConfigWatch, POLL, ProvidersWatch, ReloadAction};
+use crate::reload::{
+    CaptureState, ConfigRead, ConfigWatch, POLL, ProvidersWatch, ReloadAction, providers_now,
+};
 use crate::router_settings;
 use crate::rss::{CpuWatch, RssDecision, RssWatch, ceiling_of, interval_of, read_rss};
 use crate::singleton::{self, SingletonError};
@@ -484,8 +485,8 @@ async fn engine(
     // thread too; the watches then live where a blocking thread can take them, and the loop
     // below only applies their answer.
     let first = tokio::task::spawn_blocking({
-        let (config_dir, paths, log) = (config_dir.clone(), paths.clone(), Arc::clone(&log));
-        move || first_reads(&config_dir, &paths, &log)
+        let (config_dir, paths) = (config_dir.clone(), paths.clone());
+        move || first_reads(&config_dir, &paths)
     })
     .await
     .map_err(|error| ServeError::FirstRead(error.to_string()))?;
@@ -1277,21 +1278,18 @@ struct FirstReads {
     providers_fault: Option<huddle_config::fault::Fault>,
 }
 
-/// The watches and their first answers. The providers baseline is taken before the first read:
-/// a provider enabled while the daemon starts changes the file after this snapshot, so the first
-/// tick swaps instead of missing it. Blocking: it stats and reads files.
-fn first_reads(config_dir: &Path, paths: &Paths, log: &Logger) -> FirstReads {
-    let providers_watch = ProvidersWatch::new(config_dir.to_path_buf(), provider_ids().to_vec());
-    let providers_fault = providers_watch.fault();
-    let enabled = match providers_fault {
-        Some(_) => Vec::new(),
-        None => read_enabled(config_dir, &provider_ids()).unwrap_or_else(|error| {
-            log(format!("huddle-router: {error}"));
-            Vec::new()
-        }),
+/// The watches and their first answers, one read of each file. The providers baseline is taken
+/// before the first read: a provider enabled while the daemon starts changes the file after this
+/// snapshot, so the first tick swaps instead of missing it. Blocking: it stats and reads files.
+fn first_reads(config_dir: &Path, paths: &Paths) -> FirstReads {
+    let (providers_watch, first) =
+        ProvidersWatch::new(config_dir.to_path_buf(), provider_ids().to_vec());
+    let (enabled, providers_fault) = match first {
+        Ok(names) => (names, None),
+        Err(fault) => (Vec::new(), Some(fault)),
     };
     let mut config_watch = ConfigWatch::new(dashboard_hosts::config_path(paths));
-    let config = config_watch.tick(&**log);
+    let config = config_watch.tick();
     FirstReads {
         watches: (providers_watch, config_watch),
         enabled,
@@ -1325,12 +1323,11 @@ async fn reload_tick(
 ) {
     let polled = tokio::task::spawn_blocking({
         let watches = Arc::clone(watches);
-        let log = Arc::clone(log);
         move || {
             let mut watches = watches.lock().unwrap_or_else(|e| e.into_inner());
             let (providers, config) = &mut *watches;
-            let config = config.tick(&*log);
-            let action = providers.tick(&*log);
+            let config = config.tick();
+            let action = providers.tick();
             (config, action, providers.fault())
         }
     })
@@ -1372,7 +1369,17 @@ async fn reload_tick(
             }
             return;
         }
-        (Some(_), None) => ReloadAction::Swap(enabled_now(paths.config_dir.clone(), log).await),
+        // The hold ends: one more read of providers.toml says which lanes to build. A file that
+        // broke since the poll keeps the lanes held, so no provider model reaches Anthropic.
+        (Some(_), None) => match faults.leave_hold(enabled_now(paths.config_dir.clone()).await) {
+            Ok(names) => ReloadAction::Swap(names),
+            Err(broken) => {
+                log(broken.log_line());
+                router.hold_lanes(broken.fault.file);
+                router.set_config_faults(health_faults(faults));
+                return;
+            }
+        },
         (None, None) => action,
     };
     if let ReloadAction::Swap(names) = action {
@@ -1397,22 +1404,16 @@ fn health_faults(faults: &FileFaults) -> Vec<HealthFault> {
         .collect()
 }
 
-/// The providers providers.toml enables now, read off the async runtime; none when it cannot be
-/// read, which is logged.
-async fn enabled_now(config_dir: PathBuf, log: &Logger) -> Vec<String> {
-    let read =
-        tokio::task::spawn_blocking(move || read_enabled(&config_dir, &provider_ids())).await;
-    match read {
-        Ok(Ok(names)) => names,
-        Ok(Err(error)) => {
-            log(format!("huddle-router: {error}"));
-            Vec::new()
-        }
-        Err(error) => {
-            log(format!("huddle-router: reload poll: {error}"));
-            Vec::new()
-        }
-    }
+/// The providers providers.toml enables now, from one read off the async runtime; its fault when
+/// it cannot be read or does not parse.
+async fn enabled_now(config_dir: PathBuf) -> Result<Vec<String>, Fault> {
+    let read = tokio::task::spawn_blocking(move || providers_now(&config_dir, &provider_ids()));
+    // A read that never finished says nothing good about the file: it keeps the hold.
+    read.await.unwrap_or(Err(Fault {
+        file: fault::PROVIDERS_FILE,
+        position: None,
+        problem: fault::Problem::Syntax,
+    }))
 }
 
 /// One sample of the open-file limit and count, read off the async runtime and stored for the
@@ -1434,7 +1435,6 @@ fn dashboard_retention(config: &Path) -> Retention {
     match history_upkeep::retention_days(config) {
         Ok(days) => Retention::Days(days),
         Err(history_upkeep::PruneSkip::ConfigUnreadable) => Retention::ConfigFault,
-        Err(skip) => Retention::NotPruning(skip.cause()),
     }
 }
 
@@ -1715,6 +1715,7 @@ mod tests {
         state.apply(Some(Fault {
             file: fault::CONFIG_FILE,
             position: None,
+            problem: fault::Problem::Syntax,
         }));
         let capture = CaptureState::default();
         capture.apply(CaptureSettings {
@@ -1807,17 +1808,9 @@ mod tests {
             .expect("write");
         assert_eq!(dashboard_retention(&config), Retention::ConfigFault);
         std::fs::write(&config, "[history]\nkeep_days = \"secret-marker\"\n").expect("write");
-        assert_eq!(
-            dashboard_retention(&config),
-            Retention::NotPruning(
-                "[history] keep_days in config.toml is not a positive whole number"
-            )
-        );
+        assert_eq!(dashboard_retention(&config), Retention::ConfigFault);
         std::fs::write(&config, "history = 5\n").expect("write");
-        assert_eq!(
-            dashboard_retention(&config),
-            Retention::NotPruning("[history] in config.toml is not a table")
-        );
+        assert_eq!(dashboard_retention(&config), Retention::ConfigFault);
     }
 
     #[tokio::test]
@@ -1831,29 +1824,18 @@ mod tests {
                     .to_string()
             ]
         );
-        let invalid = prune_lines("[history]\nkeep_days = \"secret-marker\"\n").await;
-        assert_eq!(
-            invalid,
-            vec![
-                history_upkeep::PruneSkip::KeepDaysInvalid
-                    .log_line()
-                    .to_string()
-            ]
-        );
-        assert!(
-            invalid[0].contains("keep_days") && !invalid[0].contains("secret-marker"),
-            "{invalid:?}"
-        );
-        let not_a_table = prune_lines("history = \"secret-marker\"\n").await;
-        assert_eq!(
-            not_a_table,
-            vec![
-                history_upkeep::PruneSkip::HistoryInvalid
-                    .log_line()
-                    .to_string()
-            ]
-        );
-        assert!(!not_a_table[0].contains("secret-marker"), "{not_a_table:?}");
+        for config in [
+            "[history]\nkeep_days = \"secret-marker\"\n",
+            "history = \"secret-marker\"\n",
+        ] {
+            let lines = prune_lines(config).await;
+            assert_eq!(
+                lines,
+                vec![history_upkeep::PruneSkip::ConfigUnreadable.log_line()],
+                "{config}"
+            );
+            assert!(!lines[0].contains("secret-marker"), "{lines:?}");
+        }
     }
 
     #[tokio::test]

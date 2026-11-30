@@ -1,5 +1,7 @@
-//! Whether `config.toml` and `providers.toml` parse: the one check every reader of each file in
-//! the router agrees on. A fault names the file and the parser's line and column, never a byte of the file: the
+//! Whether `config.toml` and `providers.toml` parse: the one check every reader of each file
+//! agrees on. `config.toml` is decoded into one typed shape that knows every section and key, so
+//! an unknown key, a wrong type or a value out of range is a fault like a syntax error. A fault
+//! names the file, the line and column and, when it is a plain word, the key; never a value: the
 //! parser's own error text can quote the offending line, so it is never kept.
 
 use std::fmt;
@@ -29,44 +31,135 @@ pub struct Fault {
     pub file: &'static str,
     /// `None` when the parser gives no position, or the file cannot be read.
     pub position: Option<Position>,
+    /// What is wrong at that position.
+    pub problem: Problem,
+}
+
+/// What is wrong in a file. A key or section is named only when it is a plain word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// Not TOML, or the file cannot be read.
+    Syntax,
+    /// A section the file does not have.
+    UnknownSection { section: Option<String> },
+    /// A key its section does not have.
+    UnknownKey(Place),
+    /// A value of the wrong type.
+    WrongType(Place),
+    /// A value of the right type that the setting does not accept.
+    OutOfRange(Place),
+}
+
+/// Where a key sits: its name and its section's, each only when it is a plain word.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Place {
+    pub key: Option<String>,
+    pub section: Option<String>,
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file;
+        let (what, place) = match &self.problem {
+            Problem::Syntax => {
+                return match self.position {
+                    Some(Position { line, column }) => {
+                        write!(f, "{file} does not parse (line {line}, column {column})")
+                    }
+                    None => write!(f, "{file} does not parse"),
+                };
+            }
+            Problem::UnknownSection { section } => {
+                let name = section
+                    .as_deref()
+                    .map(|s| format!(" [{s}]"))
+                    .unwrap_or_default();
+                write!(f, "{file}: unknown section{name}")?;
+                return self.write_where(f, section.is_some());
+            }
+            Problem::UnknownKey(place) => ("unknown key", place),
+            Problem::WrongType(place) => ("wrong type", place),
+            Problem::OutOfRange(place) => ("value out of range", place),
+        };
+        let joiner = if matches!(self.problem, Problem::UnknownKey(_)) {
+            " "
+        } else {
+            " for "
+        };
+        write!(f, "{file}: {what}")?;
+        if let Some(key) = &place.key {
+            write!(f, "{joiner}\"{key}\"")?;
+        }
+        if let Some(section) = &place.section {
+            write!(f, " in [{section}]")?;
+        }
+        self.write_where(f, place.key.is_some())
+    }
+}
+
+impl Fault {
+    /// ` (line L)` when the key names the spot, ` (line L, column C)` when the position must.
+    fn write_where(&self, f: &mut fmt::Formatter<'_>, named: bool) -> fmt::Result {
         match self.position {
-            Some(Position { line, column }) => write!(
-                f,
-                "{} does not parse (line {line}, column {column})",
-                self.file
-            ),
-            None => write!(f, "{} does not parse", self.file),
+            Some(Position { line, .. }) if named => write!(f, " (line {line})"),
+            Some(Position { line, column }) => write!(f, " (line {line}, column {column})"),
+            None => Ok(()),
         }
     }
 }
 
-/// Every table of `config.toml` that a typed reader decodes. A file that fails this shape is one
-/// the hosts or the capture reader would refuse, so the check and the readers never disagree.
-#[derive(Deserialize)]
+/// Every section and key `config.toml` has, as `DEFAULT_CONFIG` lists them. Every key is
+/// optional; anything else is a fault.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct Shape {
     #[serde(default)]
     dashboard: DashboardShape,
     #[serde(default)]
-    capture: CaptureSettings,
+    history: HistoryShape,
+    #[serde(default)]
+    router: RouterShape,
+    #[serde(default)]
+    capture: CaptureShape,
 }
 
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct DashboardShape {
     #[serde(default)]
-    hosts: Vec<String>,
+    hosts: Vec<toml::Spanned<String>>,
 }
 
-/// One read of a `config.toml` that parses: the whole table, and the two typed tables the router
-/// follows while it runs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct HistoryShape {
+    keep_days: Option<toml::Spanned<u64>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RouterShape {
+    http2: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CaptureShape {
+    enabled: Option<bool>,
+    keep_days: Option<u64>,
+    max_mb: Option<u64>,
+}
+
+/// One read of a `config.toml` that parses, every setting decoded; a missing key is `None` or
+/// its default.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigFile {
-    pub table: toml::Table,
-    /// `[dashboard] hosts` as written; each still has to be a bare host name.
+    /// `[dashboard] hosts`, each a bare host name, sorted and deduplicated.
     pub hosts: Vec<String>,
+    /// `[history] keep_days`, a positive whole number when present.
+    pub keep_days: Option<u64>,
+    /// `[router] http2`.
+    pub http2: Option<bool>,
     pub capture: CaptureSettings,
 }
 
@@ -172,22 +265,121 @@ struct ProvidersShape {
 }
 
 /// The parsed `config.toml` at `path`, from one read of the file: `None` when it is missing
-/// (every setting at its default), a fault when it cannot be read, is not TOML, or holds a value
-/// of the wrong type in `[dashboard]` or `[capture]`.
+/// (every setting at its default), a fault when it cannot be read, is not TOML, or holds an
+/// unknown section or key, a value of the wrong type, or a value its setting refuses.
 pub fn read_config(path: &Path) -> Result<Option<ConfigFile>, Fault> {
     let Some(text) = read_text(CONFIG_FILE, path)? else {
         return Ok(None);
     };
-    let fault = |span: Option<std::ops::Range<usize>>| fault_at(CONFIG_FILE, &text, span);
-    let shape = toml::from_str::<Shape>(&text).map_err(|error| fault(error.span()))?;
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|error| fault(error.span()))?;
-    Ok(Some(ConfigFile {
-        table,
-        hosts: shape.dashboard.hosts,
-        capture: shape.capture,
-    }))
+    parse_config(&text).map(Some)
+}
+
+/// `config.toml`'s text decoded, or its first fault.
+pub fn parse_config(text: &str) -> Result<ConfigFile, Fault> {
+    let shape = toml::from_str::<Shape>(text).map_err(|error| decode_fault(text, &error))?;
+    let out_of_range = |span: std::ops::Range<usize>| {
+        let position = position_of(text, span.start);
+        Fault {
+            file: CONFIG_FILE,
+            position: Some(position),
+            problem: Problem::OutOfRange(place_at(text, position.line)),
+        }
+    };
+    let mut hosts = Vec::new();
+    for raw in &shape.dashboard.hosts {
+        let host = crate::dashboard_hosts::normalize(raw.get_ref())
+            .map_err(|_| out_of_range(raw.span()))?;
+        hosts.push(host);
+    }
+    hosts.sort();
+    hosts.dedup();
+    let keep_days = match shape.history.keep_days {
+        Some(days) if *days.get_ref() == 0 => return Err(out_of_range(days.span())),
+        days => days.map(toml::Spanned::into_inner),
+    };
+    let defaults = CaptureSettings::default();
+    let capture = CaptureSettings {
+        enabled: shape.capture.enabled.unwrap_or(defaults.enabled),
+        keep_days: shape.capture.keep_days.unwrap_or(defaults.keep_days),
+        max_mb: shape.capture.max_mb.unwrap_or(defaults.max_mb),
+    };
+    Ok(ConfigFile {
+        hosts,
+        keep_days,
+        http2: shape.router.http2,
+        capture,
+    })
+}
+
+/// The fault a decode error names: its kind from the decoder's own words, which are read and
+/// dropped, and its key and section from the file's structure at that line.
+fn decode_fault(text: &str, error: &toml::de::Error) -> Fault {
+    let Some(span) = error.span() else {
+        return Fault {
+            file: CONFIG_FILE,
+            position: None,
+            problem: Problem::Syntax,
+        };
+    };
+    let position = position_of(text, span.start);
+    let message = error.message();
+    let place = place_at(text, position.line);
+    let header = header_name(text, position.line);
+    let problem = if message.starts_with("unknown field") {
+        match header {
+            // The bad name is the header itself: a section the file does not have.
+            Some(section) if place.key.is_none() => Problem::UnknownSection {
+                section: plain(&section),
+            },
+            _ => Problem::UnknownKey(place),
+        }
+    } else if message.starts_with("invalid type") || message.starts_with("invalid value") {
+        Problem::WrongType(place)
+    } else {
+        Problem::Syntax
+    };
+    Fault {
+        file: CONFIG_FILE,
+        position: Some(position),
+        problem,
+    }
+}
+
+/// The key on line `line` (the text before its `=`) and the section above it, each kept only
+/// when it is a plain word.
+fn place_at(text: &str, line: usize) -> Place {
+    let row = text.lines().nth(line.saturating_sub(1)).unwrap_or("");
+    let key = row.split_once('=').and_then(|(key, _)| plain(key.trim()));
+    let section = text
+        .lines()
+        .take(line.saturating_sub(1))
+        .filter_map(section_of)
+        .last()
+        .and_then(|name| plain(&name));
+    Place { key, section }
+}
+
+/// The section a header line on `line` names, when that line is a header.
+fn header_name(text: &str, line: usize) -> Option<String> {
+    section_of(text.lines().nth(line.saturating_sub(1))?)
+}
+
+/// The name of a `[section]` or `[[section]]` header line.
+fn section_of(row: &str) -> Option<String> {
+    let row = row.trim();
+    let inner = row.strip_prefix('[')?;
+    let end = inner.find(']')?;
+    Some(inner[..end].trim_matches(['[', ' ']).to_string())
+}
+
+/// `word` when it is a plain word: lowercase letters, digits, `_` and `-`, 1 to 32 bytes.
+fn plain(word: &str) -> Option<String> {
+    let ok = !word.is_empty()
+        && word.len() <= 32
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    ok.then(|| word.to_string())
 }
 
 /// Whether `config.toml` at `path` parses; a missing file does.
@@ -215,6 +407,7 @@ fn read_text(file: &'static str, path: &Path) -> Result<Option<String>, Fault> {
         Err(_) => Err(Fault {
             file,
             position: None,
+            problem: Problem::Syntax,
         }),
     }
 }
@@ -228,6 +421,7 @@ pub(crate) fn fault_at(
     Fault {
         file,
         position: span.map(|span| position_of(text, span.start)),
+        problem: Problem::Syntax,
     }
 }
 
@@ -257,10 +451,7 @@ mod tests {
         let home = TempHome::new();
         assert_eq!(check_config(&home.root().join("config.toml")), Ok(()));
         assert_eq!(fault_of(crate::dashboard_hosts::DEFAULT_CONFIG), Ok(()));
-        assert_eq!(
-            fault_of("[history]\nkeep_days = 7\n[other]\nx = 1\n"),
-            Ok(())
-        );
+        assert_eq!(fault_of("[history]\nkeep_days = 7\n"), Ok(()));
     }
 
     #[test]
@@ -323,7 +514,7 @@ mod tests {
         assert_eq!(read.hosts, vec!["hub.example".to_string()]);
         assert!(read.capture.enabled);
         assert_eq!(read.capture.keep_days, 7, "the capture default");
-        assert_eq!(read.table["history"]["keep_days"].as_integer(), Some(7));
+        assert_eq!(read.keep_days, Some(7));
     }
 
     #[test]
@@ -366,12 +557,63 @@ mod tests {
         let no_position = Fault {
             file: CONFIG_FILE,
             position: None,
+            problem: Problem::Syntax,
         };
         assert_eq!(
             no_position.sentence(Some(FaultMode::LastGood)),
             "config.toml does not parse: fix it. Until then the running router keeps its last good settings and deletes nothing."
         );
         assert!(check_all(&dir.join("missing.toml"), &dir.join("nowhere")).is_empty());
+    }
+
+    #[test]
+    fn s92_every_default_config_is_no_fault() {
+        let home = TempHome::new();
+        assert_eq!(
+            check_config(&home.root().join("config.toml")),
+            Ok(()),
+            "missing"
+        );
+        for text in [
+            crate::dashboard_hosts::DEFAULT_CONFIG,
+            "",
+            "# only a comment\n\n# and another\n",
+            "[dashboard]\n[history]\n[router]\n[capture]\n",
+        ] {
+            assert_eq!(fault_of(text), Ok(()), "{text}");
+        }
+    }
+
+    #[test]
+    fn s92_a_fault_names_a_plain_key_and_never_a_value() {
+        let named = |text: &str| fault_of(text).expect_err("a fault").to_string();
+        assert_eq!(
+            named("[capture]\nkeepdays = 30\n"),
+            "config.toml: unknown key \"keepdays\" in [capture] (line 2)"
+        );
+        assert_eq!(
+            named("# x\n[router]\nhttp2 = \"FAKE-TOKEN-0000\"\n"),
+            "config.toml: wrong type for \"http2\" in [router] (line 3)"
+        );
+        assert_eq!(
+            named("[captur]\n"),
+            "config.toml: unknown section [captur] (line 1)"
+        );
+        assert_eq!(
+            named("[history]\nkeep_days = 0\n"),
+            "config.toml: value out of range for \"keep_days\" in [history] (line 2)"
+        );
+        assert_eq!(
+            named("[dashboard]\nhosts = [\"FAKE-TOKEN-0000 x\"]\n"),
+            "config.toml: value out of range for \"hosts\" in [dashboard] (line 2)"
+        );
+        let odd = named("[capture]\n\"FAKE-TOKEN-0000.x\" = 1\n");
+        assert!(
+            odd.starts_with("config.toml: unknown key in [capture] (line 2, column "),
+            "{odd}"
+        );
+        assert!(!odd.contains("FAKE-TOKEN-0000"), "{odd}");
+        assert!(named("top = 1\n").starts_with("config.toml: unknown key \"top\" (line 1)"));
     }
 
     #[test]
