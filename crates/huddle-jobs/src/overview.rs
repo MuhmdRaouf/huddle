@@ -2,11 +2,10 @@
 
 use crate::git::{self, DiffMode};
 use crate::id::parse_iso_ms;
-use crate::liveness::{driver_record_path, job_alive, read_record};
+use crate::liveness::{driver_record_path, job_alive, read_record, record_alive};
 use crate::model::{ChangeStat, Job, JobState};
 use crate::store::JobStore;
 use huddle_config::paths::Paths;
-use huddle_procs::live::process_alive;
 use serde::Serialize;
 use std::path::Path;
 
@@ -201,9 +200,7 @@ fn parse_summary(stat: &str) -> Option<(u32, u64, u64)> {
 /// The sweep's liveness check without its writes.
 fn driver_alive(store: &JobStore, job: &Job, now_ms: u64) -> bool {
     let record = read_record(&driver_record_path(&store.job_dir(&job.id)));
-    let record_alive = record
-        .as_ref()
-        .is_some_and(|r| process_alive(r.pid, &r.start_token));
+    let record_alive = record.as_ref().is_some_and(record_alive);
     let updated_at_ms = parse_iso_ms(&job.updated_at).unwrap_or(0);
     job_alive(
         job.state,

@@ -1,7 +1,7 @@
 //! huddle-jobs: cancel.
 
 use crate::id::iso_ms;
-use crate::liveness::{driver_record_path, read_record, reap_harness};
+use crate::liveness::{driver_record_path, read_record, reap_harness, record_alive};
 use crate::model::{
     AttemptOutcome, Decision, Job, JobEvent, JobState, next_state, wrong_state_text,
 };
@@ -105,7 +105,8 @@ pub fn cancel(
 }
 
 /// Asks a live driver to stop through its stop file, waits for it to end the job, and terminates
-/// its process group when it will not; true when a termination was needed.
+/// its process group when it will not and its record proves the pid is still the driver; true
+/// when a termination was needed.
 fn stop_driver(
     store: &JobStore,
     id: &str,
@@ -115,7 +116,7 @@ fn stop_driver(
     let Some(record) = read_record(&driver_record_path(dir)) else {
         return Ok(false);
     };
-    if !process_alive(record.pid, &record.start_token) {
+    if !record_alive(&record) {
         return Ok(false);
     }
     let stop = dir.join("stop");
@@ -123,7 +124,7 @@ fn stop_driver(
         .map_err(|error| CancelError::Io(format!("{}: {error}", stop.display())))?;
     let deadline = Instant::now() + options.stop_wait;
     loop {
-        if !process_alive(record.pid, &record.start_token) {
+        if !record_alive(&record) {
             return Ok(false);
         }
         if store
@@ -133,6 +134,10 @@ fn stop_driver(
             return Ok(false);
         }
         if Instant::now() >= deadline {
+            // A record without a token cannot prove the pid is still the driver: never signal it.
+            if !process_alive(record.pid, &record.start_token) {
+                return Ok(false);
+            }
             terminate_group(record.pid, options.grace);
             return Ok(true);
         }

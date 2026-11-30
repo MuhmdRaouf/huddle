@@ -192,3 +192,28 @@ fn the_production_timings_are_the_decided_ones() {
     assert_eq!(CANCEL_OPTIONS.stop_wait, Duration::from_secs(25));
     assert_eq!(CANCEL_OPTIONS.grace, Duration::from_secs(10));
 }
+
+#[test]
+fn s06_a_driver_with_an_unreadable_start_token_is_never_signalled() {
+    let r = rig();
+    let store = store_for(&r);
+    store
+        .create(&sample_job(&r, "s06c", Access::Write, JobState::Running))
+        .unwrap();
+    let dir = store.job_dir("s06c");
+    let mut driver = group_leader_sleep();
+    write_record(
+        &driver_record_path(&dir),
+        &ProcessRecord {
+            pid: driver.id(),
+            start_token: String::new(),
+        },
+    )
+    .unwrap();
+    let outcome = cancel(&store, "s06c", &FAST).unwrap();
+    assert!(!outcome.forced_driver);
+    assert!(driver.try_wait().unwrap().is_none(), "never signalled");
+    assert_eq!(outcome.job.state, JobState::Cancelled);
+    driver.kill().unwrap();
+    driver.wait().unwrap();
+}

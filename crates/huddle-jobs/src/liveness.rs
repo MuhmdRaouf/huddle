@@ -5,7 +5,7 @@ use crate::id::{iso_ms, parse_iso_ms};
 use crate::model::{AttemptOutcome, Job, JobState};
 use crate::store::{JobStore, KEEP_TERMINAL_JOBS, StoreError};
 use huddle_procs::group::terminate_group;
-use huddle_procs::live::process_alive;
+use huddle_procs::live::{is_alive, process_alive};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,6 +36,16 @@ pub fn write_record(path: &Path, record: &ProcessRecord) -> std::io::Result<()> 
 /// None when the file is missing or unreadable.
 pub fn read_record(path: &Path) -> Option<ProcessRecord> {
     files::read(path).ok().flatten()
+}
+
+/// Whether the recorded process still runs, for a liveness verdict. An empty token (the start
+/// time could not be read when the record was written) is unknown: the pid alone answers. Never
+/// a reason to signal: signalling needs `process_alive` with a real token.
+pub fn record_alive(record: &ProcessRecord) -> bool {
+    if record.start_token.is_empty() {
+        return is_alive(record.pid);
+    }
+    process_alive(record.pid, &record.start_token)
 }
 
 /// A queued job with no driver keeps this long after its last update before the sweep calls it
@@ -121,9 +131,7 @@ pub fn sweep(store: &JobStore, now_ms: u64) -> Result<SweepReport, StoreError> {
     {
         let dir = store.job_dir(&job.id);
         let record = read_record(&driver_record_path(&dir));
-        let record_alive = record
-            .as_ref()
-            .is_some_and(|r| process_alive(r.pid, &r.start_token));
+        let record_alive = record.as_ref().is_some_and(record_alive);
         let updated_at_ms = parse_iso_ms(&job.updated_at).unwrap_or(0);
         if !job_alive(
             job.state,

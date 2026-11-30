@@ -1379,3 +1379,17 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   commits only the paths that differ from it, named from the repository's top as
   `:(top,literal)` pathspecs, and refuses before staging anything when a file holds both the
   user's changes and the job's.
+
+## 2026-11-30, a live job read as dead when its start time could not be read
+
+- **What happened:** the read-only sweep found that where the OS refuses to give a process's
+  start time (a sandboxed or hardened macOS process, a hidden `/proc` on Linux), the driver
+  recorded an empty start token, and the next sweep marked every running job "worker died"
+  while its harness was still editing the folder. A second write job was then let into the same
+  folder.
+- **Cause:** `process_alive` treats an empty token as never alive. That rule is right for
+  signalling (never kill a reused pid) and wrong for a liveness verdict.
+- **Guard:** crates/huddle-jobs/tests/liveness.rs:s06_a_live_driver_whose_start_token_was_unreadable_keeps_its_job_running,
+  crates/huddle-jobs/tests/cancel.rs:s06_a_driver_with_an_unreadable_start_token_is_never_signalled
+- **Rule:** a liveness verdict on a record with an empty token asks the pid alone
+  (`liveness::record_alive`); a signal still needs `process_alive` with a real token.

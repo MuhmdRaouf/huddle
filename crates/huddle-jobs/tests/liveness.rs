@@ -227,3 +227,32 @@ fn t3_sweep_leaves_every_jobs_folder_alone() {
     assert_eq!(support::read(&r.repo, "a.txt"), "edited\n");
     assert_eq!(git(&r.repo, &["worktree", "list"]).lines().count(), 1);
 }
+
+#[test]
+fn s06_a_live_driver_whose_start_token_was_unreadable_keeps_its_job_running() {
+    let r = rig();
+    let store = store_for(&r);
+    store
+        .create(&sample_job(&r, "s06a", Access::Write, JobState::Running))
+        .unwrap();
+    let unknown = ProcessRecord {
+        pid: std::process::id(),
+        start_token: String::new(),
+    };
+    write_record(&driver_record_path(&store.job_dir("s06a")), &unknown).unwrap();
+    assert!(sweep(&store, NOW).unwrap().died.is_empty());
+    assert_eq!(store.get("s06a").unwrap().state, JobState::Running);
+}
+
+#[test]
+fn s06_a_dead_driver_with_an_unreadable_start_token_is_still_dead() {
+    let r = rig();
+    let store = store_for(&r);
+    store
+        .create(&sample_job(&r, "s06b", Access::Write, JobState::Running))
+        .unwrap();
+    let mut gone = dead_record();
+    gone.start_token = String::new();
+    write_record(&driver_record_path(&store.job_dir("s06b")), &gone).unwrap();
+    assert_eq!(sweep(&store, NOW).unwrap().died, vec!["s06b".to_string()]);
+}
