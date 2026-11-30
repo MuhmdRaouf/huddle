@@ -578,8 +578,8 @@ Files huddle writes on your machine:
    `settings.json` and records every change in a ledger. Nothing changes before
    it runs.
 4. The SessionStart hook brings a stopped router back after a crash or a
-   reboot. The UserPromptSubmit probe restarts a dead router.
-   A hook exits 0 on any failure and never blocks a session.
+   reboot. The UserPromptSubmit probe restarts a dead router, at most once a
+   minute. A hook exits 0 on any failure and never blocks a session.
 5. `huddle uninstall` undoes every patch and restores `settings.json` byte for
    byte.
 

@@ -4,10 +4,12 @@
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use huddle_config::atomic::write_atomic;
+use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_daemon::start::IF_INSTALLED;
@@ -18,6 +20,9 @@ use huddle_setup::settings::ledger_path;
 const SESSION_START: &str = "session-start";
 const PROMPT_SUBMIT: &str = "prompt-submit";
 const PROMPT_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+/// After the prompt hook starts the router, it starts no other for this long: a router that
+/// cannot start is retried once a minute, not on every prompt.
+const PROMPT_START_RETRY_MS: u64 = 60_000;
 
 pub fn run(args: &[String], env: &Env) -> i32 {
     let word = args.first().map(String::as_str);
@@ -55,9 +60,31 @@ fn prompt_submit(env: &Env, paths: &Paths, exe: &Path) {
             log_busy(paths, &reason);
             return;
         }
+        if started_recently(paths, now_ms()) {
+            return;
+        }
         log_restart(paths, &reason);
+        let _ = write_atomic(
+            &prompt_start_stamp(paths),
+            now_ms().to_string().as_bytes(),
+            0o644,
+        );
         start_router_detached(exe, PROMPT_SUBMIT);
     }
+}
+
+/// `<state>/prompt-start`: when the prompt hook last started the router, in ms since the epoch.
+fn prompt_start_stamp(paths: &Paths) -> PathBuf {
+    paths.state_dir.join("prompt-start")
+}
+
+/// True while the prompt hook's last start is younger than PROMPT_START_RETRY_MS. A missing or
+/// unreadable stamp, or one in the future, is no recent start.
+fn started_recently(paths: &Paths, now_ms: u64) -> bool {
+    std::fs::read_to_string(prompt_start_stamp(paths))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .is_some_and(|at| at <= now_ms && now_ms - at < PROMPT_START_RETRY_MS)
 }
 
 /// What the hook's probe saw, in the words router.log uses.

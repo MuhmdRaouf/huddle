@@ -78,3 +78,23 @@ fn k16_the_prompt_hook_logs_why_it_restarts_the_router() {
         "{log}"
     );
 }
+
+#[test]
+fn s09_a_router_that_cannot_start_is_retried_once_a_minute_not_on_every_prompt() {
+    let home = TempHome::new();
+    let port = free_port();
+    let state = home.root().join(".local/state/huddle");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("settings-ledger.toml"), "").unwrap();
+    // A providers file the router start refuses: every start fails before it spawns.
+    let config = home.root().join(".config/huddle");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("providers.toml"), "[[[ not toml").unwrap();
+    for _ in 0..3 {
+        huddle(&home, port, &["hook", "prompt-submit"]);
+        thread::sleep(Duration::from_millis(300));
+    }
+    let starts = log_of(&home).matches("starting the router").count();
+    assert_eq!(starts, 1, "{}", log_of(&home));
+    assert!(!port_open(port));
+}
