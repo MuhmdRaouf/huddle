@@ -39,7 +39,7 @@ const RSPEC={facets:[['status','Status'],['model','Model'],['lane','Provider'],[
  ranges:[['dur','Duration'],['ttft','1st token'],['tok_in','In'],['tok_out','Out']],sort:'-at',q:1,
  views:[['','List'],['cause','By cause']]};
 /* the list state; drawers.js reads its request rows from HS.rows; at is the last good load */
-const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:'',at:0};
+const HS={data:null,rows:[],err:false,seq:0,cursor:null,stack:[],off:0,newest:0,new:0,fetched:'',at:0},REQ_PAGE=100;
 /* column sort keys the server owns; every other column sorts only the visible page */
 const RSORT={time:'at',ttft:'ttft',in:'tok_in',out:'tok_out'};
 const SRV_SORTS=['at','dur','ttft','tok_in','tok_out'];
@@ -47,7 +47,7 @@ const FACETS='facets=status,model,lane,project,agent,reason';
 const reqSt=()=>(LV.requests||{}).st||{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[]};
 const reqKeyset=st=>st.sort===''||st.sort==='-at';
 const reqClean=st=>!lcount(st)&&!st.q&&reqKeyset(st);
-function reqQuery(st){return HQ+'search&'+rangeQuery()+'&'+lserver(st)+'&'+FACETS+'&limit=100'+(HS.cursor?'&before='+HS.cursor:HS.off?'&offset='+HS.off:'')}
+function reqQuery(st){return HQ+'search&'+rangeQuery()+'&'+lserver(st)+'&'+FACETS+'&limit='+REQ_PAGE+(HS.cursor?'&before='+HS.cursor:HS.off?'&offset='+HS.off:'')}
 function reqReset(){HS.cursor=null;HS.stack=[];HS.off=0;HS.new=0}
 function reqLoad(){const e=LV.requests;if(!e)return;const q=reqQuery(e.st),n=++HS.seq;HS.fetched=q;
  hget(q).then(d=>{if(n!==HS.seq)return;HS.data=d&&typeof d==='object'?d:null;HS.rows=arr(HS.data&&HS.data.rows).map(hrow);HS.err=false;HS.at=Date.now();
@@ -90,8 +90,9 @@ const reqSortText=st=>{const L={at:'Time',dur:'Duration',ttft:'1st token',tok_in
  return k+(desc?' desc':' asc')};
 const reqPrevOn=st=>reqKeyset(st)?HS.stack.length>0:HS.off>0;
 const reqNextOn=st=>{const d=HS.data;if(!d)return false;return reqKeyset(st)?!!d.next:HS.off+HS.rows.length<n0(d.total)};
-function reqResults(st){const d=HS.data,n=HS.rows.length,tot=d?n0(d.total):0;
- return `<div class="rres"><span class="mono">${n?HS.off+1+'–'+(HS.off+n):'0'} of ${tot.toLocaleString('en-US')}</span><span class="faint">· sorted by ${reqSortText(st)} · ${esc(rangeText())}</span>`+
+/* newest first pages by cursor: each page before this one held REQ_PAGE rows */
+function reqResults(st){const d=HS.data,n=HS.rows.length,tot=d?n0(d.total):0,at=reqKeyset(st)?HS.stack.length*REQ_PAGE:HS.off;
+ return `<div class="rres"><span class="mono">${n?at+1+'–'+(at+n):'0'} of ${tot.toLocaleString('en-US')}</span><span class="faint">· sorted by ${reqSortText(st)} · ${esc(rangeText())}</span>`+
   `<button type="button" class="rpre" data-rp="prev"${reqPrevOn(st)?'':' disabled'}>Prev</button><button type="button" data-rp="next"${reqNextOn(st)?'':' disabled'}>Next</button></div>`}
 function reqPanel(){const st=reqSt(),d=HS.data;
  const pill=HS.new>0?`<button type="button" class="rnew" data-rnew role="status">${HS.new.toLocaleString('en-US')} new</button>`:'';
