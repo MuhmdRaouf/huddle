@@ -230,7 +230,14 @@ check_attestation() {
 
 fetch_release() {
   pick_curl
-  make_dir "$bin_dir" && make_dir "$cache_home" || fail_download
+  if ! command -v "$curl_bin" >/dev/null 2>&1; then
+    printf 'huddle: curl is not installed; huddle needs it to download huddle %s\n' "$version" >&2
+    return 6
+  fi
+  if ! { make_dir "$bin_dir" && make_dir "$cache_home"; } 2>/dev/null; then
+    printf 'huddle: could not make %s or %s\n' "$bin_dir" "$cache_home" >&2
+    return 5
+  fi
   tmp=$cache_home/.huddle.$$.download
   sums=$cache_home/.huddle.$$.sums
   printf 'huddle: downloading huddle %s (%s)\n' "$version" "$url" >&2
@@ -369,6 +376,11 @@ if [ "$word" = update ]; then
     from=${from#huddle-}
   fi
   running_version=$(router_version)
+  pick_curl
+  if ! command -v "$curl_bin" >/dev/null 2>&1; then
+    printf 'huddle: could not check for updates (curl is not installed). You stay on %s.\n' "${from:-none}"
+    exit 0
+  fi
   latest=$(latest_published)
   if [ -z "$latest" ]; then
     printf 'huddle: could not check for updates (GitHub unreachable). You stay on %s.\n' "${from:-none}"
@@ -406,8 +418,9 @@ if [ "$word" = update ]; then
 fi
 
 # A local build carries no version, so its .local marker makes every setup try the release
-# first, then rebuild. Setup builds only when no release is published; a network or disk
-# failure stops it. An update never builds.
+# first, then rebuild. Setup builds only when no release is published; when the download cannot
+# be had (network, disk, no curl) setup keeps a runnable installed huddle, else stops. An update
+# never builds and never keeps: a failed download is an error there.
 if [ "$word" = update ]; then
   fetch_release || fail_download
 elif [ ! -x "$target" ] || [ -e "$target.local" ]; then
@@ -416,7 +429,14 @@ elif [ ! -x "$target" ] || [ -e "$target.local" ]; then
   case "$status" in
     0) ;;
     3) build_local ;;
-    *) fail_download ;;
+    *)
+      # Unreachable, or no curl: a runnable installed huddle is kept and set up as it is.
+      [ -L "$link" ] && [ -x "$link" ] && bounded 10 /dev/null "$link" --version || fail_download
+      kept=$(readlink "$link")
+      kept=${kept##*/}
+      printf 'huddle: could not get huddle %s; keeping the installed huddle %s\n' "$version" "${kept#huddle-}" >&2
+      exec "$link" "$@"
+      ;;
   esac
 fi
 # The link moves only onto a binary that is there: a dangling link would silence every hook.

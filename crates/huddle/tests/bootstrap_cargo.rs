@@ -498,3 +498,299 @@ fn s52_an_offline_setup_says_the_network_failed_and_builds_nothing() {
         );
     }
 }
+
+/// An installed huddle `version`, linked: it answers `--version` and echoes every other call.
+fn installed(root: &Path, version: &str, local: bool) {
+    let bin = root.join(".local/share/huddle/bin");
+    write_exec(
+        &bin.join(format!("huddle-{version}")),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo \"huddle {version}\"; exit 0; }}\necho \"installed huddle {version} $*\"\n"
+        ),
+    );
+    if local {
+        fs::write(bin.join(format!("huddle-{version}.local")), "").expect("mark local");
+    }
+    std::os::unix::fs::symlink(format!("huddle-{version}"), bin.join("huddle")).expect("link");
+}
+
+fn link_of(root: &Path) -> PathBuf {
+    fs::read_link(root.join(".local/share/huddle/bin/huddle")).expect("huddle is a link")
+}
+
+/// A folder holding only the tools dist/run needs, without curl: links to the system ones.
+fn tools_without_curl(root: &Path) -> PathBuf {
+    let dir = root.join("tools");
+    fs::create_dir_all(&dir).expect("mkdir tools");
+    for tool in [
+        "mkdir",
+        "chmod",
+        "mv",
+        "rm",
+        "ln",
+        "readlink",
+        "sed",
+        "dirname",
+        "sleep",
+        "shasum",
+        "sha256sum",
+        "cp",
+        "cat",
+    ] {
+        for folder in ["/bin", "/usr/bin"] {
+            let path = Path::new(folder).join(tool);
+            if path.exists() && !dir.join(tool).exists() {
+                std::os::unix::fs::symlink(&path, dir.join(tool)).expect("link tool");
+            }
+        }
+    }
+    dir
+}
+
+fn run_without_curl(home: &TempHome, shim_dir: &Path, source: &Path, args: &[&str]) -> Output {
+    let tools = tools_without_curl(home.root());
+    // The PATH below has no sh: the child resolves its program on it.
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg(dist_run()).args(args);
+    cmd.env_clear().envs(home.env());
+    cmd.env(
+        "PATH",
+        format!("{}:{}", shim_dir.display(), tools.display()),
+    );
+    cmd.env("HUDDLE_DOWNLOAD_BASE", "https://releases.invalid/download");
+    cmd.env("HUDDLE_SOURCE", source);
+    cmd.output().expect("run dist/run")
+}
+
+#[test]
+fn s83_an_unreachable_download_with_nothing_installed_stops() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    offline_curl(&shim_dir);
+    let src = checkout(&root, "src");
+
+    let out = run(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        Some(&src),
+        &dist_run(),
+        &["setup"],
+    );
+
+    assert_eq!(out.status.code(), Some(127));
+    assert!(fs::symlink_metadata(root.join(".local/share/huddle/bin/huddle")).is_err());
+    assert!(cargo_calls(&root).is_empty());
+}
+
+#[test]
+fn s83_an_unreachable_download_keeps_an_installed_build_and_sets_up_with_it() {
+    // An older release under a newer plugin, and a local build of the plugin's own version.
+    for (version, local) in [("0.0.1".to_string(), false), (pinned_version(), true)] {
+        let home = TempHome::new();
+        let root = home.root().to_path_buf();
+        let shim_dir = shims(&root, true);
+        offline_curl(&shim_dir);
+        let src = checkout(&root, "src");
+        installed(&root, &version, local);
+
+        let out = run(
+            &home,
+            &shim_dir,
+            "https://releases.invalid/download",
+            Some(&src),
+            &dist_run(),
+            &["setup", "--install"],
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{version}: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("installed huddle {version} setup --install\n")
+        );
+        assert!(
+            stderr.contains(&format!("keeping the installed huddle {version}")),
+            "{stderr}"
+        );
+        assert_eq!(link_of(&root), PathBuf::from(format!("huddle-{version}")));
+        assert!(cargo_calls(&root).is_empty(), "{version}: a build started");
+    }
+}
+
+#[test]
+fn s83_no_curl_is_named_and_stops_when_nothing_is_installed() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    let src = checkout(&root, "src");
+
+    let out = run_without_curl(&home, &shim_dir, &src, &["setup"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(stderr.contains("curl is not installed"), "{stderr}");
+    assert!(!stderr.contains("could not reach"), "{stderr}");
+    assert!(cargo_calls(&root).is_empty(), "a build started");
+}
+
+#[test]
+fn s83_no_curl_keeps_an_installed_build() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    let src = checkout(&root, "src");
+    installed(&root, "0.0.1", false);
+
+    let out = run_without_curl(&home, &shim_dir, &src, &["setup", "--install"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("curl is not installed"), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "installed huddle 0.0.1 setup --install\n"
+    );
+}
+
+#[test]
+fn s83_update_keeps_an_unreachable_download_an_error() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, false);
+    installed(&root, "0.0.1", false);
+    // GitHub answers the latest release; the download itself cannot be reached.
+    let latest = root.join("latest.json");
+    fs::write(&latest, "{\"tag_name\": \"v9.9.9\"}\n").expect("latest");
+    write_exec(
+        &shim_dir.join("curl"),
+        "#!/bin/sh\nout=\nsrc=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) out=$2; shift 2 ;;\n    --max-time|-H|--proto|--proto-redir) shift 2 ;;\n    -*) shift ;;\n    *) src=$1; shift ;;\n  esac\ndone\ncase \"$src\" in file://*) cat \"${src#file://}\" ;; *) exit 6 ;; esac\n",
+    );
+
+    let out = run_env(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        None,
+        &dist_run(),
+        &["update"],
+        &[("HUDDLE_LATEST_URL", &format!("file://{}", latest.display()))],
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "{stderr}");
+    assert!(!stderr.contains("keeping the installed"), "{stderr}");
+    assert_eq!(link_of(&root), PathBuf::from("huddle-0.0.1"));
+}
+
+#[test]
+fn s83_update_without_curl_names_it_and_stays() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, false);
+    let src = checkout(&root, "src");
+    installed(&root, "0.0.1", false);
+
+    let out = run_without_curl(&home, &shim_dir, &src, &["update"]);
+
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "huddle: could not check for updates (curl is not installed). You stay on 0.0.1.\n"
+    );
+    assert_eq!(link_of(&root), PathBuf::from("huddle-0.0.1"));
+}
+
+#[test]
+fn s83_an_unreachable_download_with_a_broken_install_stops() {
+    // A link to a binary whose --version fails, and a link to nothing.
+    for broken in ["fails", "dangling"] {
+        let home = TempHome::new();
+        let root = home.root().to_path_buf();
+        let shim_dir = shims(&root, true);
+        offline_curl(&shim_dir);
+        let src = checkout(&root, "src");
+        let bin = root.join(".local/share/huddle/bin");
+        fs::create_dir_all(&bin).expect("mkdir bin");
+        if broken == "fails" {
+            write_exec(&bin.join("huddle-0.0.1"), "#!/bin/sh\nexit 1\n");
+        }
+        std::os::unix::fs::symlink("huddle-0.0.1", bin.join("huddle")).expect("link");
+
+        let out = run(
+            &home,
+            &shim_dir,
+            "https://releases.invalid/download",
+            Some(&src),
+            &dist_run(),
+            &["setup", "--install"],
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(127), "{broken}: {stderr}");
+        assert!(
+            !stderr.contains("keeping the installed"),
+            "{broken}: {stderr}"
+        );
+        assert!(cargo_calls(&root).is_empty(), "{broken}: a build started");
+    }
+}
+
+#[test]
+fn s83_a_cache_folder_that_cannot_be_made_keeps_an_installed_build() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    offline_curl(&shim_dir);
+    let src = checkout(&root, "src");
+    installed(&root, "0.0.1", false);
+    // A file where the cache folder goes: it cannot be made.
+    fs::create_dir_all(root.join(".cache")).expect("mkdir .cache");
+    fs::write(root.join(".cache/huddle"), "").expect("block the cache folder");
+
+    let out = run(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        Some(&src),
+        &dist_run(),
+        &["setup", "--install"],
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("keeping the installed huddle 0.0.1"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn s83_an_absolute_link_is_kept_under_its_version() {
+    let home = TempHome::new();
+    let root = home.root().to_path_buf();
+    let shim_dir = shims(&root, true);
+    offline_curl(&shim_dir);
+    let src = checkout(&root, "src");
+    installed(&root, "0.0.1", false);
+    let bin = root.join(".local/share/huddle/bin");
+    fs::remove_file(bin.join("huddle")).expect("unlink");
+    std::os::unix::fs::symlink(bin.join("huddle-0.0.1"), bin.join("huddle")).expect("link");
+
+    let out = run(
+        &home,
+        &shim_dir,
+        "https://releases.invalid/download",
+        Some(&src),
+        &dist_run(),
+        &["setup", "--install"],
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("keeping the installed huddle 0.0.1\n"),
+        "the kept line names a path, not a version: {stderr}"
+    );
+}
