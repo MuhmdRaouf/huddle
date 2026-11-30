@@ -966,19 +966,52 @@ struct Live {
     stream: Option<StreamSlot>,
 }
 
-/// One open stream of a shared connection: it counts while it lives.
-struct StreamSlot(Arc<AtomicUsize>);
+/// The streams open on a shared connection and when its last stream ended.
+struct Streams {
+    open: AtomicUsize,
+    last_end: Mutex<Instant>,
+}
+
+impl Streams {
+    fn new() -> Arc<Streams> {
+        Arc::new(Streams {
+            open: AtomicUsize::new(0),
+            last_end: Mutex::new(Instant::now()),
+        })
+    }
+
+    /// No stream is open and none ended within `ttl`: a long answer keeps its connection fresh
+    /// until it ends.
+    fn idle_past(&self, ttl: Duration) -> bool {
+        self.open.load(Ordering::Relaxed) == 0
+            && self
+                .last_end
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed()
+                > ttl
+    }
+}
+
+/// One open stream of a shared connection: it counts while it lives, and its end marks the
+/// connection used.
+struct StreamSlot(Arc<Streams>);
 
 impl StreamSlot {
-    fn open(streams: &Arc<AtomicUsize>) -> StreamSlot {
-        streams.fetch_add(1, Ordering::Relaxed);
+    fn open(streams: &Arc<Streams>) -> StreamSlot {
+        streams.open.fetch_add(1, Ordering::Relaxed);
         StreamSlot(Arc::clone(streams))
     }
 }
 
 impl Drop for StreamSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        *self
+            .0
+            .last_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        self.0.open.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -995,19 +1028,16 @@ struct SharedConn {
     permit: Arc<OwnedSemaphorePermit>,
     dial: Dial,
     read: Arc<AtomicU64>,
-    /// The streams open on it now.
-    streams: Arc<AtomicUsize>,
-    /// When a stream last started on it; past the idle time it leaves the pool.
-    last_used: Instant,
+    /// The streams open on it now; with none open past the idle time it leaves the pool.
+    streams: Arc<Streams>,
 }
 
 impl SharedConn {
     fn has_room(&self) -> bool {
-        self.streams.load(Ordering::Relaxed) < MAX_STREAMS_PER_CONN
+        self.streams.open.load(Ordering::Relaxed) < MAX_STREAMS_PER_CONN
     }
 
     fn stream(&mut self) -> Live {
-        self.last_used = Instant::now();
         Live {
             sender: Sender::Http2(self.sender.clone()),
             task: self.task.clone(),
@@ -1109,7 +1139,7 @@ fn push_idle(
 ) {
     for pool in pools.values_mut() {
         pool.idle.retain(|idle| idle.returned_at.elapsed() <= ttl);
-        pool.shared.retain(|conn| conn.last_used.elapsed() <= ttl);
+        pool.shared.retain(|conn| !conn.streams.idle_past(ttl));
     }
     let host = pools.entry(key).or_insert_with(HostPool::new);
     host.idle.push(conn);
@@ -1832,7 +1862,7 @@ impl UpstreamClient {
             None => pools.entry(key.to_owned()).or_insert_with(HostPool::new),
         };
         host.shared
-            .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+            .retain(|conn| !conn.streams.idle_past(self.idle_ttl) && conn.sender.is_ready());
         if let Some(conn) = host.shared.iter_mut().find(|conn| conn.has_room()) {
             return Claim::Ride(conn.stream());
         }
@@ -1863,7 +1893,7 @@ impl UpstreamClient {
         let host = pools.entry(key.to_owned()).or_insert_with(HostPool::new);
         match &live.sender {
             Sender::Http2(sender) => {
-                let streams = Arc::new(AtomicUsize::new(0));
+                let streams = Streams::new();
                 live.stream = Some(StreamSlot::open(&streams));
                 host.shared.push(SharedConn {
                     sender: sender.clone(),
@@ -1872,7 +1902,6 @@ impl UpstreamClient {
                     dial: live.dial,
                     read: Arc::clone(&live.read),
                     streams,
-                    last_used: Instant::now(),
                 });
             }
             Sender::Http1(_) => host.http1_only = true,
@@ -1908,7 +1937,7 @@ impl UpstreamClient {
             conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
         });
         host.shared
-            .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+            .retain(|conn| !conn.streams.idle_past(self.idle_ttl) && conn.sender.is_ready());
         host.idle.len() + host.shared.len()
     }
 
@@ -1933,7 +1962,7 @@ impl UpstreamClient {
                 conn.returned_at.elapsed() <= self.idle_ttl && conn.live.sender.is_ready()
             });
             host.shared
-                .retain(|conn| conn.last_used.elapsed() <= self.idle_ttl && conn.sender.is_ready());
+                .retain(|conn| !conn.streams.idle_past(self.idle_ttl) && conn.sender.is_ready());
             if host.warming
                 || host.dialing.is_some()
                 || !host.idle.is_empty()
@@ -3170,6 +3199,42 @@ mod pool_tests {
 
     fn pooled(client: &UpstreamClient) -> usize {
         idle_total(&lock_pools(&client.pool))
+    }
+
+    #[tokio::test]
+    async fn s63_a_shared_h2_connection_outlives_an_answer_longer_than_the_idle_time() {
+        let upstream = FakeUpstream::start_tls_h2(|_, _| {
+            Step::sse(
+                vec![
+                    "data: a\n\n".to_string(),
+                    "data: b\n\n".to_string(),
+                    "data: c\n\n".to_string(),
+                ],
+                Duration::from_millis(150),
+            )
+        })
+        .await;
+        let target: Uri = upstream.url().parse().expect("uri");
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(upstream.ca_der()))
+            .expect("root");
+        let mut client = UpstreamClient::new(UpstreamConfig {
+            env: Env::with(&[]),
+            roots,
+            idle: IDLE_TIMEOUT,
+        })
+        .with_api_host(&target);
+        client.idle_ttl = Duration::from_millis(200);
+        let url = format!("{}/v1/messages", upstream.url());
+        drain(answer(&client, &url).await).await.finish();
+        drain(answer(&client, &url).await).await.finish();
+        assert_eq!(upstream.negotiated(), vec!["h2".to_string()]);
+        assert_eq!(
+            upstream.connections(),
+            1,
+            "the request after a long answer rides the connection that carried it"
+        );
     }
 
     #[tokio::test]
