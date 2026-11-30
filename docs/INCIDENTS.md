@@ -1152,3 +1152,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Cause:** the install patch wrote settings.json before the ledger that records it.
 - **Guard:** crates/huddle-setup/tests/settings_undo.rs:s70_a_failed_ledger_write_leaves_the_patch_undoable
 - **Rule:** the ledger lands before the file it records.
+
+## 2026-11-30, a copy of settings.json could be read or redirected while it was written
+
+- **What happened:** the pristine copy, the backup and the ledger, all meant to be 0600, were
+  written through a temp file opened with the umask mode (0644), and a file or link already at
+  the predictable temp name received the bytes. settings.json can hold `ANTHROPIC_API_KEY`.
+- **Cause:** the setup crate kept its own writer that opened the temp file with `File::create`
+  instead of the shared one.
+- **Guard:** crates/huddle-setup/tests/settings_undo.rs:s71_the_pristine_copy_never_lands_in_a_planted_temp_file,
+  crates/huddle-config/tests/atomic.rs:s71_a_planted_link_at_the_temp_name_never_receives_the_bytes
+- **Rule:** a private file is written through a temp file opened `create_new` with mode 0600.

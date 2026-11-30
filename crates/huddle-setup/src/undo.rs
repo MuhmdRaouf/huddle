@@ -4,14 +4,13 @@
 //! the undo; in base-URL mode, a base URL that is no longer huddle's stays.
 
 use std::fs;
-use std::fs::File;
 use std::io;
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use huddle_config::atomic::write_atomic;
 use huddle_config::paths::Paths;
 use huddle_pki::ca::ca_cert_path;
 
@@ -170,58 +169,18 @@ fn proxy_is_ours(value: &str) -> bool {
         || without_scheme.starts_with("[::1]:")
 }
 
-/// Writes `bytes` over `path` through a temp file beside it, renamed over the target: a reader
-/// sees the old file or the new one. The file's current mode is kept. A failure before the
-/// rename removes the temp file. A symlinked path is written through its target, so the link
-/// stays.
+/// Writes `bytes` over `path` atomically through a fresh 0600 temp file, the file's current mode
+/// kept. A symlinked path is written through its target, so the link stays.
 fn restore_bytes(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path = real.as_path();
-    let temp = PathBuf::from(format!(
-        "{}.huddle-tmp.{}",
-        path.display(),
-        std::process::id()
-    ));
-    let land = || -> Result<(), SettingsError> {
-        let mode = match fs::metadata(path) {
-            Ok(meta) => meta.permissions().mode() & 0o777,
-            Err(_) => 0o600,
-        };
-        let mut file = File::create(&temp).map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        file.write_all(bytes).map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        let mut permissions = file
-            .metadata()
-            .map_err(|source| SettingsError::Io {
-                path: temp.clone(),
-                source,
-            })?
-            .permissions();
-        permissions.set_mode(mode);
-        file.set_permissions(permissions)
-            .map_err(|source| SettingsError::Io {
-                path: temp.clone(),
-                source,
-            })?;
-        fs::rename(&temp, path).map_err(|source| SettingsError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+    let mode = match fs::metadata(&real) {
+        Ok(meta) => meta.permissions().mode() & 0o777,
+        Err(_) => 0o600,
     };
-    if let Err(err) = land() {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    Ok(())
+    write_atomic(&real, bytes, mode).map_err(|source| SettingsError::Io {
+        path: real.clone(),
+        source,
+    })
 }
 
 fn drop_files(paths: &Paths) -> Result<(), SettingsError> {

@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -450,8 +450,9 @@ fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Writes `bytes` to `path` with `mode` through a temp file beside it, renamed over the target:
-/// a reader sees the old file or the new one. A failure before the rename removes the temp file.
+/// Writes `bytes` to `path` with `mode` through `huddle_config::atomic::write_atomic`: a fresh
+/// temp file opened 0600, renamed over the target. A symlinked path is written through its
+/// target. A missing parent is created as before, with the default mode.
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), SettingsError> {
     let real = canonical(path);
     if let Some(parent) = real.parent() {
@@ -460,45 +461,8 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), SettingsErro
             source,
         })?;
     }
-    let temp = PathBuf::from(format!(
-        "{}.huddle-tmp.{}",
-        real.display(),
-        std::process::id()
-    ));
-    let land = || -> Result<(), SettingsError> {
-        let mut file = File::create(&temp).map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        file.write_all(bytes).map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        file.sync_all().map_err(|source| SettingsError::Io {
-            path: temp.clone(),
-            source,
-        })?;
-        let mut permissions = file
-            .metadata()
-            .map_err(|source| SettingsError::Io {
-                path: temp.clone(),
-                source,
-            })?
-            .permissions();
-        permissions.set_mode(mode);
-        file.set_permissions(permissions)
-            .map_err(|source| SettingsError::Io {
-                path: temp.clone(),
-                source,
-            })?;
-        fs::rename(&temp, &real).map_err(|source| SettingsError::Io {
-            path: real.clone(),
-            source,
-        })
-    };
-    if let Err(err) = land() {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    Ok(())
+    huddle_config::atomic::write_atomic(&real, bytes, mode).map_err(|source| SettingsError::Io {
+        path: real.clone(),
+        source,
+    })
 }

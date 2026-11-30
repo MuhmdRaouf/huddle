@@ -389,14 +389,25 @@ fn s70_a_failed_ledger_write_leaves_the_patch_undoable() {
     fs::create_dir_all(&paths.claude_dir).expect("mkdir");
     let settings = settings_path(&paths);
     fs::write(&settings, ODD_FORMAT).expect("write");
-    // A folder where the ledger's temp file goes makes the ledger write fail.
+    // Folders at every temp name the ledger write may take make it fail.
     let ledger = ledger_path(&paths);
-    let ledger_temp = format!("{}.huddle-tmp.{}", ledger.display(), std::process::id());
-    fs::create_dir_all(std::path::Path::new(&ledger_temp).join("blocker")).expect("block");
+    let blockers: Vec<_> = (0..100)
+        .map(|i| {
+            paths.state_dir.join(format!(
+                ".settings-ledger.toml.{}.{i}.tmp",
+                std::process::id()
+            ))
+        })
+        .collect();
+    for blocker in &blockers {
+        fs::create_dir_all(blocker).expect("block");
+    }
 
     assert!(apply_proxy(&paths, &target).is_err());
     assert!(!ledger.exists());
-    fs::remove_dir_all(&ledger_temp).expect("unblock");
+    for blocker in &blockers {
+        fs::remove_dir(blocker).expect("unblock");
+    }
 
     apply_proxy(&paths, &target).expect("re-run");
     assert!(ledger.exists(), "the re-run recorded no ledger");
@@ -406,4 +417,39 @@ fn s70_a_failed_ledger_write_leaves_the_patch_undoable() {
     );
     assert_eq!(fs::read_to_string(&settings).expect("read"), ODD_FORMAT);
     assert!(!backup_path(&paths).exists());
+}
+
+/// The pristine copy holds the user's settings, tokens included. It is written through a fresh
+/// temp file opened 0600: a file or link already sitting at a temp name never receives it.
+#[test]
+fn s71_the_pristine_copy_never_lands_in_a_planted_temp_file() {
+    let (home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    fs::create_dir_all(&paths.state_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    let original = "{\"env\":{\"ANTHROPIC_API_KEY\":\"sk-test-not-real\"}}\n";
+    fs::write(&settings, original).expect("write");
+    let outside = home.root().join("outside");
+    fs::write(&outside, "").expect("outside");
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o644)).expect("chmod");
+    // The first temp name the writer tries for the pristine copy.
+    let first_temp = paths.state_dir.join(format!(
+        ".settings.json.pristine.{}.0.tmp",
+        std::process::id()
+    ));
+    std::os::unix::fs::symlink(&outside, &first_temp).expect("plant");
+
+    apply_proxy(&paths, &target).expect("patch");
+    assert_eq!(
+        fs::read(pristine_path(&paths)).expect("pristine"),
+        original.as_bytes()
+    );
+    let mode = fs::metadata(pristine_path(&paths))
+        .expect("pristine")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(fs::read_to_string(&outside).expect("outside"), "");
+    fs::remove_file(&first_temp).expect("remove the planted link");
 }
