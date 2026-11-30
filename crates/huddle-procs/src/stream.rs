@@ -783,14 +783,19 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
         }
     });
 
+    // Set PIPE_DROP after the leader is reaped: a job it left behind may hold the pipes open.
+    let dropped = Arc::new(AtomicBool::new(false));
+
     let stdout_pipe = child.stdout.take();
     let stdout_budget = Arc::clone(&budget);
     let stdout_stopper = Arc::clone(&stopped);
+    let stdout_dropped = Arc::clone(&dropped);
     let stdout_thread = thread::spawn(move || {
         collect_pipe(
             stdout_pipe,
             &stdout_budget,
             &stdout_stopper,
+            &stdout_dropped,
             pid,
             spec.max_output,
         )
@@ -799,11 +804,13 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
     let stderr_pipe = child.stderr.take();
     let stderr_budget = Arc::clone(&budget);
     let stderr_stopper = Arc::clone(&stopped);
+    let stderr_dropped = Arc::clone(&dropped);
     let stderr_thread = thread::spawn(move || {
         collect_pipe(
             stderr_pipe,
             &stderr_budget,
             &stderr_stopper,
+            &stderr_dropped,
             pid,
             spec.max_output,
         )
@@ -826,6 +833,16 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
         thread::sleep(STOP_POLL);
     };
 
+    // The readers get PIPE_DROP past the reap to reach EOF; then the pipes are dropped, so a
+    // job the tool left running cannot hold the run.
+    let reaped = Instant::now();
+    while !(stdout_thread.is_finished() && stderr_thread.is_finished())
+        && reaped.elapsed() < PIPE_DROP
+    {
+        thread::sleep(STOP_POLL);
+    }
+    dropped.store(true, Ordering::Relaxed);
+
     let (code, signal) = decode_exit(status);
     let stdout = collected(stdout_thread);
     let stderr = collected(stderr_thread);
@@ -839,29 +856,27 @@ pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<To
     })
 }
 
-/// Reads one output pipe to its end, appending to the shared budget. The first read that puts
-/// stdout plus stderr past the budget SIGKILLs the child; its dying closes this pipe.
+/// Reads one output pipe to its end, or until `dropped` is set with nothing readable, appending
+/// to the shared budget. The first read that puts stdout plus stderr past the budget SIGKILLs
+/// the child; its dying closes this pipe.
 fn collect_pipe(
-    pipe: Option<impl io::Read>,
+    pipe: Option<impl AsRawFd>,
     budget: &OutputBudget,
     stopped: &AtomicBool,
+    dropped: &AtomicBool,
     pid: i32,
     max_output: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    let Some(mut pipe) = pipe else { return out };
-    let mut chunk = [0u8; 8192];
-    loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => return out,
-            Ok(read) => {
-                out.extend_from_slice(&chunk[..read]);
-                if budget.past(read, max_output) && !stopped.swap(true, Ordering::SeqCst) {
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
-                }
-            }
+    let Some(pipe) = pipe else { return out };
+    pump(pipe.as_raw_fd(), dropped, |chunk| {
+        out.extend_from_slice(chunk);
+        if budget.past(chunk.len(), max_output) && !stopped.swap(true, Ordering::SeqCst) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
         }
-    }
+        true
+    });
+    out
 }
 
 /// The bytes one reader thread collected; a read that failed keeps what landed.

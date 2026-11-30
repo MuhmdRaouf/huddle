@@ -162,3 +162,23 @@ fn x1_a_timed_out_probe_kills_its_group() {
     assert_eq!(got, VersionProbe::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(3));
 }
+
+#[test]
+fn s15_a_background_job_holding_stdout_does_not_hold_the_run() {
+    // The shell exits at once; the sleep it leaves behind inherits stdout and stderr.
+    let spec = sh("sleep 20 & printf %s $!");
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(run_tool(spec));
+    });
+    let out = answer.recv_timeout(Duration::from_secs(10));
+    let out = out
+        .expect("run_tool returns once the shell exits")
+        .expect("run");
+    assert_eq!(out.code, Some(0));
+    let job: i32 = String::from_utf8_lossy(&out.stdout)
+        .parse()
+        .expect("the job's pid");
+    // SAFETY: the job is the sleep this test started.
+    unsafe { libc::kill(job, libc::SIGKILL) };
+}

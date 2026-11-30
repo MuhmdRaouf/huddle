@@ -6,6 +6,7 @@ use huddle_harness::check::{Report, State, check_all};
 use huddle_harness::entries::builtin;
 use huddle_harness::search_path::{read_login_path, with_search_path};
 use huddle_harness::user_entries::all_entries;
+use std::sync::OnceLock;
 
 use super::Phase;
 
@@ -77,12 +78,17 @@ pub fn row(report: &Report) -> HarnessRow {
     }
 }
 
-/// The harness check as a closure. The login shell is read once, here, and every read searches
-/// the login shell's folders first.
+/// The harness check as a closure. The login shell is read once, on the first read (a blocking
+/// thread, not the caller building the reader), and every read searches its folders first.
 pub fn reader(env: &Env, paths: &Paths) -> impl Fn() -> HarnessesReport + Send + Sync + 'static {
-    let env = with_search_path(env, read_login_path(env).as_deref());
+    let starter = env.clone();
+    let searched = OnceLock::new();
     let paths = paths.clone();
-    move || read(&env, &paths)
+    move || {
+        let env = searched
+            .get_or_init(|| with_search_path(&starter, read_login_path(&starter).as_deref()));
+        read(env, &paths)
+    }
 }
 
 /// Checks every harness, builtin then user entries, with no smoke run. Each version probe is
@@ -213,5 +219,34 @@ mod tests {
         // Some entries also try fixed install paths on the real disk, so pin one that does not.
         let codex = report.rows.iter().find(|r| r.id == "codex").expect("codex");
         assert_eq!(codex.status, Status::NotInstalled);
+    }
+
+    #[test]
+    fn s15_building_the_reader_does_not_run_the_login_shell() {
+        let home = TempHome::new();
+        let root = home.root().display().to_string();
+        let shell = home.root().join("login-shell");
+        let ran = home.root().join("login-shell-ran");
+        huddle_testkit::script::write_executable(
+            &shell,
+            &format!("#!/bin/sh\n: > '{}'\nprintf %s /usr/bin\n", ran.display()),
+        )
+        .expect("shell");
+        let shell = shell.display().to_string();
+        let env = Env::with(&[
+            ("HOME", root.as_str()),
+            ("PATH", ""),
+            ("SHELL", shell.as_str()),
+        ]);
+        let paths = Paths::from_env(&env).expect("paths");
+        let read = reader(&env, &paths);
+        // The daemon builds the reader on its async engine; the shell runs on the first read,
+        // which the cache makes on a blocking thread.
+        assert!(
+            !ran.exists(),
+            "the login shell ran while the reader was built"
+        );
+        let _ = read();
+        assert!(ran.exists(), "the first read runs the login shell");
     }
 }

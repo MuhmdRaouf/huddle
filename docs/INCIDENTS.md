@@ -1028,3 +1028,18 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-jobs/tests/driver_checks.rs:s01_a_gate_running_when_its_driver_is_reaped_is_ended_with_it
 - **Rule:** every child a driver starts in its own process group is recorded in `harness.toml`
   the moment it starts, so a cancel or the sweep ends whichever one runs.
+
+## 2026-11-30, a login profile that left a background job hung the router at start
+
+- **What happened:** a `.zprofile` that starts a job with `&` hung the router at start: the
+  listener was never served and requests queued unanswered for as long as the job lived. The same
+  wait could hold a job's gate past its own timeout.
+- **Cause:** `run_tool` reaped the shell, then joined its readers, which read stdout and stderr
+  to EOF with no deadline; the background job held both pipes open. The timeout covered only the
+  shell itself. The daemon read the login shell while it built the harness reader, on its async
+  engine, before it served the listener.
+- **Guard:** crates/huddle-procs/tests/run_tool.rs:s15_a_background_job_holding_stdout_does_not_hold_the_run,
+  crates/huddle-dashboard/src/feed/checks/harnesses.rs:s15_building_the_reader_does_not_run_the_login_shell
+- **Rule:** once a tool's leader is reaped, its pipes get `PIPE_DROP` (500 ms) to reach EOF and
+  are then dropped. The login shell is read on the harness reader's first read, which the cache
+  runs on a blocking thread.
