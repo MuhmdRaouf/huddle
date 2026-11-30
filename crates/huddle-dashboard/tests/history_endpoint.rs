@@ -732,6 +732,74 @@ async fn k1_day_buckets_follow_the_offset() {
 }
 
 #[tokio::test]
+async fn s43_tz_keys_each_row_by_the_offset_in_force_at_its_own_time() {
+    let (rig, day0) = late_evening_rig().await;
+    let window = format!("from={}&to={}", day0 - DAY, now());
+    let totals = |zone: String| {
+        let query = format!("view=totals&by=day&{window}&{zone}");
+        let rig = &rig;
+        async move { day_keys(&json(rig, &query).await) }
+    };
+    // The row is at 23:30 UTC on day0; the zone moves from +0 to +120 a day later.
+    let changing = format!("tz={}:0,{}:120", day0 - DAY, day0 + DAY);
+    assert_eq!(totals(changing.clone()).await, vec![day_name(day0)]);
+    assert_eq!(
+        totals("tz_offset_min=120".into()).await,
+        vec![day_name(day0 + DAY)],
+        "today's offset alone moves it to the next day"
+    );
+    assert_eq!(
+        totals(format!("tz={}:120", day0 - DAY)).await,
+        totals("tz_offset_min=120".into()).await,
+        "one change is the fixed offset"
+    );
+    let buckets = json(&rig, &format!("view=buckets&{window}&{changing}")).await;
+    let width = buckets["width_ms"].as_u64().expect("width");
+    let start = buckets["buckets"][0]["start_ms"].as_u64().expect("start");
+    assert_eq!(start % width, 0, "the row's bucket sits on the +0 grid");
+}
+
+#[tokio::test]
+async fn s43_a_malformed_tz_is_refused() {
+    let rig = rig(true).await;
+    let nine: Vec<String> = (0..9).map(|i| format!("{}:60", i * 1_000)).collect();
+    for tz in [
+        "tz=1000".to_string(),
+        "tz=abc:60".to_string(),
+        "tz=1000:60.5".to_string(),
+        "tz=1000:841".to_string(),
+        "tz=1000:-841".to_string(),
+        "tz=2000:60,1000:120".to_string(),
+        "tz=1000:60,1000:120".to_string(),
+        "tz=1000:60,".to_string(),
+        "tz=-5:60".to_string(),
+        format!("tz={}", nine.join(",")),
+        "tz=1000:60&tz_offset_min=60".to_string(),
+        "tz=1000:60&tz=2000:60".to_string(),
+    ] {
+        let query = format!("view=totals&by=day&range=7d&{tz}");
+        let (status, body) = get(
+            rig.port,
+            &format!("/huddle-router/history?{query}"),
+            "127.0.0.1",
+        )
+        .await;
+        assert!(status.contains("400"), "{query}: {status}");
+        assert_eq!(body.trim().lines().count(), 1, "{query}: one-line reason");
+    }
+    let eight: Vec<String> = (0..8)
+        .map(|i| format!("{}:{}", i * 1_000, i * 60))
+        .collect();
+    for tz in [
+        "tz=0:840".to_string(),
+        "tz=1000:-840,2000:0".to_string(),
+        format!("tz={}", eight.join(",")),
+    ] {
+        let _ = json(&rig, &format!("view=buckets&range=7d&{tz}")).await;
+    }
+}
+
+#[tokio::test]
 async fn k1_offset_out_of_range_is_refused() {
     let rig = rig(true).await;
     for query in [

@@ -195,7 +195,7 @@ fn p13_the_d1_fixture_reads_the_same_on_four_connections() {
     let (_home, path) = database(&rows);
     let slices = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
-        .slices_of(ninety_days(), DAY, 0)
+        .slices_of(ninety_days(), DAY, &crate::Zone::fixed(0))
         .expect("slices");
     assert_eq!(slices.len(), 4, "a million rows read on one connection");
     same_answers(&path, ninety_days(), DAY);
@@ -211,7 +211,7 @@ fn p13_rows_on_each_slice_edge_read_the_same() {
     let edges = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
-        .slices_of(range, DAY, 0)
+        .slices_of(range, DAY, &crate::Zone::fixed(0))
         .expect("slices");
     assert_eq!(edges.len(), 4, "{edges:?}");
     for (n, slice) in edges.iter().enumerate().skip(1) {
@@ -228,7 +228,7 @@ fn p13_rows_on_each_slice_edge_read_the_same() {
     let after = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
-        .slices_of(range, DAY, 0)
+        .slices_of(range, DAY, &crate::Zone::fixed(0))
         .expect("slices");
     assert_eq!(after, edges, "the edge rows moved the edges");
     same_answers(&path, range, DAY);
@@ -252,7 +252,9 @@ fn p13_an_empty_slice_reads_the_same() {
     let four = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1);
-    let slices = four.slices_of(range, DAY, 0).expect("slices");
+    let slices = four
+        .slices_of(range, DAY, &crate::Zone::fixed(0))
+        .expect("slices");
     assert_eq!(slices.len(), 4, "{slices:?}");
     let middle = Filter::new(slices[1]);
     let found = four
@@ -286,7 +288,7 @@ fn p13_a_range_of_exactly_thirty_days_reads_the_same() {
     let slices = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
-        .slices_of(range, DAY, 0)
+        .slices_of(range, DAY, &crate::Zone::fixed(0))
         .expect("slices");
     assert_eq!(slices.len(), 4, "{slices:?}");
     same_answers(&path, range, DAY);

@@ -11,6 +11,7 @@ mod schema;
 mod text;
 mod unknown;
 mod writer;
+mod zone;
 
 /// How long a row waits for a session log to credit its tokens.
 pub const CREDIT_WAIT_MS: u64 = 3_600_000;
@@ -30,6 +31,7 @@ pub use text::{
 };
 pub use unknown::UnknownCounts;
 pub use writer::{LazyHistory, Writer};
+pub use zone::Zone;
 
 #[cfg(test)]
 mod p13_same_answers;

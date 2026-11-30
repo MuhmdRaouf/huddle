@@ -12,7 +12,7 @@ use huddle_catalog::prices::{
 use huddle_config::clock::now_ms;
 use huddle_history::{
     Bounds, Bucket, Cursor, Facet, FacetCounts, Filter, GroupBy, History, HistoryError, ModelUsage,
-    Narrow, Page, Range, Row, Sort, SortKey, StatusClass, Total, Values,
+    Narrow, Page, Range, Row, Sort, SortKey, StatusClass, Total, Values, Zone,
 };
 use serde_json::{Value, json};
 
@@ -105,8 +105,8 @@ pub struct TotalsShape {
     pub models: bool,
     /// The sessions or projects the totals keep, filtered in SQL.
     pub narrow: Narrow,
-    /// Minutes east of UTC; only day keys use it.
-    pub tz_offset_min: i32,
+    /// The reader's zone; only day keys use it.
+    pub zone: Zone,
 }
 
 /// One parsed history question.
@@ -116,8 +116,8 @@ pub enum Query {
         window: Window,
         session: Option<String>,
         project: Option<String>,
-        /// Minutes east of UTC; bucket starts sit on this zone's grid.
-        tz_offset_min: i32,
+        /// The reader's zone; buckets are stretches of its local time.
+        zone: Zone,
     },
     Totals(Window, GroupBy, TotalsShape),
     Search {
@@ -243,6 +243,47 @@ fn narrow_of<'a>(by: GroupBy, get: &impl Fn(&str) -> Option<&'a str>) -> Result<
     Ok(narrow)
 }
 
+/// The most offset changes `tz` may list: two cover 90 days.
+const MAX_TZ_CHANGES: usize = 8;
+
+/// The reader's zone: `tz=<from_ms>:<offset_min>,...` (the offsets in force across the range,
+/// `from_ms` strictly ascending), or `tz_offset_min=<offset_min>` for one offset, or UTC when
+/// neither is given. Offsets are minutes east of UTC, at most `MAX_TZ_OFFSET_MIN` either way.
+fn zone_of(tz: Option<&str>, tz_offset_min: Option<&str>) -> Result<Zone, Refusal> {
+    let offset = |text: &str| {
+        text.parse::<i32>()
+            .ok()
+            .filter(|minutes| (-MAX_TZ_OFFSET_MIN..=MAX_TZ_OFFSET_MIN).contains(minutes))
+    };
+    match (tz, tz_offset_min) {
+        (None, None) => Ok(Zone::fixed(0)),
+        (Some(_), Some(_)) => Err(bad("give tz or tz_offset_min, not both")),
+        (None, Some(text)) => offset(text).map(Zone::fixed).ok_or_else(|| {
+            bad(format!(
+                "tz_offset_min must be a whole number of minutes from -{MAX_TZ_OFFSET_MIN} to {MAX_TZ_OFFSET_MIN}"
+            ))
+        }),
+        (Some(text), None) => {
+            let changes: Option<Vec<(u64, i32)>> = text
+                .split(',')
+                .take(MAX_TZ_CHANGES + 1)
+                .map(|change| {
+                    let (from_ms, minutes) = change.split_once(':')?;
+                    Some((from_ms.parse::<u64>().ok()?, offset(minutes)?))
+                })
+                .collect();
+            changes
+                .filter(|changes| changes.len() <= MAX_TZ_CHANGES)
+                .and_then(|changes| Zone::changes(&changes))
+                .ok_or_else(|| {
+                    bad(format!(
+                        "tz must be 1 to {MAX_TZ_CHANGES} <from_ms>:<offset_min> changes, from_ms ascending, offsets from -{MAX_TZ_OFFSET_MIN} to {MAX_TZ_OFFSET_MIN} minutes"
+                    ))
+                })
+        }
+    }
+}
+
 /// The most values one key may list.
 const MAX_VALUES: usize = 50;
 
@@ -274,7 +315,7 @@ fn values_of<T>(
 const MAX_Q_CHARS: usize = 100;
 
 /// The keys every view reads.
-const COMMON_KEYS: [&str; 5] = ["view", "range", "from", "to", "tz_offset_min"];
+const COMMON_KEYS: [&str; 6] = ["view", "range", "from", "to", "tz_offset_min", "tz"];
 
 /// The search filters: each also has a `-` exclude form, and both may repeat.
 const SEARCH_FILTER_KEYS: [&str; 7] = [
@@ -428,18 +469,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
         check_keys(view, &pairs)?;
     }
     let window = window_of(get("range"), get("from"), get("to"), now_ms, keep_days)?;
-    let tz_offset_min = match get("tz_offset_min") {
-        None => 0,
-        Some(text) => text
-            .parse::<i32>()
-            .ok()
-            .filter(|minutes| (-MAX_TZ_OFFSET_MIN..=MAX_TZ_OFFSET_MIN).contains(minutes))
-            .ok_or_else(|| {
-                bad(format!(
-                    "tz_offset_min must be a whole number of minutes from -{MAX_TZ_OFFSET_MIN} to {MAX_TZ_OFFSET_MIN}"
-                ))
-            })?,
-    };
+    let zone = zone_of(get("tz"), get("tz_offset_min"))?;
     match get("view") {
         None => Err(bad("view is required: buckets, totals, search or meta")),
         Some("meta") => Ok(Query::Meta { keep_days }),
@@ -447,7 +477,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             window,
             session: get("session").map(str::to_owned),
             project: get("project").map(str::to_owned),
-            tz_offset_min,
+            zone,
         }),
         Some("totals") => {
             let by = match get("by") {
@@ -468,7 +498,7 @@ pub fn parse(query: &str, now_ms: u64, keep_days: u64) -> Result<Query, Refusal>
             let shape = TotalsShape {
                 models: get("models") != Some("0"),
                 narrow: narrow_of(by, &get)?,
-                tz_offset_min,
+                zone,
             };
             Ok(Query::Totals(window, by, shape))
         }
@@ -622,14 +652,14 @@ pub fn answer(
             window,
             session,
             project,
-            tz_offset_min,
+            zone,
         } => {
             let buckets = history.buckets_in(
                 window.range(),
                 window.width_ms(),
                 session.as_deref(),
                 project.as_deref(),
-                *tz_offset_min,
+                zone.clone(),
             )?;
             let rows: Vec<Value> = buckets
                 .iter()
@@ -661,7 +691,7 @@ pub fn answer(
         Query::Totals(window, by, shape) => {
             let mut overall = None;
             let totals = match by {
-                GroupBy::Day => history.totals_in(window.range(), *by, shape.tz_offset_min)?,
+                GroupBy::Day => history.totals_in(window.range(), *by, shape.zone.clone())?,
                 GroupBy::Model | GroupBy::Lane => {
                     let (totals, ttft) =
                         history.totals_with_ttft(window.range(), *by, &shape.narrow)?;

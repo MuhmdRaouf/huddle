@@ -15,6 +15,7 @@ use crate::error::HistoryError;
 use crate::history::{History, to_db};
 use crate::query::opt_count;
 use crate::row::Range;
+use crate::zone::Zone;
 
 /// A grouped column as its text, whatever SQLite holds in it: TEXT and the bytes of a BLOB
 /// with `U+FFFD` where they are not UTF-8, an integer as its digits, a real in its shortest
@@ -320,17 +321,14 @@ impl Drop for Threads<'_> {
     }
 }
 
-/// Cuts `lo..hi` into up to `parts` consecutive slices whose inner edges sit on the grid of
-/// `align_ms` shifted by `offset_ms` (a zone east of UTC is positive), so a bucket aligned to
-/// that grid never straddles two slices. The first slice starts at `range.from_ms` and the last
-/// ends at `range.to_ms`, so together they cover `range` exactly.
-fn cut(range: Range, lo: u64, hi: u64, align_ms: u64, offset_ms: i64, parts: u64) -> Vec<Range> {
+/// Cuts `lo..hi` into up to `parts` consecutive slices whose inner edges are `align_ms` bucket
+/// starts of `zone`, so a bucket never straddles two slices. The first slice starts at
+/// `range.from_ms` and the last ends at `range.to_ms`, so together they cover `range` exactly.
+fn cut(range: Range, lo: u64, hi: u64, align_ms: u64, zone: &Zone, parts: u64) -> Vec<Range> {
     let step = hi.saturating_sub(lo) / parts.max(1);
-    let align = i64::try_from(align_ms.max(1)).unwrap_or(i64::MAX);
     let mut edges = vec![range.from_ms];
     for i in 1..parts {
-        let at = i64::try_from(lo + i * step).unwrap_or(i64::MAX) + offset_ms;
-        let edge = u64::try_from(at.div_euclid(align) * align - offset_ms).unwrap_or(0);
+        let edge = zone.bucket_start(lo + i * step, align_ms);
         if edges.last().is_some_and(|last| edge > *last) && edge < range.to_ms {
             edges.push(edge);
         }
@@ -362,13 +360,13 @@ impl History {
 
     /// The slices `sliced_in` reads `range` in. A range of 30 days or more over a file, holding
     /// about `SLICE_FROM_ROWS` rows or more, on a handle with a scan budget, is cut into
-    /// `LONG_SLICES` parts of the rows' time span, on the bucket grid of `align_ms` and
-    /// `offset_ms`; anything else is one slice.
+    /// `LONG_SLICES` parts of the rows' time span, on the `align_ms` bucket starts of `zone`;
+    /// anything else is one slice.
     pub(crate) fn slices_of(
         &self,
         range: Range,
         align_ms: u64,
-        offset_ms: i64,
+        zone: &Zone,
     ) -> Result<Vec<Range>, HistoryError> {
         let whole = vec![range];
         let long = range.to_ms.saturating_sub(range.from_ms) >= LONG_FROM_MS;
@@ -383,7 +381,7 @@ impl History {
         if lo >= hi || self.rows_about(lo, hi)? < self.slice_from_rows {
             return Ok(whole);
         }
-        Ok(cut(range, lo, hi, align_ms, offset_ms, self.slices as u64))
+        Ok(cut(range, lo, hi, align_ms, zone, self.slices as u64))
     }
 
     /// About how many rows `lo..hi` holds: the span of the row ids at its two ends, from two
@@ -417,18 +415,18 @@ impl History {
         align_ms: u64,
         work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
     ) -> Result<Vec<T>, HistoryError> {
-        self.sliced_in(range, align_ms, 0, work)
+        self.sliced_in(range, align_ms, &Zone::fixed(0), work)
     }
 
-    /// `sliced`, with the slice edges on the grid of `align_ms` shifted by `offset_ms`.
+    /// `sliced`, with the slice edges on the `align_ms` bucket starts of `zone`.
     pub(crate) fn sliced_in<T: Send>(
         &self,
         range: Range,
         align_ms: u64,
-        offset_ms: i64,
+        zone: &Zone,
         work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
     ) -> Result<Vec<T>, HistoryError> {
-        let slices = self.slices_of(range, align_ms, offset_ms)?;
+        let slices = self.slices_of(range, align_ms, zone)?;
         self.run_slices(slices, work)
     }
 
@@ -481,6 +479,7 @@ mod tests {
     use crate::history::History;
     use crate::row::{Range, Row};
     use crate::scan::{LONG_SLICES, SCAN_THREADS, ScanBudget, push_digits};
+    use crate::zone::Zone;
 
     const DAY: u64 = 86_400_000;
 
@@ -507,7 +506,7 @@ mod tests {
             to_ms: now + 1,
         };
         history
-            .sliced_in(range, DAY, 0, |_, slice| {
+            .sliced_in(range, DAY, &Zone::fixed(0), |_, slice| {
                 seen.lock().expect("lock").push(thread::current().id());
                 Ok(slice)
             })
@@ -582,7 +581,7 @@ mod tests {
                         .expect("open read")
                         .slicing_from(1);
                     let parts = history
-                        .sliced_in(range, DAY, 0, |_, slice| {
+                        .sliced_in(range, DAY, &Zone::fixed(0), |_, slice| {
                             let now_live = live.fetch_add(1, Ordering::SeqCst) + 1;
                             most.fetch_max(now_live, Ordering::SeqCst);
                             thread::sleep(Duration::from_millis(30));
@@ -624,7 +623,7 @@ mod tests {
         thread::scope(|scope| {
             scope.spawn(|| {
                 open(first)
-                    .sliced_in(range, DAY, 0, |_, slice| {
+                    .sliced_in(range, DAY, &Zone::fixed(0), |_, slice| {
                         let _ = started.send(());
                         let _ = released.lock().expect("lock").recv();
                         Ok(slice)
@@ -638,7 +637,8 @@ mod tests {
             }
             let (done, finished) = mpsc::channel();
             scope.spawn(move || {
-                let parts = open(second).sliced_in(range, DAY, 0, |_, slice| Ok(slice));
+                let parts =
+                    open(second).sliced_in(range, DAY, &Zone::fixed(0), |_, slice| Ok(slice));
                 let _ = done.send(parts.map(|parts| parts.len()));
             });
             let ran = finished.recv_timeout(Duration::from_secs(5));
@@ -706,5 +706,27 @@ mod tests {
             push_digits(n, &mut out);
             assert_eq!(out, format!("key|{n}").into_bytes(), "{n}");
         }
+    }
+
+    #[test]
+    fn s43_slice_edges_are_bucket_starts_of_the_zone() {
+        // Berlin: +60 until 2026-03-29 01:00 UTC, then +120.
+        let spring = 1_774_746_000_000;
+        let zone = Zone::changes(&[(0, 60), (spring, 120)]).expect("zone");
+        let range = Range {
+            from_ms: spring - 45 * DAY,
+            to_ms: spring + 45 * DAY,
+        };
+        let slices = super::cut(range, range.from_ms, range.to_ms, DAY, &zone, 4);
+        assert_eq!(slices.len(), 4);
+        for slice in &slices[1..] {
+            assert_eq!(
+                zone.bucket_start(slice.from_ms, DAY),
+                slice.from_ms,
+                "{slice:?}"
+            );
+        }
+        assert_eq!(slices[0].from_ms, range.from_ms);
+        assert_eq!(slices[3].to_ms, range.to_ms);
     }
 }

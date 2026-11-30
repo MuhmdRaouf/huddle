@@ -9,6 +9,7 @@ use rusqlite::{Row as SqlRow, StatementStatus, params_from_iter};
 use crate::error::HistoryError;
 use crate::history::{History, from_db, to_db};
 use crate::row::{Range, Row};
+use crate::zone::Zone;
 
 const MAX_PAGE: u64 = 500;
 
@@ -85,13 +86,13 @@ impl GroupBy {
 
     /// Writes the key of `r` into `key`, as the bytes `push_bytes` gives; `model_at` is the
     /// column of `model`, followed by `at_ms` and `status`. An unknown session, agent or project
-    /// is the empty key. A day is its number since the epoch in the zone `offset_ms` east of
-    /// UTC, which `totals` names afterwards.
+    /// is the empty key. A day is its number since the epoch on `zone`'s calendar at the row's
+    /// own time, which `totals` names afterwards.
     fn write_key(
         self,
         r: &SqlRow<'_>,
         model_at: usize,
-        offset_ms: i64,
+        zone: &Zone,
         key: &mut Vec<u8>,
     ) -> rusqlite::Result<()> {
         key.clear();
@@ -114,7 +115,7 @@ impl GroupBy {
             }
             GroupBy::Day => {
                 let at: i64 = r.get(model_at + 1)?;
-                push_digits(at.saturating_add(offset_ms) / 86_400_000, key);
+                push_digits(zone.day(at), key);
             }
             _ => push_bytes(r, 0, key)?,
         }
@@ -435,17 +436,6 @@ pub(crate) fn opt_text(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<Option<Stri
     }
 }
 
-fn offset_ms(tz_offset_min: i32) -> i64 {
-    i64::from(tz_offset_min) * 60_000
-}
-
-/// The start of the `width_ms` bucket holding `at_ms`, on the grid shifted by `offset_ms`.
-fn bucket_start(at_ms: u64, width_ms: u64, offset_ms: i64) -> u64 {
-    let width = width_ms as i64;
-    let shifted = at_ms as i64 + offset_ms;
-    (shifted.div_euclid(width) * width - offset_ms).max(0) as u64
-}
-
 /// Adds `times` to the list of `key`. The first list for a key is moved in, not copied: a
 /// 90-day scan holds about a million first-token times.
 fn gather(lists: &mut HashMap<String, Vec<u64>>, key: String, mut times: Vec<u64>) {
@@ -517,22 +507,23 @@ impl History {
         self.buckets_in(range, width_ms, session, project, 0)
     }
 
-    /// `buckets` on the grid of the zone `tz_offset_min` minutes east of UTC: a bucket starts
-    /// where `start_ms + offset` is a multiple of `width_ms`.
+    /// `buckets` on the local time of `zone` (an `i32` is a fixed offset in minutes east of
+    /// UTC): a bucket is a `width_ms` stretch of the zone's local time, starting where that
+    /// stretch starts under the offset in force there.
     pub fn buckets_in(
         &self,
         range: Range,
         width_ms: u64,
         session: Option<&str>,
         project: Option<&str>,
-        tz_offset_min: i32,
+        zone: impl Into<Zone>,
     ) -> Result<Vec<Bucket>, HistoryError> {
         if width_ms == 0 {
             return Err(HistoryError::ZeroWidth);
         }
-        let offset_ms = offset_ms(tz_offset_min);
-        let parts = self.sliced_in(range, width_ms, offset_ms, |history, slice| {
-            history.buckets_part(slice, width_ms, offset_ms, session, project)
+        let zone = zone.into();
+        let parts = self.sliced_in(range, width_ms, &zone, |history, slice| {
+            history.buckets_part(slice, width_ms, &zone, session, project)
         })?;
         // The slices are disjoint and aligned to the width, so their buckets are already in order.
         Ok(parts.into_iter().flatten().collect())
@@ -569,7 +560,7 @@ impl History {
         &self,
         range: Range,
         width_ms: u64,
-        offset_ms: i64,
+        zone: &Zone,
         session: Option<&str>,
         project: Option<&str>,
     ) -> Result<Vec<Bucket>, HistoryError> {
@@ -582,7 +573,7 @@ impl History {
             let model = models.id(&text_at(r, 0)?);
             let at = count(r, 1)?;
             let (sums, ttft) = cells
-                .entry((bucket_start(at, width_ms, offset_ms), model))
+                .entry((zone.bucket_start(at, width_ms), model))
                 .or_default();
             sums.add(at, is_error(r, 2)?, r, 3, 8)?;
             if let Some(ms) = opt_count(r, 7)? {
@@ -621,15 +612,15 @@ impl History {
         self.totals_in(range, by, 0)
     }
 
-    /// `totals`, with `GroupBy::Day` keyed by the days of the zone `tz_offset_min` minutes east
-    /// of UTC.
+    /// `totals`, with `GroupBy::Day` keyed by the days of `zone`'s calendar (an `i32` is a
+    /// fixed offset in minutes east of UTC).
     pub fn totals_in(
         &self,
         range: Range,
         by: GroupBy,
-        tz_offset_min: i32,
+        zone: impl Into<Zone>,
     ) -> Result<Vec<Total>, HistoryError> {
-        self.totals_narrow(range, by, tz_offset_min, &Narrow::default())
+        self.totals_narrow(range, by, zone, &Narrow::default())
     }
 
     /// `totals_in` over the rows `narrow` keeps; the filter is part of the SQL, so rows it
@@ -638,10 +629,10 @@ impl History {
         &self,
         range: Range,
         by: GroupBy,
-        tz_offset_min: i32,
+        zone: impl Into<Zone>,
         narrow: &Narrow,
     ) -> Result<Vec<Total>, HistoryError> {
-        let (totals, _) = self.totals_read(range, by, tz_offset_min, narrow, false)?;
+        let (totals, _) = self.totals_read(range, by, &zone.into(), narrow, false)?;
         Ok(totals)
     }
 
@@ -653,7 +644,7 @@ impl History {
         by: GroupBy,
         narrow: &Narrow,
     ) -> Result<(Vec<Total>, Percentiles), HistoryError> {
-        self.totals_read(range, by, 0, narrow, true)
+        self.totals_read(range, by, &Zone::fixed(0), narrow, true)
     }
 
     /// One read of `range` into totals; `overall` also gathers every kept row's first-token
@@ -662,13 +653,12 @@ impl History {
         &self,
         range: Range,
         by: GroupBy,
-        tz_offset_min: i32,
+        zone: &Zone,
         narrow: &Narrow,
         overall: bool,
     ) -> Result<(Vec<Total>, Percentiles), HistoryError> {
-        let offset_ms = offset_ms(tz_offset_min);
-        let parts = self.sliced_in(range, 1, 0, |history, slice| {
-            history.totals_part(slice, by, offset_ms, narrow)
+        let parts = self.sliced_in(range, 1, &Zone::fixed(0), |history, slice| {
+            history.totals_part(slice, by, zone, narrow)
         })?;
         let mut merged: BTreeMap<String, BTreeMap<String, Sums>> = BTreeMap::new();
         let mut ttft: HashMap<String, Vec<u64>> = HashMap::new();
@@ -769,7 +759,7 @@ impl History {
         &self,
         range: Range,
         by: GroupBy,
-        offset_ms: i64,
+        zone: &Zone,
         narrow: &Narrow,
     ) -> Result<TotalsPart, HistoryError> {
         let (sql, args) = self.totals_sql(range, by, narrow)?;
@@ -786,7 +776,7 @@ impl History {
         let mut pair = Vec::new();
         let mut rows = stmt.query(params_from_iter(&args))?;
         while let Some(r) = rows.next()? {
-            by.write_key(r, model_at, offset_ms, &mut pair)?;
+            by.write_key(r, model_at, zone, &mut pair)?;
             let key_len = pair.len();
             push_bytes(r, model_at, &mut pair)?;
             let model_end = pair.len();
@@ -921,7 +911,7 @@ impl History {
     /// their own connections; in the time order the slices follow each other, so the page is
     /// read from the slices it falls in only, at the offset their counts give.
     pub fn search(&self, filter: Filter, page: Page) -> Result<SearchResult, HistoryError> {
-        let slices = self.slices_of(filter.range, 1, 0)?;
+        let slices = self.slices_of(filter.range, 1, &Zone::fixed(0))?;
         self.search_in(filter, page, slices)
     }
 
@@ -1942,7 +1932,9 @@ mod p13 {
             from_ms: NOW - 90 * DAY,
             to_ms: NOW + 1,
         });
-        let slices = reader.slices_of(filter.range, 1, 0).expect("slices");
+        let slices = reader
+            .slices_of(filter.range, 1, &crate::Zone::fixed(0))
+            .expect("slices");
         assert_eq!(slices.len(), 4, "{slices:?}");
         let counted = slices
             .into_iter()

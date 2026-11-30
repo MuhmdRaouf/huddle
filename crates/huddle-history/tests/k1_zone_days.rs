@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use huddle_history::{GroupBy, Range};
+use huddle_history::{GroupBy, Range, Zone};
 use huddle_testkit::temp_home::TempHome;
 
 const HOUR: u64 = 3_600_000;
@@ -70,4 +70,34 @@ fn k1_zone_buckets_are_unique_aligned_and_complete_across_slices() {
         );
         assert_eq!(buckets.iter().map(|b| b.n).sum::<u64>(), 40 * 24 / 7);
     }
+}
+
+/// 2026-01-15 22:30 UTC: 23:30 on 15 January in Berlin (+60 in winter, +120 from
+/// 2026-03-29 01:00 UTC). With the zone's changes, the row keeps its own calendar day.
+#[test]
+fn s43_a_winter_row_keeps_its_own_calendar_day_across_a_zone_change() {
+    let home = TempHome::new();
+    let mut history = open(&home);
+    let at = 1_768_516_200_000;
+    let spring = 1_774_746_000_000;
+    history.insert(&[row(at, "m")]).expect("insert");
+    let range = Range {
+        from_ms: at - DAY,
+        to_ms: at + DAY,
+    };
+    let berlin = Zone::changes(&[(at - DAY, 60), (spring, 120)]).expect("zone");
+    let day_of = |zone: Zone| -> Vec<String> {
+        history
+            .totals_in(range, GroupBy::Day, zone)
+            .expect("totals")
+            .into_iter()
+            .map(|t| t.key)
+            .collect()
+    };
+    assert_eq!(day_of(berlin), ["2026-01-15"]);
+    assert_eq!(
+        day_of(Zone::fixed(120)),
+        ["2026-01-16"],
+        "one summer offset moves it"
+    );
 }
