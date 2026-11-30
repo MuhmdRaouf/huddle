@@ -176,6 +176,35 @@ fn t2_install_leaves_toml_ledgers_and_uninstall_restores_the_bytes() {
     assert!(!state.join("settings-ledger.toml").exists());
 }
 
+/// A router moved to its own port by `HUDDLE_ROUTER_PORT`, and settings that already named a
+/// huddle router on that port before the install: uninstall drops that address rather than put
+/// it back, since that router is stopped.
+#[test]
+fn c03_uninstall_on_a_moved_port_drops_an_old_address_on_that_port() {
+    let home = TempHome::new();
+    let port = free_port();
+    let _stop = StopOnDrop(&home, port);
+    let claude_dir = home.root().join(".claude");
+    fs::create_dir_all(&claude_dir).expect("mkdir");
+    let settings = claude_dir.join("settings.json");
+    let original = format!("{{\"env\":{{\"HTTPS_PROXY\":\"http://127.0.0.1:{port}\"}}}}");
+    fs::write(&settings, original).expect("write");
+    let moved = [("HUDDLE_ROUTER_PORT", port.to_string())];
+
+    let install = huddle_with(&home, port, &moved, &["setup", "--install"]);
+    assert_eq!(
+        install.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let out = huddle_with(&home, port, &moved, &["uninstall"]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let after = fs::read_to_string(&settings).expect("read");
+    assert!(!after.contains("HTTPS_PROXY"), "{after}");
+}
+
 #[test]
 fn k4_uninstall_removes_only_its_own_link() {
     let own = TempHome::new();

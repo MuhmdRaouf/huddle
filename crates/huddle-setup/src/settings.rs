@@ -192,9 +192,9 @@ fn remove_file_if_there(path: &Path) -> Result<(), SettingsError> {
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(50);
 
-/// `settings.lock` in the state dir (0644, like every state file): huddle's commands that edit settings.json take turns on it,
-/// so a write never lands between another's compare and rename. The lock lives in huddle's own
-/// folder, never beside the user's settings.json.
+/// `settings.lock` in the state dir (0644, like every state file): huddle's commands that edit
+/// settings.json take turns on it, so a write never lands between another's compare and rename.
+/// The lock lives in huddle's own folder, never beside the user's settings.json.
 pub fn settings_lock_path(paths: &Paths) -> PathBuf {
     paths.state_dir.join("settings.lock")
 }
@@ -511,7 +511,7 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// Writes `bytes` to `path` with `mode` through `huddle_config::atomic::write_atomic`: a fresh
 /// temp file opened 0600, renamed over the target. A symlinked path is written through its
-/// target. A missing parent is created as before, with the default mode.
+/// target. A missing parent is created with the default mode.
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), SettingsError> {
     let real = canonical(path);
     if let Some(parent) = real.parent() {

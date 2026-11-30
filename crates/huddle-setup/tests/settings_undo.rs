@@ -70,6 +70,79 @@ fn undo_with_no_ledger_reports_nothing() {
     assert_eq!(undo(&paths).expect("undo"), UndoOutcome::Nothing);
 }
 
+/// An undo with nothing set up writes nothing: not even huddle's state folder.
+#[test]
+fn c03_an_undo_with_nothing_set_up_creates_no_state_folder() {
+    let (_home, paths, _target) = fixture();
+    assert!(!paths.state_dir.exists());
+    assert_eq!(undo(&paths).expect("undo"), UndoOutcome::Nothing);
+    assert!(!paths.state_dir.exists(), "undo created the state folder");
+}
+
+/// A provider remove with nothing set up writes nothing: not even huddle's state folder.
+#[test]
+fn c03_a_remove_with_nothing_set_up_creates_no_state_folder() {
+    let (_home, paths, _target) = fixture();
+    let kimi = provider_by_id("kimi").expect("kimi");
+    assert!(!paths.state_dir.exists());
+    assert_eq!(
+        remove(&paths, kimi).expect("remove"),
+        RemoveOutcome::Nothing
+    );
+    assert!(!paths.state_dir.exists(), "remove created the state folder");
+}
+
+/// Locks a folder at mode 000 and gives it back 0755 when dropped, so the temp home can be
+/// cleaned up even when an assertion fails.
+struct Unreadable<'a>(&'a std::path::Path);
+
+impl<'a> Unreadable<'a> {
+    /// `None` when the mode does not stop access (root ignores it): the caller skips.
+    fn lock(dir: &'a std::path::Path) -> Option<Self> {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let guard = Unreadable(dir);
+        if fs::read_dir(dir).is_ok() {
+            eprintln!("skipped: mode 000 does not stop access here (running as root)");
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+impl Drop for Unreadable<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// An install ledger behind a state folder huddle cannot read is not "nothing set up": undo
+/// stops with an error, so settings.json is never left patched with nothing reported.
+#[test]
+fn c03_an_undo_behind_an_unreadable_state_folder_is_an_error() {
+    let (_home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let Some(_unreadable) = Unreadable::lock(&paths.state_dir) else {
+        return;
+    };
+
+    let outcome = undo(&paths);
+    assert!(outcome.is_err(), "{outcome:?}");
+}
+
+/// A provider ledger behind a state folder huddle cannot read: remove stops with an error.
+#[test]
+fn c03_a_remove_behind_an_unreadable_state_folder_is_an_error() {
+    let (_home, paths, _target) = fixture();
+    let zai = provider_by_id("zai").expect("zai");
+    apply(&paths, zai).expect("apply");
+    let Some(_unreadable) = Unreadable::lock(&paths.state_dir) else {
+        return;
+    };
+
+    let outcome = remove(&paths, zai);
+    assert!(outcome.is_err(), "{outcome:?}");
+}
+
 #[test]
 fn a_user_edit_after_the_patch_stays_and_huddles_keys_go() {
     let (_home, paths, target) = fixture();
@@ -419,6 +492,28 @@ fn s70_a_failed_ledger_write_leaves_the_patch_undoable() {
     assert!(!backup_path(&paths).exists());
 }
 
+/// A crash between the ledger write and the settings write leaves the ledger as the patch wrote
+/// it and settings.json still the original bytes: undo gives those bytes back.
+#[test]
+fn c03_a_crash_after_the_ledger_write_undoes_to_the_original() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(&settings, ODD_FORMAT).expect("write");
+
+    apply_proxy(&paths, &target).expect("patch");
+    assert!(ledger_path(&paths).exists());
+    fs::write(&settings, ODD_FORMAT).expect("the settings write never happened");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    assert_eq!(fs::read_to_string(&settings).expect("read"), ODD_FORMAT);
+    assert!(!ledger_path(&paths).exists());
+    assert!(!backup_path(&paths).exists());
+}
+
 /// The pristine copy holds the user's settings, tokens included. It is written through a fresh
 /// temp file opened 0600: a file or link already sitting at a temp name never receives it.
 #[test]
@@ -481,6 +576,77 @@ fn s77_undo_empties_a_created_file_behind_a_link() {
     assert!(meta.file_type().is_symlink());
     assert_eq!(fs::read_link(&settings).expect("link"), real);
     assert_eq!(fs::read_to_string(&real).expect("target"), "{}\n");
+}
+
+/// A relative link into the dotfiles folder stays the same relative link after undo.
+#[test]
+fn c03_a_relative_link_stays_a_relative_link() {
+    let (home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let settings = settings_path(&paths);
+    let real = home.root().join("dotfiles").join("claude-settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    fs::rename(&settings, &real).expect("move");
+    let relative = std::path::Path::new("../dotfiles/claude-settings.json");
+    std::os::unix::fs::symlink(relative, &settings).expect("link");
+    assert_eq!(
+        fs::canonicalize(&settings).expect("resolve"),
+        fs::canonicalize(&real).expect("resolve")
+    );
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    let meta = fs::symlink_metadata(&settings).expect("the link is gone");
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(fs::read_link(&settings).expect("link"), relative);
+    assert_eq!(fs::read_to_string(&real).expect("target"), "{}\n");
+}
+
+/// settings.json links to a link, which links to the file: both links stay as they were.
+#[test]
+fn c03_a_chain_of_two_links_stays_a_chain() {
+    let (home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let real = s77_move_behind_a_link(&home, &paths);
+    let settings = settings_path(&paths);
+    let middle = home.root().join("dotfiles").join("current-settings.json");
+    std::os::unix::fs::symlink(&real, &middle).expect("middle link");
+    fs::remove_file(&settings).expect("unlink");
+    std::os::unix::fs::symlink(&middle, &settings).expect("outer link");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    for (link, points_to) in [(&settings, &middle), (&middle, &real)] {
+        let meta = fs::symlink_metadata(link).expect("a link is gone");
+        assert!(meta.file_type().is_symlink(), "{}", link.display());
+        assert_eq!(&fs::read_link(link).expect("link"), points_to);
+    }
+    assert_eq!(fs::read_to_string(&real).expect("target"), "{}\n");
+}
+
+/// A link target the user keeps at 0644 is still 0644 after undo writes through it.
+#[test]
+fn c03_a_target_at_0644_keeps_0644() {
+    let (home, paths, target) = fixture();
+    apply_proxy(&paths, &target).expect("patch");
+    let real = s77_move_behind_a_link(&home, &paths);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: true }
+    );
+    let settings = settings_path(&paths);
+    let meta = fs::symlink_metadata(&settings).expect("the link is gone");
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(fs::read_link(&settings).expect("link"), real);
+    assert_eq!(fs::read_to_string(&real).expect("target"), "{}\n");
+    let mode = fs::metadata(&real).expect("target").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
 }
 
 /// The same file with a key the user added after the install: the key stays, huddle's go.

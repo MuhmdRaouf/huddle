@@ -213,3 +213,49 @@ fn s73_session_start_skips_a_held_settings_lock() {
     );
     wait_running(&home, port);
 }
+
+/// The session start that skipped a held settings lock left the rows out; the next session start,
+/// once the lock is released, writes them.
+#[test]
+fn c03_a_session_start_after_the_lock_is_released_writes_the_rows() {
+    let home = TempHome::new();
+    let port = free_port();
+    let _stop = StopOnDrop(&home, port);
+    set_up_state(&home);
+    let lock =
+        fs::File::create(home.root().join(".local/state/huddle/settings.lock")).expect("lock file");
+    lock.lock().expect("hold the lock");
+
+    let held = huddle(
+        &home,
+        port,
+        Some("abcdefghijklmnop"),
+        &["hook", "session-start"],
+    );
+    lock.unlock().expect("release");
+    assert_eq!(held.status.code(), Some(0));
+    assert!(
+        !home.root().join(".claude/settings.json").exists(),
+        "settings.json was written while the lock was held"
+    );
+    wait_running(&home, port);
+
+    let out = huddle(
+        &home,
+        port,
+        Some("abcdefghijklmnop"),
+        &["hook", "session-start"],
+    );
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    wait_running(&home, port);
+    let doc = settings(&home);
+    let options = doc["modelPicker"]["options"].as_array().expect("options");
+    assert!(options.iter().any(|o| o["model"] == "glm-5.4"), "{doc}");
+}

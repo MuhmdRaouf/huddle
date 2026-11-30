@@ -619,7 +619,13 @@ pub enum RemoveOutcome {
 /// Takes the provider's entries back out of Claude Code's settings.json, the ledger's way: a
 /// file nothing else touched comes back byte for byte, a file something else changed keeps its
 /// new shape and loses only this provider's entries. The ledger and the backup go with them.
+/// When the provider's ledger is not found (not merely unreadable) it returns
+/// [`RemoveOutcome::Nothing`] without taking the settings lock, so it creates no state folder;
+/// otherwise the ledger is read again under it.
 pub fn remove(paths: &Paths, provider: &'static Provider) -> Result<RemoveOutcome, SettingsError> {
+    if matches!(ledger_path(paths, provider.id).try_exists(), Ok(false)) {
+        return Ok(RemoveOutcome::Nothing);
+    }
     let _lock = crate::settings::lock_settings(paths)?;
     let Some(ledger) = read_ledger(&ledger_path(paths, provider.id))? else {
         return Ok(RemoveOutcome::Nothing);

@@ -19,7 +19,7 @@ use crate::ledger_file;
 use crate::model_entries::equals_pristine;
 use crate::settings::{
     Ledger, SettingsError, backup_path, drop_pristine, ledger_path, load_doc, lock_settings,
-    pristine_doc, settings_path, sha256_hex, write_doc,
+    pristine_doc, pristine_path, settings_path, sha256_hex, write_doc,
 };
 
 /// What one `undo` did.
@@ -38,8 +38,16 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
 }
 
 /// [`undo`] for a router configured on `router_port`: an address of a huddle router on that port
-/// or the default one is never written back.
+/// or the default one is never written back. When neither the ledger nor the pristine copy is
+/// found (not found, not merely unreadable) there is nothing to undo: it returns
+/// [`UndoOutcome::Nothing`] without taking the settings lock, so it creates no state folder.
+/// Otherwise the ledger is read again under the lock.
 pub fn undo_for_port(paths: &Paths, router_port: u16) -> Result<UndoOutcome, SettingsError> {
+    if matches!(ledger_path(paths).try_exists(), Ok(false))
+        && matches!(pristine_path(paths).try_exists(), Ok(false))
+    {
+        return Ok(UndoOutcome::Nothing);
+    }
     let _lock = lock_settings(paths)?;
     let Some(ledger) = read_ledger(&ledger_path(paths))? else {
         drop_pristine(paths)?;
