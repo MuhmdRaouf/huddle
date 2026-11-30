@@ -7505,13 +7505,12 @@ fn p6_the_drawer_counts_models_in_model_out_of_the_list() {
 }
 
 #[test]
-fn s86_the_page_says_when_history_is_not_pruned() {
+fn c06_the_page_keeps_every_row_in_view_while_config_toml_holds_the_prune() {
+    assert!(!PAGE.contains("not_pruning"), "the router never answers it");
     assert!(
-        PAGE.contains("not_pruning"),
-        "the page never reads not_pruning"
+        !PAGE.contains("History is not being pruned"),
+        "the banner says it"
     );
-    assert!(
-        PAGE.contains("History is not being pruned"),
-        "the page has no line saying history is not being pruned"
-    );
+    assert!(PAGE.contains("if(d.config_fault){HIST.keep=Infinity}"));
+    assert!(PAGE.contains("const earliest=()=>HIST.keep===Infinity?0:"));
 }

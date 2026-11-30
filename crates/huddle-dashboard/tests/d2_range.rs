@@ -156,22 +156,22 @@ fn d2_meta_view_tells_the_page_how_much_history_is_kept() {
 }
 
 #[test]
-fn s86_while_pruning_is_skipped_the_meta_says_why_and_no_window_is_cut() {
-    let cause = "config.toml cannot be read or does not parse";
-    let not_pruning = Retention::NotPruning(cause);
+fn s86_while_config_toml_holds_the_prune_the_meta_says_so_and_no_window_is_cut() {
+    let held = Retention::ConfigFault;
     let (_home, history) = history(&[row(NOW - 150 * DAY), row(NOW - HOUR)]);
 
-    let meta = parse("view=meta", NOW, not_pruning).expect("parses");
+    let meta = parse("view=meta", NOW, held).expect("parses");
     for got in [
         answer(&history, &meta, &BTreeMap::new()).expect("answers"),
         empty_answer(&meta),
     ] {
-        assert_eq!(got["not_pruning"], cause, "{got}");
+        assert_eq!(got["config_fault"], true, "{got}");
+        assert!(got.get("not_pruning").is_none(), "{got}");
         assert!(got["keep_days"].is_null(), "{got}");
     }
 
     let query = format!("view=buckets&from={}&to={}", NOW - 160 * DAY, NOW);
-    let parsed = parse(&query, NOW, not_pruning).expect("parses");
+    let parsed = parse(&query, NOW, held).expect("parses");
     let long = answer(&history, &parsed, &BTreeMap::new()).expect("answers");
     assert!(long.get("clamped_from_ms").is_none(), "{long}");
     assert_eq!(ms(&long, "from_ms"), NOW - 160 * DAY);

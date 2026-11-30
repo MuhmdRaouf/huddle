@@ -52,7 +52,6 @@ pub struct Facts<'a> {
     pub wiring: Wiring,
     /// The providers `providers.toml` enables, or why it could not be read.
     pub enabled: Result<Vec<String>, String>,
-    /// How many dashboard hosts `config.toml` lists, or why it could not be read.
     /// How many dashboard hosts config.toml lists, or why it lists none, with no text of the file.
     pub config_hosts: Result<usize, huddle_config::fault::Fault>,
     /// Whether each provider holds a key. Yes or no only.

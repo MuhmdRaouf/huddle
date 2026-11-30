@@ -40,5 +40,5 @@ fn s91_the_banner_shows_each_sentence_as_text() {
 fn s91_every_page_has_the_banner_and_the_history_note_skips_a_config_fault() {
     assert!(PAGE.contains(r#"<div class="cfgban" id="cfgban" role="alert" hidden></div>"#));
     assert!(PAGE.contains("SNAP.config_faults"));
-    assert!(PAGE.contains("else if(d.config_fault){HIST.skip='';HIST.keep=Infinity}"));
+    assert!(PAGE.contains("if(d.config_fault){HIST.keep=Infinity}"));
 }

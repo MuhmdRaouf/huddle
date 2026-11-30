@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use huddle_config::env::Env;
-use huddle_config::fault::{self, FaultMode, check_providers};
+use huddle_config::fault::{self, check_providers};
 use huddle_config::paths::Paths;
 use huddle_procs::detached::{DetachError, DetachSpec, start_detached_pid};
 use huddle_procs::live::is_alive;
@@ -446,15 +446,23 @@ fn start_gated(
     let gated = mark.is_some();
     // A providers.toml that does not parse never stops a start: a router started on it serves
     // Claude models only until it parses. The line is the fault's sentence: the file and where
-    // the parser stopped, never its text, with the mode the started router's health answer
-    // names. A router that was already up may be handed over, so its sentence names no mode.
+    // the parser stopped, never its text, with the mode the answering router's health names.
     let fault = check_providers(&opts.paths.config_dir).err();
-    let with_fault = |line: String, mode: Option<FaultMode>| match &fault {
-        Some(fault) => format!("{line}\nhuddle-router: {}", fault.sentence(mode)),
+    let with_fault = |line: String, answer: &HealthAnswer| match &fault {
+        Some(fault) => {
+            let mode = answer.mode_of(fault::PROVIDERS_FILE);
+            format!("{line}\nhuddle-router: {}", fault.sentence(mode))
+        }
         None => line,
     };
     if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-        return updated_or_up(opts, &answer, by, gated).map(|line| with_fault(line, None));
+        let line = updated_or_up(opts, &answer, by, gated)?;
+        // A handover starts a new router; it names its own mode. Asked only for a broken file.
+        let now = fault
+            .as_ref()
+            .and_then(|_| health(opts.port, HEALTH_WAIT))
+            .unwrap_or(answer);
+        return Ok(with_fault(line, &now));
     }
     // A held router lock means a daemon is up or coming up: wait for its answer, spawn nothing.
     let router_lock = lock_path(opts.paths);
@@ -477,9 +485,7 @@ fn start_gated(
     let deadline = Instant::now() + opts.budget;
     loop {
         if let Some(answer) = health(opts.port, HEALTH_WAIT) {
-            // The router that answers names how it took the file.
-            let mode = answer.mode_of(fault::PROVIDERS_FILE);
-            return Ok(with_fault(up_line(opts.port, &answer), mode));
+            return Ok(with_fault(up_line(opts.port, &answer), &answer));
         }
         // A daemon that lost the lock to a concurrent start exits while the winner comes up: the
         // exit is an error only when nobody holds the lock.

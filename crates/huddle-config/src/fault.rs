@@ -566,6 +566,25 @@ mod tests {
         assert!(check_all(&dir.join("missing.toml"), &dir.join("nowhere")).is_empty());
     }
 
+    /// Every config.toml an older huddle wrote, word for word: `DEFAULT_CONFIG` of each release
+    /// and what `capture on` and the host words wrote into it.
+    const OLDER_CONFIGS: [&str; 7] = [
+        // v0.0.3 and v0.0.4: add-dashboard-host and remove-dashboard-host rewrote the whole file.
+        "# Managed by huddle: huddle add-dashboard-host / remove-dashboard-host rewrite this file.\n[dashboard]\nhosts = []\n",
+        // The same, with a host listed.
+        "# Managed by huddle: huddle add-dashboard-host / remove-dashboard-host rewrite this file.\n[dashboard]\nhosts = [\"huddle.example\"]\n",
+        // v0.0.5 to v0.0.9: DEFAULT_CONFIG.
+        "# huddle settings. A missing line means its default.\n\n[dashboard]\n# Names besides the loopback that may reach the dashboard's read-only paths,\n# such as \"huddle.example\". huddle add-dashboard-host and remove-dashboard-host edit this list.\nhosts = []\n\n[history]\n# Days of request history to keep.\nkeep_days = 90\n",
+        // v0.0.5 to v0.0.11: the host words edit `hosts` in place.
+        "# huddle settings. A missing line means its default.\n\n[dashboard]\n# Names besides the loopback that may reach the dashboard's read-only paths,\n# such as \"huddle.example\". huddle add-dashboard-host and remove-dashboard-host edit this list.\nhosts = [\"huddle.example\"]\n\n[history]\n# Days of request history to keep.\nkeep_days = 90\n",
+        // v0.0.10 and v0.0.11: DEFAULT_CONFIG.
+        "# huddle settings. A missing line means its default.\n\n[dashboard]\n# Names besides the loopback that may reach the dashboard's read-only paths,\n# such as \"huddle.example\". huddle add-dashboard-host and remove-dashboard-host edit this list.\nhosts = []\n\n[history]\n# Days of request history to keep.\nkeep_days = 90\n\n[router]\n# Speak HTTP/2 to the Anthropic API when it offers it; false keeps HTTP/1.1.\n# Read when the router starts.\nhttp2 = true\n\n[capture]\n# Store each request's text for the dashboard. huddle capture on and off edit this line.\nenabled = false\n# Days to keep stored text.\nkeep_days = 7\n# Megabytes of stored text to keep.\nmax_mb = 2048\n",
+        // v0.0.10 and v0.0.11: capture on edits `enabled` in place.
+        "# huddle settings. A missing line means its default.\n\n[dashboard]\n# Names besides the loopback that may reach the dashboard's read-only paths,\n# such as \"huddle.example\". huddle add-dashboard-host and remove-dashboard-host edit this list.\nhosts = []\n\n[history]\n# Days of request history to keep.\nkeep_days = 90\n\n[router]\n# Speak HTTP/2 to the Anthropic API when it offers it; false keeps HTTP/1.1.\n# Read when the router starts.\nhttp2 = true\n\n[capture]\n# Store each request's text for the dashboard. huddle capture on and off edit this line.\nenabled = true\n# Days to keep stored text.\nkeep_days = 7\n# Megabytes of stored text to keep.\nmax_mb = 2048\n",
+        // v0.0.10 and v0.0.11: capture on over a v0.0.5 to v0.0.9 file appends the table.
+        "# huddle settings. A missing line means its default.\n\n[dashboard]\n# Names besides the loopback that may reach the dashboard's read-only paths,\n# such as \"huddle.example\". huddle add-dashboard-host and remove-dashboard-host edit this list.\nhosts = []\n\n[history]\n# Days of request history to keep.\nkeep_days = 90\n[capture]\nenabled = true\n",
+    ];
+
     #[test]
     fn s92_every_default_config_is_no_fault() {
         let home = TempHome::new();
@@ -580,6 +599,9 @@ mod tests {
             "# only a comment\n\n# and another\n",
             "[dashboard]\n[history]\n[router]\n[capture]\n",
         ] {
+            assert_eq!(fault_of(text), Ok(()), "{text}");
+        }
+        for text in OLDER_CONFIGS {
             assert_eq!(fault_of(text), Ok(()), "{text}");
         }
     }

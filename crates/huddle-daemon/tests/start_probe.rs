@@ -464,3 +464,46 @@ fn b2_a_start_that_loses_the_lock_waits_for_the_winner() {
     );
     assert!(started.elapsed() >= Duration::from_millis(1500));
 }
+
+#[test]
+fn c06_router_start_on_a_running_router_names_the_mode() {
+    let home = TempHome::new();
+    let paths = paths(&home);
+    fs::create_dir_all(&paths.config_dir).expect("mkdir");
+    fs::write(
+        paths.config_dir.join("providers.toml"),
+        "providers = [\"zai\"\nFAKE-TOKEN-0000 = = 1\n",
+    )
+    .expect("write");
+    let marker = home.root().join("spawned");
+    let script = write_script(&home, &format!("touch '{}'", marker.display()));
+    let env = home_env(&home);
+    // A router that runs and says it keeps the lanes of its last good read.
+    let port = fake_daemon(
+        "{\"ok\":true,\"name\":\"huddle-router\",\"providers\":[\"zai\"],\"components\":[],\"config_faults\":[{\"file\":\"providers.toml\",\"mode\":\"last_good\"}]}",
+        "200 OK",
+    );
+    let line = start(&StartOptions {
+        env: &env,
+        paths: &paths,
+        port,
+        executable: script,
+        budget: DEFAULT_BUDGET,
+        update_wait: UPDATE_WAIT,
+    })
+    .expect("start");
+    let lines: Vec<&str> = line.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("huddle-router: http://127.0.0.1:{port} (zai)")
+    );
+    assert!(
+        lines[1].starts_with("huddle-router: providers.toml does not parse (line 2, column ")
+            && lines[1].ends_with(
+                ": fix it. Until then the running router keeps its last good provider lanes."
+            ),
+        "{line}"
+    );
+    assert!(!line.contains("FAKE-TOKEN-0000"), "{line}");
+    assert!(!marker.exists(), "a running router is not started over");
+}
