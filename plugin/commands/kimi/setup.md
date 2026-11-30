@@ -1,5 +1,6 @@
 ---
 description: Set Kimi up: key, huddle-router lane, Kimi in /model
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

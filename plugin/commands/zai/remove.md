@@ -1,5 +1,6 @@
 ---
 description: Turn zai off: its models out of /model, its agents deleted, huddle-router stops routing this provider, stored key removed
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

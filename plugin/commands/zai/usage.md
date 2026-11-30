@@ -1,5 +1,6 @@
 ---
 description: Z.ai GLM tokens and cost
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

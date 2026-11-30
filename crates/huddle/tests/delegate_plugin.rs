@@ -71,3 +71,41 @@ fn the_delegate_skill_says_how_to_accept_or_return() {
     assert!(text.contains("result <id> --return"));
     assert!(text.contains("Never turn a failed or incomplete job into your own implementation"));
 }
+
+/// Every command file under `plugin/commands/`, as a path relative to `plugin/`.
+fn command_files() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugin");
+    let mut found = Vec::new();
+    let mut dirs = vec![root.join("commands")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read commands") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                let rel = path.strip_prefix(&root).expect("under plugin");
+                found.push(rel.display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Only the user starts a huddle command: a prompt injection cannot make Claude run setup,
+/// update or a provider's remove. `run` stays open to Claude: delegation is its purpose.
+#[test]
+fn s51_every_command_but_run_is_user_only() {
+    let files = command_files();
+    assert!(files.len() > 20, "{files:?}");
+    let open: Vec<&String> = files
+        .iter()
+        .filter(|file| file.as_str() != "commands/run.md")
+        .filter(|file| !front_matter(&plugin(file)).contains("disable-model-invocation: true"))
+        .collect();
+    assert!(
+        open.is_empty(),
+        "Claude can invoke these by itself: {open:?}"
+    );
+    assert!(!front_matter(&plugin("commands/run.md")).contains("disable-model-invocation"));
+}

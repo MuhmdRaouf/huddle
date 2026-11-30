@@ -1,5 +1,6 @@
 ---
 description: Update the huddle binary to the latest published release
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

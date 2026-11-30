@@ -1,5 +1,6 @@
 ---
 description: Set MiniMax up: key, huddle-router lane, MiniMax in /model
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

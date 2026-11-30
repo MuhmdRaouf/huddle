@@ -1,6 +1,7 @@
 ---
 description: Set huddle up, or show whether one coding CLI is ready
 argument-hint: "[harness]"
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

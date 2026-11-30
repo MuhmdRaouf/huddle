@@ -1,5 +1,6 @@
 ---
 description: Set Qwen up: key, huddle-router lane, Qwen in /model
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

@@ -1,5 +1,6 @@
 ---
 description: DeepSeek tokens and cost
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 

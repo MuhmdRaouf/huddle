@@ -402,6 +402,8 @@ in; the error is in `router.log` and in `huddle router status`.
 
 Slash commands in Claude Code. `<p>` is `zai`, `kimi`, `deepseek`, `minimax` or `qwen`.
 
+Each one runs only when you type it, except `/huddle:run`, which Claude may also run to delegate a task.
+
 | Command | What it does |
 |---|---|
 | `/huddle:setup [harness]` | Install the binary and wire Claude Code to the router; with a harness, show whether that CLI is ready |

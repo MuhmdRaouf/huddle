@@ -1,5 +1,6 @@
 ---
 description: Set DeepSeek up: key, huddle-router lane, DeepSeek in /model
+disable-model-invocation: true
 allowed-tools: Bash(sh:*)
 ---
 
