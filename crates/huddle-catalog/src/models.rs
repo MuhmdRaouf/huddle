@@ -20,6 +20,24 @@ pub fn base_id(id: &str) -> &str {
     id.strip_suffix("[1m]").unwrap_or(id)
 }
 
+/// The longest id huddle shows or writes.
+pub const MAX_PLAIN_ID_BYTES: usize = 96;
+
+/// Whether an id is plain enough to show, store and name a file by: at most 96 bytes, and the id
+/// without one trailing `[1m]` is 1 or more bytes of `A-Z a-z 0-9 . _ -` that does not start with
+/// a dot and holds no `..`. Every id from a provider's listing, `add`, `set`, the dashboard's
+/// pick and models.toml passes this before it is shown or written.
+pub fn plain_id(id: &str) -> bool {
+    let base = base_id(id);
+    id.len() <= MAX_PLAIN_ID_BYTES
+        && !base.is_empty()
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !base.starts_with('.')
+        && !base.contains("..")
+}
+
 /// Whether one of the provider's lane prefixes starts the id.
 pub fn claims(provider: &Provider, id: &str) -> bool {
     let id = base_id(id);
@@ -90,48 +108,15 @@ pub fn is_known(provider: &Provider, id: &str) -> bool {
     provider.builtin.iter().any(|m| m.id == base)
 }
 
-/// The ids a model list shows, without `[1m]`, each once: the provider's live ids (`None` when
-/// the listing failed: the built-in list) that huddle knows or that are picked or written in
-/// `/model`, in list order; then each picked id, then each written id the lane claims, that the
-/// list lacks.
-pub fn shown_ids(
-    provider: &Provider,
-    live: Option<&[String]>,
-    picked: &[String],
-    written: &[String],
-) -> Vec<String> {
-    let built_in: Vec<&str> = provider.builtin.iter().map(|m| m.id).collect();
-    let listed: Vec<&str> = match live {
-        Some(ids) => ids.iter().map(|id| base_id(id)).collect(),
-        None => built_in,
-    };
-    let held: Vec<&str> = picked
-        .iter()
-        .chain(written)
-        .filter(|id| claims(provider, id))
-        .map(|id| base_id(id))
-        .collect();
-    let mut out: Vec<String> = Vec::new();
-    let shown = listed
-        .iter()
-        .filter(|id| is_known(provider, id) || held.contains(id));
-    for id in shown.chain(held.iter()) {
-        if out.iter().all(|kept| kept != id) {
-            out.push((*id).to_owned());
-        }
-    }
-    out
-}
-
 /// The models to offer: the newest built-in one when nothing is chosen, else each chosen id the
-/// lane claims, in order, once.
+/// lane claims that is plain, in order, once.
 pub fn models_for(provider: &Provider, chosen: Option<&[String]>) -> Vec<ModelInfo> {
     let Some(chosen) = chosen else {
         return newest(provider).map(from_ref).into_iter().collect();
     };
     let mut out: Vec<ModelInfo> = Vec::new();
     for id in chosen {
-        if !claims(provider, id) {
+        if !claims(provider, id) || !plain_id(id) {
             continue;
         }
         let info = info_of(provider, id);

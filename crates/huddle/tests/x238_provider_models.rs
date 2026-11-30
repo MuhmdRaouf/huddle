@@ -70,17 +70,13 @@ fn x238_models_lists_the_live_list() {
         stdout.contains("list: live from Moonshot Kimi\n"),
         "{stdout}"
     );
-    assert!(
-        !stdout.contains("kimi-k9"),
-        "an id huddle does not know: {stdout}"
-    );
-    assert!(
-        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("kimi-"), "no id: {stdout}");
+    assert!(stdout.contains("[x] Kimi K3.1 Pro\n"), "{stdout}");
+    assert!(stdout.contains("[ ] Kimi K9  new\n"), "{stdout}");
     assert!(!stdout.contains("moonshot"), "{stdout}");
     assert!(
-        stdout.contains("pick: huddle provider kimi models add <id>\nopen in your browser: "),
+        stdout
+            .contains("pick: huddle provider kimi models add \"Kimi K9\"\nopen in your browser: "),
         "{stdout}"
     );
     let asked = fake.requests();
@@ -99,11 +95,8 @@ fn x238_a_dead_upstream_lists_built_in() {
         stdout.contains("list: built-in (the live list is unknown)\n"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("[ ] kimi-k2.6  Kimi K2.6\n"), "{stdout}");
+    assert!(stdout.contains("[x] Kimi K3.1 Pro\n"), "{stdout}");
+    assert!(stdout.contains("[ ] Kimi K2.6\n"), "{stdout}");
 }
 
 #[test]
@@ -146,9 +139,12 @@ fn x238_add_puts_the_model_in_settings_and_agents() {
         &dead_url(),
     );
     assert_eq!(refused.status.code(), Some(1));
-    assert_eq!(
-        text(&refused.stderr),
-        "id 1 is not a Moonshot Kimi model id (ids start with kimi-)\n"
+    let line = text(&refused.stderr);
+    assert!(
+        line.starts_with("model 1 is not a Moonshot Kimi model huddle lists; the names are: ")
+            && line.contains("Kimi K3")
+            && !line.contains("glm"),
+        "{line}"
     );
     assert_eq!(
         chosen(&home),
@@ -163,9 +159,11 @@ fn x238_add_puts_the_model_in_settings_and_agents() {
             &dead_url(),
         );
         assert_eq!(refused.status.code(), Some(1), "{bad}");
-        assert_eq!(
-            text(&refused.stderr),
-            "id 2 is not a Moonshot Kimi model id (ids start with kimi-)\n"
+        let line = text(&refused.stderr);
+        assert!(
+            line.starts_with("model 2 is not a Moonshot Kimi model huddle lists; the names are: ")
+                && !line.contains(bad),
+            "{line}"
         );
         assert!(text(&refused.stdout).is_empty(), "{bad}");
     }
@@ -196,10 +194,7 @@ fn x238_remove_the_last_leaves_none() {
     assert!(!json.contains("kimi-"), "{json}");
     let listing = huddle(&home, &["provider", "kimi", "models"], &dead_url());
     let listed = text(&listing.stdout);
-    assert!(
-        listed.contains("[ ] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
-        "{listed}"
-    );
+    assert!(listed.contains("[ ] Kimi K3.1 Pro\n"), "{listed}");
     assert!(!listed.contains("[x]"), "{listed}");
 }
 

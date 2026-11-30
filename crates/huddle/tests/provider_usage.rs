@@ -188,3 +188,15 @@ fn x142_the_cli_costs_a_cached_row_like_the_usage_tool() {
         "{text}"
     );
 }
+
+#[test]
+fn q4_usage_still_shows_the_cost_the_model_lists_leave_out() {
+    let home = TempHome::new();
+    store(&home, &[row("zai", "glm-5.3", now(), Some(10_000), 9_000)]);
+    let text = usage(&home, "zai");
+    assert!(
+        text.contains("Est. cost: today $0.0042 \u{b7} 7 days $0.0042 \u{b7} 30 days $0.0042"),
+        "{text}"
+    );
+    assert!(text.contains("EST COST"), "{text}");
+}

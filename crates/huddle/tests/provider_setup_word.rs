@@ -94,10 +94,7 @@ fn setup_with_a_key_enables_the_lane_and_serves_the_provider() {
     // Not ready because /huddle:setup never ran here; the lane and the router line are what this proves.
     assert_eq!(output.status.code(), Some(6), "{stdout}");
     assert!(stdout.contains("key: stored"), "{stdout}");
-    assert!(
-        stdout.contains("added GLM 5.4 (glm-5.4) to /model"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("added GLM 5.4 to /model"), "{stdout}");
     assert!(stdout.contains("huddle-router serves Z.ai GLM"), "{stdout}");
     assert!(stdout.contains("run /huddle:setup first"), "{stdout}");
     let providers =

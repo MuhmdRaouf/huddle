@@ -76,7 +76,7 @@ fn x239_every_provider_has_a_models_command() {
         assert!(head.contains("description:"), "{provider}");
         assert!(head.contains("allowed-tools: Bash(sh:*)"), "{provider}");
         assert!(
-            head.contains("argument-hint: '[add|remove|set <model id>...]'"),
+            head.contains("argument-hint: '[add|remove|set <model name or id>...]'"),
             "{provider}"
         );
         assert!(
@@ -121,6 +121,28 @@ fn q2_every_models_command_picks_in_the_dialog_and_never_opens_a_browser() {
             "{provider}"
         );
         assert!(!text.contains("--no-open"), "{provider}");
+    }
+}
+
+#[test]
+fn q4_every_models_command_shows_names_and_states_and_no_id_or_price() {
+    for provider in PROVIDERS {
+        let text = command_text(provider, "models");
+        for needed in [
+            "argument-hint: '[add|remove|set <model name or id>...]'",
+            "`state` (`known`, `new` or `kept`)",
+            "description is its state only",
+            "the new ones after them",
+            "never show an id or a price to the user",
+        ] {
+            assert!(
+                text.contains(needed),
+                "{provider} models must say {needed:?}"
+            );
+        }
+        for gone in ["`price`", "no price", "description is its `id`"] {
+            assert!(!text.contains(gone), "{provider} models says {gone:?}");
+        }
     }
 }
 

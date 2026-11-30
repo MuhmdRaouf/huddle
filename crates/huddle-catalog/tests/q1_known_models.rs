@@ -1,9 +1,11 @@
-//! Q1: a model list shows only the models huddle knows, out of the provider's live list, plus
-//! every picked or written id; a failed listing shows the built-in list.
+//! Q1: a model list shows the models huddle knows out of the provider's live list first, then the
+//! live ones it does not know (Q4), then every picked or written id; a failed listing shows the
+//! built-in list.
 
-use huddle_catalog::models::{is_known, shown_ids};
+use huddle_catalog::models::is_known;
 use huddle_catalog::prices::price_of;
 use huddle_catalog::providers::{Provider, provider_by_id};
+use huddle_catalog::shown::shown_list;
 
 fn provider(id: &str) -> &'static Provider {
     provider_by_id(id).expect("catalog provider")
@@ -15,12 +17,16 @@ fn strings(ids: &[&str]) -> Vec<String> {
 
 fn shown(p: &str, live: Option<&[&str]>, picked: &[&str], written: &[&str]) -> Vec<String> {
     let live = live.map(strings);
-    shown_ids(
+    shown_list(
         provider(p),
         live.as_deref(),
         &strings(picked),
         &strings(written),
     )
+    .rows
+    .into_iter()
+    .map(|row| row.id)
+    .collect()
 }
 
 const ZAI_LIVE: [&str; 13] = [
@@ -70,11 +76,10 @@ const SHAPES: [(&str, [&str; 3], &str); 5] = [
 ];
 
 #[test]
-fn q1_live_and_known_only() {
+fn q1_live_known_first_then_the_unknown_ones() {
     for (p, live, unknown) in SHAPES {
         let got = shown(p, Some(&live), &[], &[]);
-        assert_eq!(got, [live[0], live[2]], "{p}");
-        assert!(!got.iter().any(|id| id == unknown), "{p}");
+        assert_eq!(got, [live[0], live[2], unknown], "{p}");
     }
 }
 
@@ -82,14 +87,14 @@ fn q1_live_and_known_only() {
 fn q1_a_picked_or_written_unknown_id_shows() {
     for (p, live, unknown) in SHAPES {
         let picked = shown(p, Some(&live), &[unknown], &[]);
-        assert_eq!(picked, [live[0], unknown, live[2]], "{p} picked");
+        assert_eq!(picked, [live[0], live[2], unknown], "{p} picked");
         let written = shown(p, Some(&live), &[], &[unknown]);
-        assert_eq!(written, [live[0], unknown, live[2]], "{p} written");
+        assert_eq!(written, [live[0], live[2], unknown], "{p} written");
         let off_list = format!("{unknown}-gone");
         let both = shown(p, Some(&live), &[&off_list], &[&format!("{off_list}[1m]")]);
         assert_eq!(
             both,
-            [live[0], live[2], off_list.as_str()],
+            [live[0], live[2], unknown, off_list.as_str()],
             "{p} off the list"
         );
     }
@@ -139,6 +144,9 @@ fn q1_a_price_alone_does_not_make_a_model_known() {
     let (p, id) = ("minimax", "MiniMax-M2.7");
     assert!(price_of(id).is_some());
     assert!(!is_known(provider(p), id));
-    assert!(shown(p, Some(&[id]), &[], &[]).is_empty());
-    assert_eq!(shown(p, Some(&[id]), &[id], &[]), [id], "picked");
+    assert_eq!(
+        shown(p, None, &[], &[]).iter().filter(|s| *s == id).count(),
+        0
+    );
+    assert_eq!(shown(p, Some(&[id]), &[], &[]), [id], "live: shown as new");
 }

@@ -71,7 +71,8 @@ PAGES.providers={title:'Providers',after:()=>{loadProviders();provDeep()},body:(
 /* models:start */
 /* A provider's model list, read when its drawer opens. TEXT_GEN moves on every drawer open and close,
    so an answer that lands after either is dropped. It works on the loopback and through a configured dashboard host
-   alike. Ids, labels and errors reach the page through esc(). */
+   alike. A row shows the model's name and a "new" tag for a model huddle does not know yet; the id stays in the POST.
+   Names and errors reach the page through esc(). */
 let MP=null;
 /* how many of the provider's models are in /model, out of the models its list holds once that list is in */
 const inModel=x=>{const m=MP&&MP.id===x.id&&MP.g===TEXT_GEN&&MP.st==='ok'?arr(MP.d.models).length:0;return m?`${x.nModels} of ${m} in /model`:`${x.nModels} in /model`};
@@ -82,7 +83,8 @@ function loadPick(id){const g=TEXT_GEN,m={id,g,st:'loading'};MP=m;
 function modelsBlock(id){if(!MP||MP.id!==id||MP.g!==TEXT_GEN)loadPick(id);const m=MP,d=m.d;
  const body=m.st==='loading'?'<div class="allclear">loading…</div>':m.st==='error'?`<div class="mpm badc">${esc(m.err||'The list could not be loaded.')}</div>`:
   (d.source==='built-in'?'<div class="mpm">List unknown: showing the built-in list.</div>':'')+
-  `<div class="card list">${arr(d.models).map((x,i)=>`<label class="li mpk"><input type="checkbox" data-mpick="${i}"${x.picked?' checked':''}${m.busy?' disabled':''}><span class="grow"><span class="mono">${esc(x.id)}</span>${x.label?` <span class="muted">${esc(x.label)}</span>`:''}</span>${x.priced===false?noPrice:''}</label>`).join('')||`<div class="allclear">${ic('info')} No models listed</div>`}</div>`;
+  `<div class="card list">${arr(d.models).map((x,i)=>`<label class="li mpk"><input type="checkbox" data-mpick="${i}"${x.picked?' checked':''}${m.busy?' disabled':''}><span class="grow">${esc(x.name)}</span>${x.state==='new'?'<span class="tag acc">new</span>':''}</label>`).join('')||`<div class="allclear">${ic('info')} No models listed</div>`}</div>`+
+  (d.more_new>0?`<div class="mpm">${n0(d.more_new)} more new model${d.more_new===1?'':'s'} not shown.</div>`:'');
  return `<div><h4>Models</h4>${body}${m.msg?`<div class="mpm${m.bad?' badc':''}">${esc(m.msg)}</div>`:''}</div>`}
 /* a tick posts every ticked id in list order; any answer but 200 puts the boxes back */
 document.addEventListener('change',e=>{const c=e.target.closest&&e.target.closest('[data-mpick]'),m=MP;if(!c||!m||m.st!=='ok'||m.busy)return;

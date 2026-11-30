@@ -1,18 +1,21 @@
-//! `huddle provider <p> models [add|remove|set <id>...]`: lists the provider's models huddle
-//! knows (`shown_ids`) with the picked ones marked, and a picked one `/model` does not hold yet marked as such, and changes
-//! the pick in models.toml, then makes `/model` and the agent files follow it at once. The list is asked here, in the CLI process, never through the router.
+//! `huddle provider <p> models [add|remove|set <model>...]`: lists the provider's models
+//! (`shown_list`: the known ones, then new ones the provider lists and huddle does not know yet,
+//! then picked or written ones the list lacks) by name, with the picked ones marked, a new one
+//! marked `new` and a picked one `/model` does not hold yet marked as such, and changes the pick
+//! in models.toml, then makes `/model` and the agent files follow it at once. A model is named by
+//! its id or its neat name. The list is asked here, in the CLI process, never through the router.
 //! On a terminal the bare word is a checkbox list whose enter applies exactly like `set`; off a
 //! terminal (how `/huddle:<p>:models` runs it in Claude Code) it prints the list and the link to
 //! the dashboard's tick list for the provider, and opens nothing. `--open` opens that tick list in
 //! the browser; `--json` prints the shown rows for Claude's dialog.
-//! An id is never echoed: it may be a pasted key.
+//! What was typed is never echoed: it may be a pasted key.
 
 use std::io::Write;
 use std::sync::Arc;
 
-use huddle_catalog::models::{base_id, info_of, is_known, models_for, shown_ids};
-use huddle_catalog::prices::price_of;
+use huddle_catalog::models::{base_id, info_of, models_for};
 use huddle_catalog::providers::Provider;
+use huddle_catalog::shown::{RowKind, ShownList, ShownRow, Unresolved, resolve, shown_list};
 use huddle_config::env::Env;
 use huddle_config::models_file;
 use huddle_config::paths::{Paths, router_port};
@@ -102,21 +105,15 @@ fn link_line(url: &str) -> String {
     format!("open in your browser: {url}")
 }
 
-/// One shown model for Claude's dialog: `name` is the catalog's name for a known model and the
-/// id for any other, `written` is whether `/model` holds it, `price` is USD per 1M tokens.
+/// One shown model for Claude's dialog: `id` is what `set` takes, `name` is what a person reads,
+/// `state` is `known`, `new` or `kept`, `written` is whether `/model` holds it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 struct JsonRow {
     id: String,
     name: String,
+    state: &'static str,
     picked: bool,
     written: bool,
-    price: Option<JsonPrice>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-struct JsonPrice {
-    input: f64,
-    output: f64,
 }
 
 /// The shown rows as `--json` prints them. `written` is the model ids in `/model`, or `None`
@@ -126,12 +123,9 @@ fn json_rows(rows: &[ListRow], written: Option<&[String]>) -> Vec<JsonRow> {
         .map(|row| JsonRow {
             id: row.id.clone(),
             name: row.name.clone(),
+            state: row.kind.word(),
             picked: row.state != RowState::Unpicked,
             written: written.unwrap_or_default().contains(&row.claude_id),
-            price: price_of(&row.id).map(|price| JsonPrice {
-                input: price.input,
-                output: price.output,
-            }),
         })
         .collect()
 }
@@ -167,22 +161,33 @@ fn row_state(claude_id: &str, picked: bool, written: Option<&[String]>) -> RowSt
     }
 }
 
-/// The provider's list as the word shows it.
+/// The provider's list as the provider answered it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Listed {
     ids: Vec<String>,
     live: bool,
 }
 
-/// One model of the list: the id `set` takes, its `/model` id, its name (the id for a model
-/// huddle does not know), the text after the box, and where it stands.
+/// One model of the list: the id `set` takes, its `/model` id, the name a person reads, its
+/// neat name, the word that names it in a hint (the name, quoted, or the id when two rows share the name),
+/// where it comes from, the text after the box, and where it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ListRow {
     id: String,
     claude_id: String,
     name: String,
+    neat: String,
+    hint: String,
+    kind: RowKind,
     text: String,
     state: RowState,
+}
+
+/// The rows of the list and how many new models it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rows {
+    rows: Vec<ListRow>,
+    more_new: usize,
 }
 
 /// `terminal` is decided by the caller.
@@ -199,21 +204,15 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Te
         Err(error) => return fail(&format!("could not read the chosen models: {error}")),
     };
     if action == Action::List {
-        let listed = ask_list(provider, env, &paths);
-        let picked: Vec<String> = models_for(provider, current.as_deref())
-            .into_iter()
-            .map(|model| model.id)
-            .collect();
-        let written = written_ids(provider, &paths);
-        let rows = list_rows(provider, &listed, &picked, written.as_deref());
+        let (listed, written, rows) = the_list(provider, env, &paths, current.as_deref());
         let show = show(terminal, mode);
         if show == Show::Json {
-            return print_json(&json_rows(&rows, written.as_deref()));
+            return print_json(&json_rows(&rows.rows, written.as_deref()));
         }
         let lines = render(provider, &listed, &rows);
         if show == Show::Checkboxes {
             print_lines(&lines[..1]);
-            return match checklist::run(rows.iter().map(checkbox).collect()) {
+            return match checklist::run(rows.rows.iter().map(checkbox).collect()) {
                 Picked::Save(ids) => apply(provider, &paths, current.as_deref(), &Action::Set(ids)),
                 Picked::Leave => {
                     print_lines(&["no change".to_owned()]);
@@ -242,7 +241,84 @@ pub fn run(provider: &'static Provider, args: &[String], env: &Env, terminal: Te
         }
         return 0;
     }
+    let action = match by_id(provider, env, &paths, current.as_deref(), action) {
+        Ok(action) => action,
+        Err(line) => return fail(&line),
+    };
     apply(provider, &paths, current.as_deref(), &action)
+}
+
+/// The provider's list, the ids `/model` holds (`None` when the provider is not set up) and the
+/// rows the word shows.
+fn the_list(
+    provider: &'static Provider,
+    env: &Env,
+    paths: &Paths,
+    current: Option<&[String]>,
+) -> (Listed, Option<Vec<String>>, Rows) {
+    let listed = ask_list(provider, env, paths);
+    let picked: Vec<String> = models_for(provider, current)
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    let written = written_ids(provider, paths);
+    let rows = list_rows(provider, &listed, &picked, written.as_deref());
+    (listed, written, rows)
+}
+
+/// The action with every typed model as its id. A typed id the lane claims is taken as it is;
+/// only when some typed text is not one is the list asked, and the text read as a shown name.
+fn by_id(
+    provider: &'static Provider,
+    env: &Env,
+    paths: &Paths,
+    current: Option<&[String]>,
+    action: Action,
+) -> Result<Action, String> {
+    let typed = match &action {
+        Action::List => return Ok(action),
+        Action::Add(typed) | Action::Remove(typed) | Action::Set(typed) => typed,
+    };
+    if typed.iter().all(|t| resolve(provider, &[], t).is_ok()) {
+        return Ok(action);
+    }
+    let (_, _, rows) = the_list(provider, env, paths, current);
+    let ids = resolve_all(provider, &rows, typed)?;
+    Ok(match action {
+        Action::List => Action::List,
+        Action::Add(_) => Action::Add(ids),
+        Action::Remove(_) => Action::Remove(ids),
+        Action::Set(_) => Action::Set(ids),
+    })
+}
+
+/// Each typed model as its id, or the line that refuses the first one that names no shown model
+/// or more than one. The line names the place, never the typed text.
+fn resolve_all(provider: &Provider, rows: &Rows, typed: &[String]) -> Result<Vec<String>, String> {
+    let shown: Vec<_> = rows.rows.iter().map(|row| row.shown_row()).collect();
+    let mut ids = Vec::new();
+    for (place, text) in typed.iter().enumerate() {
+        let place = place + 1;
+        match resolve(provider, &shown, text) {
+            Ok(id) => ids.push(id),
+            Err(Unresolved::NoMatch) => {
+                let names: Vec<&str> = rows.rows.iter().map(|row| row.name.as_str()).collect();
+                return Err(format!(
+                    "model {place} is not a {} model huddle lists; the names are: {}",
+                    provider.display,
+                    names.join(", ")
+                ));
+            }
+            Err(Unresolved::Ambiguous(same)) => {
+                return Err(format!(
+                    "model {place} names more than one {} model; give one of these ids: {}",
+                    provider.display,
+                    same.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// `add`, `remove` and `set`, and the checkbox list's enter: the pick after `action`, checked,
@@ -272,7 +348,7 @@ fn checkbox(row: &ListRow) -> Row {
 }
 
 /// `[]`, `[--open]` and `[--json]` list (the second value says how);
-/// `add`/`remove` take one id or more; `set` takes any number, none included.
+/// `add`/`remove` take one model or more; `set` takes any number, none included.
 fn parse(args: &[String]) -> Option<(Action, ListMode)> {
     let Some((word, ids)) = args.split_first() else {
         return Some((Action::List, ListMode::Plain));
@@ -339,9 +415,9 @@ fn next_choice(
 }
 
 /// The printed list: where it came from, one line per row, then how to pick.
-fn render(provider: &Provider, listed: &Listed, rows: &[ListRow]) -> Vec<String> {
+fn render(provider: &Provider, listed: &Listed, rows: &Rows) -> Vec<String> {
     let mut lines = vec![header(provider, listed)];
-    for row in rows {
+    for row in &rows.rows {
         let mark = if row.state == RowState::Unpicked {
             "[ ]"
         } else {
@@ -349,7 +425,11 @@ fn render(provider: &Provider, listed: &Listed, rows: &[ListRow]) -> Vec<String>
         };
         lines.push(format!("{mark} {}", row.text));
     }
-    lines.extend(footer(provider, rows));
+    if rows.more_new > 0 {
+        let s = if rows.more_new == 1 { "" } else { "s" };
+        lines.push(format!("and {} more new model{s} not shown", rows.more_new));
+    }
+    lines.extend(footer(provider, &rows.rows));
     lines
 }
 
@@ -361,16 +441,22 @@ fn header(provider: &Provider, listed: &Listed) -> String {
     }
 }
 
-/// How to pick, and the `add` that writes each picked model `/model` does not hold yet.
+/// How to pick, shown with the first model not picked (else the first), and the `add` that
+/// writes each picked model `/model` does not hold yet.
 fn footer(provider: &Provider, rows: &[ListRow]) -> Vec<String> {
+    let example = rows
+        .iter()
+        .find(|row| row.state == RowState::Unpicked)
+        .or(rows.first())
+        .map_or("<name>", |row| row.hint.as_str());
     let mut lines = vec![format!(
-        "pick: huddle provider {} models add <id>",
+        "pick: huddle provider {} models add {example}",
         provider.id
     )];
     let unwritten: Vec<&str> = rows
         .iter()
         .filter(|row| row.state == RowState::NotWritten)
-        .map(|row| row.id.as_str())
+        .map(|row| row.hint.as_str())
         .collect();
     if !unwritten.is_empty() {
         let them = if unwritten.len() == 1 { "it" } else { "them" };
@@ -383,45 +469,61 @@ fn footer(provider: &Provider, rows: &[ListRow]) -> Vec<String> {
     lines
 }
 
-/// One row per model `shown_ids` keeps: the known ids of the list, then each picked or written
-/// id the list lacks. A row's text is its `/model` id, its name for a known model, "no price"
-/// and "not in /model yet".
+/// One row per model `shown_list` keeps: the known ids of the list, then the new ones, then each
+/// picked or written id the list lacks. A row's text is the name a person reads, then "new" for a
+/// model huddle does not know yet, then "not in /model yet". No id and no price.
 fn list_rows(
     provider: &Provider,
     listed: &Listed,
     picked: &[String],
     written: Option<&[String]>,
-) -> Vec<ListRow> {
+) -> Rows {
     let live = listed.live.then_some(listed.ids.as_slice());
-    let shown = shown_ids(provider, live, picked, written.unwrap_or_default());
-    shown
+    let ShownList { rows, more_new } =
+        shown_list(provider, live, picked, written.unwrap_or_default());
+    let rows = rows
         .into_iter()
-        .map(|id| {
-            let info = info_of(provider, &id);
-            let is_picked = picked.iter().any(|p| base_id(p) == id);
+        .map(|row| {
+            let info = info_of(provider, &row.id);
+            let is_picked = picked.iter().any(|p| base_id(p) == row.id);
             let state = row_state(&info.claude_id, is_picked, written);
-            let mut text = info.claude_id.clone();
-            let name = if is_known(provider, &id) {
-                text.push_str(&format!("  {}", info.label));
-                info.label
-            } else {
-                id.clone()
-            };
-            if price_of(&info.id).is_none() {
-                text.push_str("  no price");
+            let mut text = row.shown.clone();
+            if row.kind == RowKind::New {
+                text.push_str("  new");
             }
             if state == RowState::NotWritten {
                 text.push_str("  not in /model yet");
             }
+            let hint = if row.shown == row.name {
+                format!("\"{}\"", row.name)
+            } else {
+                row.id.clone()
+            };
             ListRow {
-                id,
+                id: row.id,
                 claude_id: info.claude_id,
-                name,
+                name: row.shown,
+                neat: row.name,
+                hint,
+                kind: row.kind,
                 text,
                 state,
             }
         })
-        .collect()
+        .collect();
+    Rows { rows, more_new }
+}
+
+impl ListRow {
+    /// The row as the resolver reads it.
+    fn shown_row(&self) -> ShownRow {
+        ShownRow {
+            id: self.id.clone(),
+            kind: self.kind,
+            name: self.neat.clone(),
+            shown: self.name.clone(),
+        }
+    }
 }
 
 /// The model ids `/model` holds now (`modelPicker.options` in Claude Code's settings), or
@@ -528,12 +630,13 @@ fn usage(provider: &str) -> i32 {
         std::io::stderr(),
         "huddle provider {provider} models: unknown action (not shown, in case it is a key).
 
-  huddle provider {provider} models                 list the models; [x] is in /model unless marked
-  huddle provider {provider} models --open          list them and open the dashboard's tick list
-  huddle provider {provider} models --json          list them as JSON
-  huddle provider {provider} models add <id>...     show these too
-  huddle provider {provider} models remove <id>...  stop showing these
-  huddle provider {provider} models set <id>...     show exactly these
+  huddle provider {provider} models                    list the models; [x] is in /model unless marked
+  huddle provider {provider} models --open             list them and open the dashboard's tick list
+  huddle provider {provider} models --json             list them as JSON
+  huddle provider {provider} models add <model>...     show these too
+  huddle provider {provider} models remove <model>...  stop showing these
+  huddle provider {provider} models set <model>...     show exactly these
+  a model is its name (quoted when it has spaces) or its id
 "
     );
     2
@@ -574,24 +677,24 @@ mod tests {
         };
         let picked = strings(&["kimi-k9", "kimi-k3"]);
         let rows = list_rows(kimi(), &listed, &picked, Some(&strings(&["kimi-k3"])));
-        let boxes: Vec<Row> = rows.iter().map(checkbox).collect();
+        let boxes: Vec<Row> = rows.rows.iter().map(checkbox).collect();
         assert_eq!(
             boxes,
             vec![
                 Row {
-                    id: "kimi-k9".to_owned(),
-                    text: "kimi-k9  no price  not in /model yet".to_owned(),
-                    ticked: true,
-                },
-                Row {
                     id: "kimi-k3".to_owned(),
-                    text: "kimi-k3  Kimi K3".to_owned(),
+                    text: "Kimi K3".to_owned(),
                     ticked: true,
                 },
                 Row {
                     id: "kimi-k2.6".to_owned(),
-                    text: "kimi-k2.6  Kimi K2.6".to_owned(),
+                    text: "Kimi K2.6".to_owned(),
                     ticked: false,
+                },
+                Row {
+                    id: "kimi-k9".to_owned(),
+                    text: "Kimi K9  new  not in /model yet".to_owned(),
+                    ticked: true,
                 },
             ]
         );
@@ -602,13 +705,13 @@ mod tests {
         };
         let rows = list_rows(zai, &listed, &strings(&["glm-5.4"]), None);
         assert_eq!(
-            rows[0].id, "glm-5.4",
+            rows.rows[0].id, "glm-5.4",
             "the id set takes, without the window"
         );
     }
 
     #[test]
-    fn q1_the_list_hides_unknown_live_ids_unless_picked_or_written() {
+    fn q4_the_list_shows_known_then_new_then_kept_by_name() {
         let listed = Listed {
             ids: strings(&["kimi-k9", "kimi-k3", "kimi-k8", "kimi-k2.6", "kimi-k7"]),
             live: true,
@@ -619,18 +722,19 @@ mod tests {
             lines,
             strings(&[
                 "list: live from Moonshot Kimi",
-                "[ ] kimi-k3  Kimi K3",
-                "[x] kimi-k8  no price  not in /model yet",
-                "[ ] kimi-k2.6  Kimi K2.6",
-                "[ ] kimi-k7  no price",
-                "pick: huddle provider kimi models add <id>",
-                "not in /model yet; write it: huddle provider kimi models add kimi-k8",
+                "[ ] Kimi K3",
+                "[ ] Kimi K2.6",
+                "[ ] Kimi K7  new",
+                "[x] Kimi K8  new  not in /model yet",
+                "[ ] Kimi K9  new",
+                "pick: huddle provider kimi models add \"Kimi K3\"",
+                "not in /model yet; write it: huddle provider kimi models add \"Kimi K8\"",
             ])
         );
     }
 
     #[test]
-    fn x238_the_listing_marks_picked_and_unpriced() {
+    fn x238_the_listing_marks_picked_and_new() {
         let listed = Listed {
             ids: strings(&["kimi-k9", "kimi-k3", "kimi-k2.6"]),
             live: true,
@@ -640,10 +744,10 @@ mod tests {
             lines,
             strings(&[
                 "list: live from Moonshot Kimi",
-                "[x] kimi-k9  no price",
-                "[x] kimi-k3  Kimi K3",
-                "[ ] kimi-k2.6  Kimi K2.6",
-                "pick: huddle provider kimi models add <id>",
+                "[x] Kimi K3",
+                "[ ] Kimi K2.6",
+                "[x] Kimi K9  new",
+                "pick: huddle provider kimi models add \"Kimi K2.6\"",
             ])
         );
         let zai = provider_by_id("zai").expect("zai");
@@ -653,7 +757,7 @@ mod tests {
         };
         let lines = printed(zai, &built_in, &strings(&["glm-5.4"]), None);
         assert_eq!(lines[0], "list: built-in (the live list is unknown)");
-        assert_eq!(lines[1], "[x] glm-5.4  GLM 5.4  no price");
+        assert!(lines.iter().any(|l| l == "[x] GLM 5.4"), "{lines:?}");
     }
 
     #[test]
@@ -688,17 +792,19 @@ mod tests {
             lines,
             strings(&[
                 "list: live from Moonshot Kimi",
-                "[x] kimi-k9  no price  not in /model yet",
-                "[x] kimi-k3  Kimi K3",
-                "[ ] kimi-k2.6  Kimi K2.6",
-                "pick: huddle provider kimi models add <id>",
-                "not in /model yet; write it: huddle provider kimi models add kimi-k9",
+                "[x] Kimi K3",
+                "[ ] Kimi K2.6",
+                "[x] Kimi K9  new  not in /model yet",
+                "pick: huddle provider kimi models add \"Kimi K2.6\"",
+                "not in /model yet; write it: huddle provider kimi models add \"Kimi K9\"",
             ])
         );
         let both = printed(kimi(), &listed, &picked, Some(&[]));
         assert_eq!(
             both.last().map(String::as_str),
-            Some("not in /model yet; write them: huddle provider kimi models add kimi-k9 kimi-k3")
+            Some(
+                "not in /model yet; write them: huddle provider kimi models add \"Kimi K3\" \"Kimi K9\""
+            )
         );
         let agree = printed(kimi(), &listed, &picked, Some(&picked));
         assert_eq!(agree, printed(kimi(), &listed, &picked, None));
@@ -722,8 +828,8 @@ mod tests {
             live: true,
         };
         let lines = printed(kimi(), &listed, &strings(&["kimi-k8", "kimi-k3"]), None);
-        assert_eq!(lines[1], "[x] kimi-k3  Kimi K3");
-        assert_eq!(lines[2], "[x] kimi-k8  no price");
+        assert_eq!(lines[1], "[x] Kimi K3");
+        assert_eq!(lines[2], "[x] Kimi K8");
         assert_eq!(lines.len(), 4);
     }
 
@@ -827,19 +933,19 @@ mod tests {
         let picked = strings(&["kimi-k9", "kimi-k3"]);
         let written = strings(&["kimi-k3"]);
         let rows = list_rows(kimi(), &listed, &picked, Some(&written));
-        let json = serde_json::to_value(json_rows(&rows, Some(&written))).expect("json");
+        let json = serde_json::to_value(json_rows(&rows.rows, Some(&written))).expect("json");
         assert_eq!(
             json,
             serde_json::json!([
-                {"id": "kimi-k9", "name": "kimi-k9", "picked": true, "written": false,
-                 "price": null},
-                {"id": "kimi-k3", "name": "Kimi K3", "picked": true, "written": true,
-                 "price": {"input": 3.0, "output": 15.0}},
-                {"id": "kimi-k2.6", "name": "Kimi K2.6", "picked": false, "written": false,
-                 "price": {"input": 0.95, "output": 4.0}},
+                {"id": "kimi-k3", "name": "Kimi K3", "state": "known", "picked": true,
+                 "written": true},
+                {"id": "kimi-k2.6", "name": "Kimi K2.6", "state": "known", "picked": false,
+                 "written": false},
+                {"id": "kimi-k9", "name": "Kimi K9", "state": "new", "picked": true,
+                 "written": false},
             ])
         );
-        let unset = serde_json::to_value(json_rows(&rows, None)).expect("json");
+        let unset = serde_json::to_value(json_rows(&rows.rows, None)).expect("json");
         assert!(
             unset
                 .as_array()
@@ -847,6 +953,96 @@ mod tests {
                 .iter()
                 .all(|row| row["written"] == false),
             "a provider not set up has nothing in /model"
+        );
+    }
+
+    #[test]
+    fn q4_a_print_holds_names_and_no_id_or_price_and_the_json_every_id() {
+        for p in ["zai", "kimi", "deepseek", "minimax", "qwen"] {
+            let provider = provider_by_id(p).expect("provider");
+            let built: Vec<String> = provider.builtin.iter().map(|m| m.id.to_owned()).collect();
+            let new = format!("{}zz-9", provider.model_prefixes[0]);
+            let mut ids = built.clone();
+            ids.push(new.clone());
+            let listed = Listed { ids, live: true };
+            let rows = list_rows(provider, &listed, &built[..1], None);
+            let lines = render(provider, &listed, &rows);
+            let text = lines.join("\n");
+            for id in built.iter().chain([&new]) {
+                assert!(
+                    lines.iter().all(|l| !l.split_whitespace().any(|w| w == id)),
+                    "{p}: {id} printed in {text}"
+                );
+            }
+            assert!(!text.contains("price"), "{text}");
+            assert!(text.contains("  new"), "{text}");
+            let json = serde_json::to_string(&json_rows(&rows.rows, None)).expect("json");
+            assert!(!json.contains("price"), "{json}");
+            for id in built.iter().chain([&new]) {
+                assert!(json.contains(&format!("\"id\":\"{id}\"")), "{p}: {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn q4_equal_names_print_their_ids_and_the_hint_takes_the_id() {
+        let listed = Listed {
+            ids: strings(&["kimi-k3", "kimi-K3"]),
+            live: true,
+        };
+        let lines = printed(kimi(), &listed, &[], None);
+        assert_eq!(
+            lines,
+            strings(&[
+                "list: live from Moonshot Kimi",
+                "[ ] Kimi K3 (kimi-k3)",
+                "[ ] Kimi K3 (kimi-K3)  new",
+                "pick: huddle provider kimi models add kimi-k3",
+            ])
+        );
+    }
+
+    #[test]
+    fn q4_more_new_models_than_shown_end_with_a_count() {
+        let ids: Vec<String> = (10..33).map(|n| format!("kimi-n{n}")).collect();
+        let listed = Listed { ids, live: true };
+        let lines = printed(kimi(), &listed, &[], None);
+        assert_eq!(lines.len(), 1 + 20 + 1 + 1);
+        assert_eq!(lines[21], "and 3 more new models not shown");
+    }
+
+    #[test]
+    fn q4_a_typed_name_becomes_its_id_and_a_bad_one_is_refused_without_echo() {
+        let listed = Listed {
+            ids: strings(&["kimi-k3", "kimi-K3", "kimi-k9", "kimi-k2.6"]),
+            live: true,
+        };
+        let rows = list_rows(kimi(), &listed, &[], None);
+        assert_eq!(
+            resolve_all(
+                kimi(),
+                &rows,
+                &strings(&["kimi k9", "KIMI K2.6", "kimi-k7"])
+            ),
+            Ok(strings(&["kimi-k9", "kimi-k2.6", "kimi-k7"]))
+        );
+        let pasted = "sk-paste-of-a-secret-key-1234";
+        for bad in [pasted, "kimi-../x", "Kimi K4", "glm-5.4"] {
+            let line = resolve_all(kimi(), &rows, &strings(&["kimi k9", bad])).expect_err(bad);
+            assert_eq!(
+                line,
+                "model 2 is not a Moonshot Kimi model huddle lists; the names are: \
+                 Kimi K3 (kimi-k3), Kimi K2.6, Kimi K3 (kimi-K3), Kimi K9"
+            );
+            assert!(!line.contains(bad));
+        }
+        assert_eq!(
+            resolve_all(kimi(), &rows, &strings(&["kimi k3"])),
+            Err(
+                "model 1 names more than one Moonshot Kimi model; give one of these ids: \
+                 kimi-k3, kimi-K3"
+                    .to_owned()
+            )
         );
     }
 

@@ -2,10 +2,9 @@
 //! `huddle provider <p> models` word and the dashboard's picker both call it. An id is never
 //! echoed: it may be a pasted key.
 
-use huddle_catalog::models::{base_id, claims, info_of, models_for};
+use huddle_catalog::models::{claims, info_of, models_for, plain_id};
 use huddle_catalog::providers::Provider;
 use huddle_config::models_file;
-pub use huddle_config::models_file::MAX_ID_BYTES;
 use huddle_config::paths::Paths;
 
 use crate::agent_files::{self, AgentChange};
@@ -71,31 +70,17 @@ pub struct PickOutcome {
     pub changed: bool,
 }
 
-/// Checks every id as models.toml does and against the lane's prefixes, and gives each as the
+/// Checks every id by `plain_id` and against the lane's prefixes, and gives each as the
 /// provider's own id (`glm-5.4[1m]` is stored as `glm-5.4`). A refused id is named by its place.
 pub fn checked_ids(provider: &Provider, ids: &[String]) -> Result<CheckedIds, IdRefused> {
     let mut out = Vec::new();
     for (place, id) in ids.iter().enumerate() {
-        if !safe_id(id) || !claims(provider, id) {
+        if !plain_id(id) || !claims(provider, id) {
             return Err(IdRefused { place: place + 1 });
         }
         out.push(info_of(provider, id).id);
     }
     Ok(CheckedIds(out))
-}
-
-/// Whether a typed id is safe to store and to name a file by: the whole id is at most 128 bytes,
-/// and the id without one trailing `[1m]` is 1 or more bytes of `A-Z a-z 0-9 . _ -`, does not
-/// start with a dot and holds no `..`.
-pub fn safe_id(id: &str) -> bool {
-    let base = base_id(id);
-    id.len() <= MAX_ID_BYTES
-        && !base.is_empty()
-        && base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !base.starts_with('.')
-        && !base.contains("..")
 }
 
 /// Stores the pick, then, when the provider is set up, makes `/model` and the agent files
@@ -287,11 +272,11 @@ mod tests {
 
     #[test]
     fn x241_a_long_id_with_its_suffix_is_refused_without_echo() {
-        let at_cap = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 9));
-        assert_eq!(at_cap.len(), MAX_ID_BYTES);
-        assert!(safe_id(&at_cap));
-        let over = format!("kimi-{}[1m]", "x".repeat(MAX_ID_BYTES - 8));
-        assert!(!safe_id(&over));
+        use huddle_catalog::models::MAX_PLAIN_ID_BYTES;
+        let at_cap = format!("kimi-{}[1m]", "x".repeat(MAX_PLAIN_ID_BYTES - 9));
+        assert_eq!(at_cap.len(), MAX_PLAIN_ID_BYTES);
+        assert!(checked_ids(kimi(), &strings(&[&at_cap])).is_ok());
+        let over = format!("kimi-{}[1m]", "x".repeat(MAX_PLAIN_ID_BYTES - 8));
         let refused = checked_ids(kimi(), &strings(&["kimi-k3", &over])).expect_err("refused");
         assert!(!refused.line(kimi()).contains(&over));
     }

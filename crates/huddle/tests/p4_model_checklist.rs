@@ -150,18 +150,10 @@ fn p4_space_ticks_and_enter_saves_like_set() {
     let mut pty = Pty::spawn(&home, &fake.url());
     let before = lflag(pty.slave);
     assert!(pty.read_until(HELP, 1), "{}", pty.seen);
-    assert!(
-        pty.seen.contains("> [ ] kimi-k2.6  Kimi K2.6"),
-        "{}",
-        pty.seen
-    );
-    assert!(
-        pty.seen.contains("  [x] kimi-k3.1-pro  Kimi K3.1 Pro"),
-        "{}",
-        pty.seen
-    );
+    assert!(pty.seen.contains("> [ ] Kimi K2.6"), "{}", pty.seen);
+    assert!(pty.seen.contains("  [x] Kimi K3"), "{}", pty.seen);
     pty.send(b" ");
-    assert!(pty.read_until("> [x] kimi-k2.6", 1), "{}", pty.seen);
+    assert!(pty.read_until("> [x] Kimi K2.6", 1), "{}", pty.seen);
     pty.send(b"\r");
     let code = pty.finish();
     assert_eq!(code, 0, "{}", pty.seen);
@@ -189,7 +181,7 @@ fn p4_esc_and_q_leave_without_change() {
         assert!(pty.read_until(HELP, 1), "{}", pty.seen);
         pty.send(b"j");
         pty.send(b" ");
-        assert!(pty.read_until("> [ ] kimi-k3.1-pro", 1), "{}", pty.seen);
+        assert!(pty.read_until("> [ ] Kimi K3", 1), "{}", pty.seen);
         pty.send(leave);
         let code = pty.finish();
         assert_eq!(code, 0, "{leave:?}: {}", pty.seen);
@@ -208,7 +200,7 @@ fn p4_nothing_ticked_asks_before_removing_all() {
     assert!(pty.read_until(HELP, 1), "{}", pty.seen);
     pty.send(b"\x1b[B");
     pty.send(b" ");
-    assert!(pty.read_until("> [ ] kimi-k3.1-pro", 1), "{}", pty.seen);
+    assert!(pty.read_until("> [ ] Kimi K3", 1), "{}", pty.seen);
     pty.send(b"\r");
     assert!(pty.read_until("remove all models?", 1), "{}", pty.seen);
     assert_eq!(chosen(&home), None, "the first enter saves nothing");
@@ -234,11 +226,8 @@ fn p4_off_a_terminal_the_list_prints_and_exits() {
         .expect("run huddle");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("[ ] kimi-k2.6  Kimi K2.6\n"), "{stdout}");
-    assert!(
-        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("[ ] Kimi K2.6\n"), "{stdout}");
+    assert!(stdout.contains("[x] Kimi K3"), "{stdout}");
     assert!(!stdout.contains(HELP), "{stdout}");
     assert!(!stdout.contains('\x1b'), "no terminal codes: {stdout}");
     assert_eq!(chosen(&home), None);

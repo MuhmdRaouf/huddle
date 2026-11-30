@@ -75,7 +75,7 @@ pub fn apply(paths: &Paths, provider: &'static Provider) -> Result<ModelOutcome,
     let adopted = adopt_rows(&doc, &mut ledger, provider);
     let mut lines = move_1m_ids(&mut doc, &mut ledger, &models);
     lines.extend(add_entries(&settings, &mut doc, &mut ledger, &models)?);
-    lines.extend(take_unwanted(&mut doc, &mut ledger, &models));
+    lines.extend(take_unwanted(provider, &mut doc, &mut ledger, &models));
     drop_empty_containers(&mut doc, &ledger);
 
     let changed = doc != loaded;
@@ -380,7 +380,7 @@ fn add_entries(
                 if !ledger.options_added.iter().any(|added| added == id) {
                     ledger.options_added.push(id.to_string());
                 }
-                lines.push(format!("added {} ({id}) to /model", model.label));
+                lines.push(format!("added {} to /model", model.label));
             }
             Some(index) => {
                 let Some(row) = options[index].as_object_mut() else {
@@ -393,7 +393,7 @@ fn add_entries(
                     .is_none_or(|label| label == id);
                 if owned && raw && model.label != id {
                     row.insert("label".to_string(), Value::String(model.label.clone()));
-                    lines.push(format!("named {id} {} in /model", model.label));
+                    lines.push(format!("named {} in /model", model.label));
                 }
             }
         }
@@ -407,7 +407,7 @@ fn add_entries(
                 if !ledger.available_appended.iter().any(|added| added == id) {
                     ledger.available_appended.push(id.to_string());
                 }
-                lines.push(format!("added {id} to availableModels"));
+                lines.push(format!("added {} to availableModels", model.label));
             }
         }
     }
@@ -456,6 +456,7 @@ fn add_entries(
 
 /// Takes out what the ledger added for models no longer wanted and drops those ids from it.
 fn take_unwanted(
+    provider: &Provider,
     doc: &mut Map<String, Value>,
     ledger: &mut ModelLedger,
     models: &[ModelInfo],
@@ -482,13 +483,14 @@ fn take_unwanted(
 
     let mut lines: Vec<String> = take_rows(doc, &rows)
         .into_iter()
-        .map(|(label, id)| format!("took {label} ({id}) out of /model"))
+        .map(|(label, _)| format!("took {label} out of /model"))
         .collect();
-    lines.extend(
-        take_available(doc, &available)
-            .into_iter()
-            .map(|id| format!("took {id} out of availableModels")),
-    );
+    lines.extend(take_available(doc, &available).into_iter().map(|id| {
+        format!(
+            "took {} out of availableModels",
+            info_of(provider, &id).label
+        )
+    }));
     take_efforts(doc, &efforts);
 
     ledger.options_added.retain(|id| !rows.contains(id));

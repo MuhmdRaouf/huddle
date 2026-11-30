@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use huddle_catalog::models::claims;
+use huddle_catalog::models::{claims, plain_id};
 use huddle_catalog::providers::{Provider, provider_by_id};
 use huddle_config::env::Env;
 use hyper::header::{HeaderMap, HeaderValue};
@@ -30,20 +30,8 @@ const PICKER_GAP_MS: u64 = 60_000;
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most answer bytes read.
 const BODY_CAP: usize = 256 * 1024;
-/// The most ids kept per provider.
+/// The most ids a listing may hold; one with more is a failed listing.
 const MAX_IDS: usize = 500;
-/// The longest id kept, as `models.toml` allows.
-const MAX_ID_BYTES: usize = huddle_config::models_file::MAX_ID_BYTES;
-
-/// Whether an id from the network is safe to keep: 1 to 128 bytes of `A-Z a-z 0-9 . _ -` with
-/// no `..`. Ids become agent file names and settings entries, so a path or quote never passes.
-fn safe_id(id: &str) -> bool {
-    (1..=MAX_ID_BYTES).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !id.contains("..")
-}
 /// What the view says when an ask fails or its answer does not parse.
 const UNKNOWN: &str = "list unknown";
 
@@ -297,7 +285,9 @@ fn build_request(url: &str, provider: &Provider, key: &str) -> Option<UpstreamRe
     })
 }
 
-/// `data[].id` in answer order, kept when the lane claims it and `safe_id` passes, repeats dropped, at most 500. `None` when the shape differs or no id is kept.
+/// `data[].id` in answer order, kept when the lane claims it and `plain_id` passes (ids become
+/// agent file names and settings entries, so a path or quote never passes), repeats dropped.
+/// `None` when the shape differs, no id is kept, or more than 500 are.
 fn parse(provider: &Provider, body: &[u8]) -> Option<Vec<String>> {
     let json: Value = serde_json::from_slice(body).ok()?;
     let data = json.get("data")?.as_array()?;
@@ -306,11 +296,11 @@ fn parse(provider: &Provider, body: &[u8]) -> Option<Vec<String>> {
         let Some(id) = item.get("id").and_then(Value::as_str) else {
             continue;
         };
-        if safe_id(id) && claims(provider, id) && ids.iter().all(|kept| kept != id) {
-            ids.push(id.to_owned());
+        if plain_id(id) && claims(provider, id) && ids.iter().all(|kept| kept != id) {
             if ids.len() == MAX_IDS {
-                break;
+                return None;
             }
+            ids.push(id.to_owned());
         }
     }
     (!ids.is_empty()).then_some(ids)
@@ -347,5 +337,31 @@ mod tests {
             lists_with(Duration::from_secs(1)).ask_timeout,
             Duration::from_secs(1)
         );
+    }
+
+    #[test]
+    fn q4_a_listing_keeps_plain_ids_and_more_than_500_is_a_failed_listing() {
+        let kimi = provider_by_id("kimi").expect("kimi");
+        let body = br#"{"data":[{"id":"kimi-k3"},{"id":"kimi-../../x"},{"id":"kimi-a b"},
+            {"id":"kimi-a/b"},{"id":"kimi-k9\n"},{"id":"kimi-k9\u0000"},{"id":"kimi-k9[1m]"},
+            {"id":"kimi-k9"},{"id":"moonshot-v1"},{"id":"kimi-k3"}]}"#;
+        assert_eq!(
+            parse(kimi, body),
+            Some(vec![
+                "kimi-k3".to_owned(),
+                "kimi-k9[1m]".to_owned(),
+                "kimi-k9".to_owned()
+            ])
+        );
+        let many = |n: usize| {
+            let rows: Vec<String> = (0..n).map(|i| format!(r#"{{"id":"kimi-n{i}"}}"#)).collect();
+            format!(r#"{{"data":[{}]}}"#, rows.join(","))
+        };
+        assert_eq!(
+            parse(kimi, many(500).as_bytes()).map(|ids| ids.len()),
+            Some(500)
+        );
+        assert_eq!(parse(kimi, many(501).as_bytes()), None);
+        const { assert!(BODY_CAP <= 1024 * 1024, "the stricter cap stays") };
     }
 }

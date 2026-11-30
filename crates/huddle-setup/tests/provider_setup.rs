@@ -28,7 +28,7 @@ fn a_provider_gets_its_models_and_effort_in_a_fresh_settings_file() {
     assert_eq!(
         outcome.lines,
         vec![
-            "added GLM 5.4 (glm-5.4) to /model".to_string(),
+            "added GLM 5.4 to /model".to_string(),
             "set GLM 5.4 default effort to xhigh".to_string(),
         ]
     );
@@ -115,7 +115,7 @@ fn available_models_is_appended_only_when_it_exists() {
         outcome
             .lines
             .iter()
-            .any(|line| line == "added glm-5.4 to availableModels")
+            .any(|line| line == "added GLM 5.4 to availableModels")
     );
     assert_eq!(
         doc(&paths_two)["availableModels"],

@@ -204,8 +204,26 @@ async fn x246_get_then_post_writes_models_toml_and_settings() {
     assert_eq!(list["source"], "live", "{list}");
     assert_eq!(list["error"], Value::Null);
     let ids = ids_of(&list);
-    assert_eq!(ids[0], ("kimi-k9".to_owned(), false), "{list}");
-    assert!(ids.contains(&("kimi-k3".to_owned(), true)), "{list}");
+    let picked = models_file::chosen(&daemon.paths.config_dir, "kimi").expect("models");
+    assert_eq!(picked, None, "nothing picked yet: setup's pick is ticked");
+    let ticked: Vec<&(String, bool)> = ids.iter().filter(|(_, on)| *on).collect();
+    assert_eq!(ticked.len(), 1, "{list}");
+    let states: Vec<(&str, &str)> = list["models"]
+        .as_array()
+        .expect("models")
+        .iter()
+        .map(|m| {
+            (
+                m["id"].as_str().expect("id"),
+                m["state"].as_str().expect("state"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        &states[..2],
+        [("kimi-k3", "known"), ("kimi-k9", "new")],
+        "a known model, then the new one: {list}"
+    );
     assert!(ids.iter().all(|(id, _)| id.starts_with("kimi-")), "{list}");
     let asked = upstream.requests();
     assert_eq!(asked.len(), 1);
@@ -251,6 +269,14 @@ async fn x246_get_then_post_writes_models_toml_and_settings() {
         refused["error"],
         "id 2 is not a Moonshot Kimi model id (ids start with kimi-)"
     );
+    for hostile in ["kimi-../../x", "kimi-a b", "kimi-k9[2m]"] {
+        let body = serde_json::json!({"provider": "kimi", "ids": [hostile]}).to_string();
+        let (status, refused) = daemon
+            .json("POST", "/huddle-router/models", Some(&body))
+            .await;
+        assert_eq!(status, 400, "q4 {hostile}: {refused}");
+        assert!(!refused.to_string().contains(hostile), "{refused}");
+    }
     assert_eq!(
         models_file::chosen(config, "kimi").expect("models"),
         Some(picked)

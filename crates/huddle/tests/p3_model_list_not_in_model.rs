@@ -65,16 +65,13 @@ fn p3_a_just_upgraded_list_says_the_newest_is_not_in_model_yet() {
     let lines = listing(&home, &url);
     let newest: Vec<&String> = lines
         .iter()
-        .filter(|line| line.starts_with("[x] glm-5.4"))
+        .filter(|line| line.starts_with("[x] GLM 5.4"))
         .collect();
     assert_eq!(newest.len(), 1, "{lines:#?}");
-    assert!(
-        newest[0].contains("  GLM 5.4") && newest[0].ends_with("  not in /model yet"),
-        "{lines:#?}"
-    );
+    assert_eq!(newest[0], "[x] GLM 5.4  not in /model yet", "{lines:#?}");
     assert_eq!(
         lines.last().map(String::as_str),
-        Some("not in /model yet; write it: huddle provider zai models add glm-5.4"),
+        Some("not in /model yet; write it: huddle provider zai models add \"GLM 5.4\""),
         "{lines:#?}"
     );
     assert_eq!(
@@ -95,9 +92,10 @@ fn p3_a_just_upgraded_list_says_the_newest_is_not_in_model_yet() {
         lines.iter().all(|line| !line.contains("not in /model yet")),
         "{lines:#?}"
     );
-    assert_eq!(
-        lines.last().map(String::as_str),
-        Some("pick: huddle provider zai models add <id>"),
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.starts_with("pick: huddle provider zai models add \"")),
         "{lines:#?}"
     );
 }

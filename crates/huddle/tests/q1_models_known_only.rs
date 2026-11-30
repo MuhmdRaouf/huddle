@@ -1,6 +1,6 @@
-//! Q1: a model list shows only the models huddle knows out of the provider's live list, plus a
-//! picked one huddle does not know; `add` and the dashboard's tick still take any id the lane
-//! claims. Against the real binary in a temp home, with an in-process fake for the list URL.
+//! Q1 and Q4: a model list shows the models huddle knows out of the provider's live list, then the
+//! live ones it does not know, marked new; `add` and the dashboard's tick still take any id the
+//! lane claims. Against the real binary in a temp home, with an in-process fake for the list URL.
 
 mod e2e_support;
 
@@ -40,7 +40,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn q1_the_printed_list_shows_known_ids_and_a_picked_unknown_one() {
+fn q1_the_printed_list_shows_known_ids_then_new_ones() {
     let home = TempHome::new();
     huddle_config::providers_file::set_enabled(&home.root().join(".config/huddle"), "kimi", true)
         .expect("enable kimi");
@@ -66,13 +66,13 @@ fn q1_the_printed_list_shows_known_ids_and_a_picked_unknown_one() {
     assert_eq!(
         rows,
         [
-            "[x] kimi-k9  no price",
-            "[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price",
-            "[ ] kimi-k2.6  Kimi K2.6",
+            "[x] Kimi K3.1 Pro",
+            "[ ] Kimi K2.6",
+            "[ ] Kimi K8  new",
+            "[x] Kimi K9  new",
         ],
         "{stdout}"
     );
-    assert!(!stdout.contains("kimi-k8"), "{stdout}");
     assert!(!stdout.contains(KEY), "{stdout}");
 }
 
@@ -112,7 +112,7 @@ fn listed(reply: &Reply) -> Vec<(String, bool)> {
 }
 
 #[test]
-fn q1_the_dashboard_list_shows_known_ids_and_a_picked_unknown_one() {
+fn q1_the_dashboard_list_shows_known_ids_then_new_ones() {
     let fake = fake_list();
     let daemon = Daemon::start(
         &["kimi"],
@@ -125,7 +125,12 @@ fn q1_the_dashboard_list_shows_known_ids_and_a_picked_unknown_one() {
     let opened = read_list(daemon.port);
     assert_eq!(opened.status, 200, "{}", opened.body);
     let ids: Vec<String> = listed(&opened).into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, ["kimi-k3.1-pro", "kimi-k2.6"], "{}", opened.body);
+    assert_eq!(
+        ids,
+        ["kimi-k3.1-pro", "kimi-k2.6", "kimi-k8", "kimi-k9"],
+        "{}",
+        opened.body
+    );
 
     let ticked = tick(
         daemon.port,
@@ -142,13 +147,13 @@ fn q1_the_dashboard_list_shows_known_ids_and_a_picked_unknown_one() {
     assert_eq!(
         listed(&after),
         [
-            ("kimi-k9".to_owned(), true),
             ("kimi-k3.1-pro".to_owned(), true),
             ("kimi-k2.6".to_owned(), false),
+            ("kimi-k8".to_owned(), false),
+            ("kimi-k9".to_owned(), true),
         ],
         "{}",
         after.body
     );
-    assert!(!after.body.contains("kimi-k8"), "{}", after.body);
     assert!(!after.body.contains(KEY), "{}", after.body);
 }

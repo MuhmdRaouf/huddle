@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use huddle_catalog::models::claims;
+use huddle_catalog::models::{claims, plain_id};
 use huddle_catalog::providers::{Provider, provider_ids};
 use huddle_config::atomic::write_atomic;
 use huddle_config::capture::CaptureSettings;
@@ -39,7 +39,7 @@ use huddle_router::dispatch::{McpMount, Router, RouterConfig, Tuning};
 use huddle_router::health::FdGauge;
 use huddle_router::keycache::sources_for;
 use huddle_router::server::{Handler, ROUTER_NAME, ServerLimits, serve_tracked};
-use huddle_setup::model_pick::{PickState, apply_pick, checked_ids, safe_id};
+use huddle_setup::model_pick::{PickState, apply_pick, checked_ids};
 use tokio::sync::{mpsc, watch};
 
 use crate::capture_boot;
@@ -977,7 +977,7 @@ pub struct SetupPick {
 
 impl PickPath for SetupPick {
     fn listable(&self, provider: &'static Provider, id: &str) -> bool {
-        safe_id(id) && claims(provider, id)
+        plain_id(id) && claims(provider, id)
     }
 
     fn pick(

@@ -80,15 +80,14 @@ fn q2_the_bare_word_prints_the_list_and_the_link_and_opens_nothing() {
     let out = world.run(&["provider", "kimi", "models"]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
+    assert!(stdout.contains("[x] Kimi K3.1 Pro\n"), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
     assert!(
-        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
+        lines[lines.len() - 2].starts_with("pick: huddle provider kimi models add \""),
         "{stdout}"
     );
     assert!(
-        stdout.ends_with(&format!(
-            "pick: huddle provider kimi models add <id>\nopen in your browser: {}\n",
-            world.tick_list()
-        )),
+        stdout.ends_with(&format!("\nopen in your browser: {}\n", world.tick_list())),
         "{stdout}"
     );
     assert_eq!(world.handed(), None, "the bare word opens no browser");
@@ -100,10 +99,7 @@ fn q2_open_opens_the_tick_list() {
     let out = world.run(&["provider", "kimi", "models", "--open"]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}{}", text(&out.stderr));
-    assert!(
-        stdout.contains("[x] kimi-k3.1-pro  Kimi K3.1 Pro  no price\n"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("[x] Kimi K3.1 Pro\n"), "{stdout}");
     assert!(
         stdout.ends_with(&format!("opened in your browser: {}\n", world.tick_list())),
         "{stdout}"
@@ -138,13 +134,13 @@ fn q2_json_prints_the_shown_rows_and_opens_nothing() {
         .expect("the newest kimi model is listed");
     assert_eq!(
         picked,
-        &json!({"id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "picked": true, "written": false,
-                "price": null})
+        &json!({"id": "kimi-k3.1-pro", "name": "Kimi K3.1 Pro", "state": "known", "picked": true,
+                "written": false})
     );
     for row in rows {
         let mut keys: Vec<&String> = row.as_object().expect("a row").keys().collect();
         keys.sort();
-        assert_eq!(keys, ["id", "name", "picked", "price", "written"], "{row}");
+        assert_eq!(keys, ["id", "name", "picked", "state", "written"], "{row}");
     }
     assert_eq!(world.handed(), None);
 }

@@ -82,7 +82,7 @@ fn x225_unticking_takes_out_only_huddles_row() {
         outcome
             .lines
             .iter()
-            .any(|line| line == "took Kimi K2.6 (kimi-k2.6) out of /model"),
+            .any(|line| line == "took Kimi K2.6 out of /model"),
         "{:?}",
         outcome.lines
     );

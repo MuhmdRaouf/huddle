@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Limited};
-use huddle_catalog::models::{base_id, claims, info_of, is_known, models_for, shown_ids};
-use huddle_catalog::prices::price_of;
+use huddle_catalog::models::{base_id, claims, models_for};
 use huddle_catalog::providers::{Provider, provider_by_id};
+use huddle_catalog::shown::shown_list;
 use huddle_config::clock::now_ms;
 use huddle_config::models_file;
 use huddle_config::paths::Paths;
@@ -86,13 +86,14 @@ pub struct ModelPicker {
     pub pick: Arc<dyn PickPath>,
 }
 
-/// One model as the picker shows it.
+/// One model as the picker shows it: `name` is the name a person reads (`Name (id)` only when
+/// two rows share a name), `state` is `known`, `new` or `kept`, and `id` goes back in the POST.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListedModel {
     pub id: String,
-    pub label: Option<String>,
+    pub name: String,
     pub picked: bool,
-    pub priced: bool,
+    pub state: &'static str,
 }
 
 /// The GET answer.
@@ -102,6 +103,8 @@ pub struct ListAnswer {
     pub source: ListSource,
     pub error: Option<String>,
     pub models: Vec<ListedModel>,
+    /// How many new models the list leaves out.
+    pub more_new: usize,
 }
 
 /// The POST answer for a pick that passed the id check.
@@ -149,9 +152,9 @@ impl Refusal {
     }
 }
 
-/// The models to show: the ids `shown_ids` keeps (the known ids of a live list, else the
-/// built-in list, then each picked or written id the list lacks) that the lane claims and the
-/// rule allows.
+/// The models to show: the rows `shown_list` keeps (the known ids of a live list, else the
+/// built-in list, then the new ones, then each picked or written id the list lacks) that the
+/// lane claims and the rule allows.
 pub fn list_answer(
     provider: &'static Provider,
     view: Option<&ModelListView>,
@@ -170,17 +173,16 @@ pub fn list_answer(
         ListSource::Live => None,
         ListSource::BuiltIn => error.or_else(|| Some("list unknown".to_owned())),
     };
-    let models = shown_ids(provider, live, picked, written)
+    let shown = shown_list(provider, live, picked, written);
+    let models = shown
+        .rows
         .into_iter()
-        .filter(|id| claims(provider, id) && listable(id))
-        .map(|id| {
-            let info = info_of(provider, &id);
-            ListedModel {
-                label: is_known(provider, &id).then(|| info.label.clone()),
-                picked: picked.iter().any(|p| base_id(p) == id),
-                priced: price_of(&info.id).is_some(),
-                id: info.id,
-            }
+        .filter(|row| claims(provider, &row.id) && listable(&row.id))
+        .map(|row| ListedModel {
+            picked: picked.iter().any(|p| base_id(p) == row.id),
+            state: row.kind.word(),
+            name: row.shown,
+            id: row.id,
         })
         .collect();
     ListAnswer {
@@ -188,6 +190,7 @@ pub fn list_answer(
         source,
         error,
         models,
+        more_new: shown.more_new,
     }
 }
 
@@ -395,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn x246_the_list_marks_picked_and_unpriced() {
+    fn x246_the_list_marks_picked_and_its_state() {
         let view = live(&["kimi-k9", "kimi-k3"]);
         let answer = list_answer(
             kimi(),
@@ -408,17 +411,18 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
-                "provider": "kimi", "source": "live", "error": null,
+                "provider": "kimi", "source": "live", "error": null, "more_new": 0,
                 "models": [
-                    {"id": "kimi-k3", "label": "Kimi K3", "picked": true, "priced": true},
-                    {"id": "kimi-k8", "label": null, "picked": true, "priced": false},
+                    {"id": "kimi-k3", "name": "Kimi K3", "picked": true, "state": "known"},
+                    {"id": "kimi-k9", "name": "Kimi K9", "picked": false, "state": "new"},
+                    {"id": "kimi-k8", "name": "Kimi K8", "picked": true, "state": "kept"},
                 ]
             })
         );
     }
 
     #[test]
-    fn q1_the_answer_lists_known_ids_and_picked_or_written_unknown_ones() {
+    fn q1_the_answer_lists_known_then_new_then_kept_ones() {
         let view = live(&["kimi-k9", "kimi-k3", "kimi-k8", "kimi-k2.6", "kimi-k7"]);
         let answer = list_answer(
             kimi(),
@@ -436,9 +440,10 @@ mod tests {
             ids,
             [
                 ("kimi-k3", false),
-                ("kimi-k8", true),
                 ("kimi-k2.6", false),
-                ("kimi-k7", false)
+                ("kimi-k7", false),
+                ("kimi-k8", true),
+                ("kimi-k9", false)
             ]
         );
     }
@@ -465,8 +470,14 @@ mod tests {
 
     #[test]
     fn x246_unclaimed_and_claude_ids_never_listed() {
-        let view = live(&["claude-sonnet-4", "glm-5.4", "kimi-k3", "kimi-bad id"]);
-        let safe = |id: &str| !id.contains(' ');
+        let view = live(&[
+            "claude-sonnet-4",
+            "glm-5.4",
+            "kimi-k3",
+            "kimi-bad id",
+            "kimi-../x",
+        ]);
+        let safe = |_: &str| true;
         let answer = list_answer(
             kimi(),
             Some(&view),
@@ -505,5 +516,26 @@ mod tests {
         });
         assert_eq!(status, StatusCode::OK);
         assert!(answer.restart && !answer.failed);
+    }
+
+    #[test]
+    fn q4_the_answer_shows_names_and_states_and_no_price() {
+        let view = live(&["kimi-k3", "kimi-K3", "kimi-k9", "kimi-a/b"]);
+        let answer = list_answer(kimi(), Some(&view), &strings(&["kimi-k9"]), &[], &any_id);
+        let json = serde_json::to_value(&answer).expect("json");
+        assert_eq!(
+            json["models"],
+            serde_json::json!([
+                {"id": "kimi-k3", "name": "Kimi K3 (kimi-k3)", "picked": false, "state": "known"},
+                {"id": "kimi-K3", "name": "Kimi K3 (kimi-K3)", "picked": false, "state": "new"},
+                {"id": "kimi-k9", "name": "Kimi K9", "picked": true, "state": "new"},
+            ])
+        );
+        let text = json.to_string();
+        assert!(!text.contains("price"), "{text}");
+        let ids: Vec<String> = (10..40).map(|n| format!("kimi-n{n}")).collect();
+        let many = ModelListView { ids, ..live(&[]) };
+        let answer = list_answer(kimi(), Some(&many), &[], &[], &any_id);
+        assert_eq!((answer.models.len(), answer.more_new), (20, 10));
     }
 }
