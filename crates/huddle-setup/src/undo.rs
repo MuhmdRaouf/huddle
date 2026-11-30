@@ -1,6 +1,7 @@
 //! The undo of the settings patch: puts settings.json back the way the ledger found it. A file
 //! nothing else touched comes back byte for byte; a file something else changed keeps its new
-//! shape and loses only huddle's keys. A proxy that is no longer huddle's stops the undo.
+//! shape and loses only huddle's keys. In proxy mode, a proxy that is no longer huddle's stops
+//! the undo; in base-URL mode, a base URL that is no longer huddle's stays.
 
 use std::fs;
 use std::fs::File;
@@ -75,13 +76,15 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
         return Ok(UndoOutcome::Restored { exact: true });
     }
 
+    // Only a proxy huddle wrote can stop the undo: in base-URL mode the proxy is the user's own.
+    let wrote_proxy = ledger.before.contains_key("HTTPS_PROXY");
     let proxy_ours = doc
         .get("env")
         .and_then(|env| env.get("HTTPS_PROXY"))
         .and_then(Value::as_str)
         .map(proxy_is_ours)
         .unwrap_or(true);
-    if !proxy_ours {
+    if wrote_proxy && !proxy_ours {
         drop_files(paths)?;
         drop_pristine(paths)?;
         return Ok(UndoOutcome::NotOurs);
@@ -89,6 +92,15 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
 
     if let Some(env) = doc.get_mut("env").and_then(Value::as_object_mut) {
         for (key, before) in &ledger.before {
+            // A base URL that no longer names a loopback router is the user's.
+            if key == "ANTHROPIC_BASE_URL"
+                && env
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !proxy_is_ours(value))
+            {
+                continue;
+            }
             match before {
                 Some(value) => {
                     env.insert(key.clone(), Value::String(value.clone()));
@@ -141,8 +153,8 @@ pub fn undo(paths: &Paths) -> Result<UndoOutcome, SettingsError> {
     Ok(UndoOutcome::Restored { exact: false })
 }
 
-/// Whether an `HTTPS_PROXY` value names a loopback router: huddle never adopts a loopback proxy
-/// the user set, so any loopback value counts as ours.
+/// Whether an `HTTPS_PROXY` or `ANTHROPIC_BASE_URL` value names a loopback router: huddle never
+/// adopts a loopback proxy the user set, so any loopback value counts as ours.
 fn proxy_is_ours(value: &str) -> bool {
     let without_scheme = value
         .strip_prefix("http://")

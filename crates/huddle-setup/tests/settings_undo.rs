@@ -243,3 +243,68 @@ fn a_user_change_between_the_patches_stays_after_undo() {
     assert!(after.get("modelPicker").is_none(), "{after}");
     assert_ne!(fs::read(&settings).expect("read"), ODD_FORMAT.as_bytes());
 }
+
+/// A user with their own proxy gets base-URL mode. Undo after another writer touched the file
+/// takes the router base URL and tool search out, and leaves the user's proxy alone.
+#[test]
+fn s67_base_url_mode_undo_takes_the_router_base_url_out() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(
+        &settings,
+        "{\"env\":{\"HTTPS_PROXY\":\"http://corp:3128\"}}\n",
+    )
+    .expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+    let patched: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(
+        patched["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:18999"
+    );
+
+    let mut doc = patched;
+    doc["userAdded"] = serde_json::json!(true);
+    fs::write(&settings, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after["env"]["HTTPS_PROXY"], "http://corp:3128");
+    assert!(after["env"].get("ANTHROPIC_BASE_URL").is_none(), "{after}");
+    assert!(after["env"].get("ENABLE_TOOL_SEARCH").is_none(), "{after}");
+    assert_eq!(after["userAdded"], true);
+    assert!(!ledger_path(&paths).exists());
+}
+
+/// A base URL the user pointed elsewhere after a base-URL install is theirs: undo keeps it.
+#[test]
+fn s67_a_base_url_the_user_repointed_stays() {
+    let (_home, paths, target) = fixture();
+    fs::create_dir_all(&paths.claude_dir).expect("mkdir");
+    let settings = settings_path(&paths);
+    fs::write(
+        &settings,
+        "{\"env\":{\"HTTPS_PROXY\":\"http://corp:3128\"}}\n",
+    )
+    .expect("write");
+    apply_proxy(&paths, &target).expect("patch");
+
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    doc["env"]["ANTHROPIC_BASE_URL"] = serde_json::json!("https://gateway.corp");
+    fs::write(&settings, serde_json::to_string(&doc).expect("ser")).expect("write");
+
+    assert_eq!(
+        undo(&paths).expect("undo"),
+        UndoOutcome::Restored { exact: false }
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("read")).expect("json");
+    assert_eq!(after["env"]["ANTHROPIC_BASE_URL"], "https://gateway.corp");
+    assert_eq!(after["env"]["HTTPS_PROXY"], "http://corp:3128");
+}

@@ -1043,3 +1043,13 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** once a tool's leader is reaped, its pipes get `PIPE_DROP` (500 ms) to reach EOF and
   are then dropped. The login shell is read on the harness reader's first read, which the cache
   runs on a blocking thread.
+
+## 2026-11-30, uninstall left the base URL at a stopped router
+
+- **What happened:** a user with their own `HTTPS_PROXY` got base-URL mode at setup. After any
+  other write to settings.json, uninstall answered "not ours", left `ANTHROPIC_BASE_URL` at the
+  router and stopped the router, so every new Claude Code session called a dead port.
+- **Cause:** undo's "the proxy is no longer huddle's" stop judged the user's own proxy, which
+  huddle never wrote.
+- **Guard:** crates/huddle-setup/tests/settings_undo.rs:s67_base_url_mode_undo_takes_the_router_base_url_out
+- **Rule:** undo judges only the keys huddle wrote; a proxy huddle did not write never stops it.
