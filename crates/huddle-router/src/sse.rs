@@ -717,73 +717,35 @@ mod tests {
         assert_eq!(serde_json::to_string(&usage).expect("json"), "{}");
     }
 
-    /// A stream of `content_block_delta` frames of about 90 bytes, `total` bytes long.
-    fn delta_stream(total: usize) -> Vec<u8> {
-        let event = "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n";
-        let mut stream = Vec::with_capacity(total + event.len());
-        while stream.len() < total {
-            stream.extend_from_slice(event.as_bytes());
+    /// About 64 KiB of `content_block_delta` frames between a `message_start`, a mid-stream
+    /// `message_delta` and the closing one, so pieces of 1 KiB and 16 KiB cut lines anywhere.
+    fn usage_stream() -> Vec<u8> {
+        let delta = b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n";
+        let mut stream = b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}\n\n".to_vec();
+        for at in 0..700 {
+            if at == 350 {
+                stream.extend_from_slice(b"data: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":40}}\n\n");
+            }
+            stream.extend_from_slice(delta);
         }
+        stream.extend_from_slice(b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":78}}\n\n");
         stream
     }
 
-    /// The median of ten timed runs, in nanoseconds.
-    fn median_ns(mut run: impl FnMut()) -> f64 {
-        let mut runs: Vec<u128> = (0..10)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                run();
-                started.elapsed().as_nanos()
-            })
-            .collect();
-        runs.sort();
-        runs[runs.len() / 2] as f64
-    }
-
-    /// Prints what `feed` costs per chunk and per byte on a 2 MiB delta stream, and the split
-    /// between finding line ends and reading each line. Run with
-    /// `cargo test --release -p huddle-router --lib x149_feed_timing -- --ignored --nocapture`.
     #[test]
-    #[ignore]
-    fn x149_feed_timing() {
-        let stream = delta_stream(2 * 1024 * 1024);
+    fn x149_pieces_of_1_and_16_kib_read_the_same_usage_as_one_piece() {
+        let stream = usage_stream();
+        let mut whole = SseUsageTracker::new();
+        whole.feed(&stream);
+        assert_eq!(whole.usage(), Some(&expected_usage()));
+        assert!(whole.first_token_seen());
         for size in [1024usize, 16 * 1024] {
-            let chunks: Vec<&[u8]> = stream.chunks(size).collect();
-            let feed = median_ns(|| {
-                let mut tracker = SseUsageTracker::new();
-                for chunk in &chunks {
-                    tracker.feed(std::hint::black_box(chunk));
-                }
-                assert!(tracker.first_token_seen());
-            });
-            let search = median_ns(|| {
-                let mut lines = 0usize;
-                for chunk in &chunks {
-                    let chunk: &[u8] = std::hint::black_box(chunk);
-                    let mut start = 0;
-                    while let Some(at) = chunk[start..].iter().position(|&b| b == b'\n') {
-                        lines += 1;
-                        start += at + 1;
-                    }
-                }
-                std::hint::black_box(lines);
-            });
-            let lines: Vec<&[u8]> = stream.split(|&b| b == b'\n').collect();
-            let read = median_ns(|| {
-                let mut token = false;
-                for line in &lines {
-                    token |= take(std::hint::black_box(line)).1;
-                }
-                assert!(token);
-            });
-            let per = |ns: f64| (ns / chunks.len() as f64, ns / stream.len() as f64);
-            let (feed_chunk, feed_byte) = per(feed);
-            let (search_chunk, search_byte) = per(search);
-            let (read_chunk, read_byte) = per(read);
-            println!(
-                "chunk {size} B, {} chunks: feed {feed_chunk:.0} ns/chunk {feed_byte:.3} ns/B; line ends {search_chunk:.0} ns/chunk {search_byte:.3} ns/B; reading lines {read_chunk:.0} ns/chunk {read_byte:.3} ns/B",
-                chunks.len()
-            );
+            let mut pieces = SseUsageTracker::new();
+            for piece in stream.chunks(size) {
+                pieces.feed(piece);
+            }
+            assert_eq!(pieces.usage(), whole.usage(), "pieces of {size} B");
+            assert_eq!(pieces.first_token_seen(), whole.first_token_seen());
         }
     }
 }

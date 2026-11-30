@@ -998,25 +998,19 @@ mod tests {
         assert!(lost.set.len() <= MAX_LOST, "{}", lost.set.len());
     }
 
-    /// The one `mark_lost` call that clears the most stale ids: `order` at its cap, its older half
-    /// stale. Run with `--release -- --ignored --nocapture`.
+    /// The one `mark_lost` call that clears the most stale ids: `order` at its cap, its older
+    /// half stale. It drops exactly `CLEAR_STEP` stale ids and keeps every live one.
     #[test]
-    #[ignore = "timing bench"]
-    fn x150_bench_the_worst_clear_of_stale_ids() {
-        let mut times = Vec::new();
-        for _ in 0..20 {
-            let (shared, _) = shared(1000);
-            stale_front(&shared);
-            let started = Instant::now();
-            shared.mark_lost(2 * MAX_LOST as u64);
-            times.push(started.elapsed());
-        }
-        times.sort();
-        eprintln!(
-            "x150 worst clear: median {:?}, worst {:?}",
-            times[times.len() / 2],
-            times[times.len() - 1]
-        );
+    fn x150_the_worst_clear_keeps_exactly_the_live_ids_in_one_step() {
+        let (shared, _) = shared(1000);
+        stale_front(&shared);
+        let cap = MAX_LOST as u64;
+        let before = shared.lost.lock().unwrap().order.len();
+        shared.mark_lost(2 * cap);
+        let lost = shared.lost.lock().unwrap();
+        assert_eq!(before + 1 - lost.order.len(), CLEAR_STEP);
+        assert_eq!(lost.set, (cap..=2 * cap).collect::<HashSet<u64>>());
+        assert_eq!(lost.order.front(), Some(&(CLEAR_STEP as u64)));
     }
 
     #[test]
