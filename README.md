@@ -739,7 +739,7 @@ part of a release:
 
 | `VERSION` | Git tag | GitHub release |
 |---|---|---|
-| `0.0.11` | `v0.0.11` | `huddle 0.0.11` |
+| `0.0.12` | `v0.0.12` | `huddle 0.0.12` |
 
 - `release.yml` refuses a tag that does not match `VERSION`.
 - `plugin/dist/run` carries the version it downloads, and it equals `VERSION`.
