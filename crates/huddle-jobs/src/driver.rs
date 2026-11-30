@@ -187,7 +187,6 @@ fn repo_error(err: GitError, dir: &Path) -> DriveError {
 pub fn drive(store: &JobStore, job_id: &str, env: &Env) -> Result<Job, DriveError> {
     let (mut job, index) = claim(store, job_id)?;
     let dir = store.job_dir(job_id);
-    write_driver_record(&dir)?;
     let turn = run_attempt(&job, index, &dir, env);
     let event = finish(&mut job, index, turn, &dir, env);
     job.change = overview::change_stat(&job);
@@ -197,9 +196,10 @@ pub fn drive(store: &JobStore, job_id: &str, env: &Env) -> Result<Job, DriveErro
     Ok(job)
 }
 
-/// Reads the record, refuses a job that is not queued, clears a stale stop file, prepares the
-/// attempt to run, and moves the job to running. A lost claim (another driver updated first)
-/// is a store error.
+/// Reads the record, refuses a job that is not queued, clears a stale stop file, writes the
+/// driver's record, prepares the attempt to run, and moves the job to running. The record comes
+/// first, so a sweep or a cancel never sees a running job without one. A lost claim (another
+/// driver updated first) is a store error.
 fn claim(store: &JobStore, job_id: &str) -> Result<(Job, usize), DriveError> {
     let mut job = store.get(job_id).map_err(DriveError::Store)?;
     if job.state != JobState::Queued {
@@ -210,6 +210,7 @@ fn claim(store: &JobStore, job_id: &str) -> Result<(Job, usize), DriveError> {
     }
     // A stop file a previous run left behind must not stop this one.
     let _ = fs::remove_file(store.job_dir(job_id).join("stop"));
+    write_driver_record(&store.job_dir(job_id))?;
     let index = match job.pending_attempt() {
         Some(index) => index,
         None => {
@@ -233,8 +234,13 @@ fn claim(store: &JobStore, job_id: &str) -> Result<(Job, usize), DriveError> {
     job.updated_at = now;
     job.state = model::next_state(job.state, job.access, JobEvent::Started)
         .map_err(|err| DriveError::Io(err.to_string()))?;
-    let stored = store.update(&job).map_err(DriveError::Store)?;
-    Ok((stored, index))
+    match store.update(&job) {
+        Ok(stored) => Ok((stored, index)),
+        Err(err) => {
+            let _ = fs::remove_file(liveness::driver_record_path(&store.job_dir(job_id)));
+            Err(DriveError::Store(err))
+        }
+    }
 }
 
 /// Writes the driver's own process record, so the sweep can tell a live driver from a dead one.

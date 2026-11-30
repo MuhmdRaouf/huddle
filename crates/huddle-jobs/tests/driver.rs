@@ -372,3 +372,21 @@ fn the_outcome_comes_from_the_exit_and_not_from_a_late_stop_file() {
         }
     ));
 }
+
+#[test]
+fn s02_a_job_is_never_running_without_its_driver_record() {
+    let r = rig();
+    let (store, job) = submit(&r.paths, &input("261130-s02a01", Access::Write, &r)).unwrap();
+    // A folder where the record goes: the record cannot be written.
+    std::fs::create_dir_all(huddle_jobs::liveness::driver_record_path(
+        &store.job_dir(&job.id),
+    ))
+    .unwrap();
+    let env = fake_harness_env(&r, REPORT, 0);
+    assert!(drive(&store, &job.id, &env).is_err());
+    assert_eq!(
+        store.get(&job.id).unwrap().state,
+        JobState::Queued,
+        "the claim waits for the driver's record"
+    );
+}
