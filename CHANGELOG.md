@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.0.12
+
+Every model list shows the models huddle knows, by name, and `/huddle:<provider>:models` stays inside Claude Code and asks in Claude's dialog. Delegation, setup and uninstall, the router, history, the dashboard and the installer each get a round of fixes.
+
+After the upgrade, `/huddle:<provider>:models` no longer opens a browser: it lists the models, then Claude asks in its dialog which to keep in `/model`; `huddle provider <provider> models --open` opens the dashboard's tick list. A model list shows names only, never an id or a price, and `add`, `remove` and `set` take a model's name as well as its id. `/huddle:kimi:setup`, `/huddle:minimax:setup` and `/huddle:qwen:setup` pick the newest model, Kimi K3.1 Pro, MiniMax M3.1 Flash and Qwen 4 Max; an install that has a pick keeps it, and these three models have no price in huddle yet, so their requests show no cost. One job per tree: a job is refused while a write job runs in the same folder or a nested one, and a write job is refused beside any running job in its tree. `jobs/`, each `jobs/<repo>/` folder and each job's folder are private, 0700 with a job's files at 0600; an older folder is tightened the next time a job is written under it. `huddle uninstall` takes an old huddle router address out of `settings.json` instead of bringing it back, and then says `removed huddle's keys from settings.json`, not that the file was restored exactly. When `settings.json` is a link to a file huddle created, `huddle uninstall` writes `{}` through the link and keeps the link and its target. `/huddle:setup` stops when the download host cannot be reached and no huddle is installed, and keeps a runnable installed huddle when one is there. Setup and update verify a release's attestation with `gh attestation verify` when `gh` is installed and signed in, and install nothing when it fails; without `gh` they check `SHA256SUMS` and say the attestation was not verified. Captured text: a message part no stored request uses is deleted with its texts, and every router start scans the captured text once for parts no request uses and prunes it once past its keep, then the hourly prune follows an hour later. The history prune is skipped, and the dashboard says so, while `config.toml` does not parse or `[history] keep_days` is not a positive whole number. Only you start a huddle command: Claude can run `/huddle:run` itself, and every other `/huddle:` command runs only when you type it. The plugin carries a version, equal to `VERSION`.
+
+### Models
+
+- Every model the five providers offer is in huddle under its name, older ones included, so a list never shows an unknown id for a model the provider names.
+- A model list shows, newest first, the models huddle knows out of what the provider's own list returns, then the ones huddle does not know yet, marked `new`, then any model that is ticked or in `/model`, so it can be unticked.
+- A `new` model is never added by itself: only a tick writes it, under a name made from its id.
+- Only plain ids show or are written: ASCII letters, digits, `.`, `-` and `_`, with an optional `[1m]` at the end, at most 96 bytes.
+- Two models with the same name show their ids in brackets.
+- An install with no recorded pick keeps the model huddle wrote for it, and a pick saved by another huddle at the same moment is never overwritten.
+
+### Commands
+
+- Inside Claude Code, `/huddle:<provider>:models` prints the list and the link to the dashboard's tick list, then asks in Claude's dialog which models to keep, with the current picks marked `picked`; cancelling the dialog changes nothing.
+- `add`, `remove` and `set` take a model's name in any case, quoted when it has spaces, such as `"GLM 5.3 Flash"`, and refuse anything else with the list of names.
+- Every command file's frontmatter is valid YAML, and the provider commands' descriptions are quoted.
+
+### Delegation
+
+- `/huddle:result <id> --accept` commits only the job's changes and leaves your own uncommitted work as it is.
+- `--accept` runs the gates with the login shell's `PATH`, from the MCP tool too, and `--return` starts the job again with that `PATH`.
+- Cancelling a job, or the sweep of a dead one, also ends the job's setup and gate commands.
+- A task that starts with `-` reaches every harness as the task, never as an option.
+- A job read while its driver starts, or with an unreadable start token, is judged by its driver's process and never signalled by mistake.
+- A waiting `/huddle:run` and the MCP `huddle_run` tool end when the job record is gone or cannot be read, and `huddle_run` ends when its caller leaves.
+- A harness is checked once per run.
+
+### Setup and uninstall
+
+- Uninstall after a base-URL install takes `ANTHROPIC_BASE_URL` out even when you set your own proxy.
+- Uninstall keeps a linked `settings.json` a link, and leaves a proxy key you changed after setup as you set it.
+- huddle edits `settings.json` under a lock, so two huddle commands at once never overwrite each other's change.
+- Setup writes its ledger before it changes `settings.json`, so a crash in between can still be undone.
+- An unreadable `providers.toml` is refused with an error and left as it is.
+- An undo or a provider remove with nothing set up writes no file and leaves no state folder.
+
+### Router
+
+- A login profile that leaves a background job holding its output does not hold the router's start.
+- `huddle router stop` after a handover ends the old router and its draining worker too.
+- Removing the last provider drops its lane at once, so no request goes out with the deleted key.
+- A body whose `Content-Length` is over the limit gets its 413 before the body is read.
+- A shared HTTP/2 connection to a provider stays open until its last answer ends.
+- Every spelling of this machine's address, such as `localhost.`, `127.0.0.2` or `::ffff:127.0.0.1`, counts as loopback when the router checks that it does not call itself.
+- The prompt hook starts a stopped router at most once a minute.
+- A refused thread start or a handover accept error is one log line, and the router keeps serving.
+- The MCP `huddle_router_log` tool answers at most 2000 lines for a `since` window.
+
+### History
+
+- The history prune deletes in steps of at most 5000 rows, so the writer never loses a batch while a large prune runs.
+- A history database that will not open is a log line, and the next batch opens it again.
+- A history fill that fails is a line in the router log.
+- The router's health answer has `history_dropped`: the finished requests the history lost since start.
+- Day keys and day buckets use the zone offset in force at each request's own time, so days across a daylight-saving change are cut at midnight.
+- A history totals question that names more than 50 sessions is refused.
+- A captured answer that streams for more than 10 minutes is stored, and a capture thread that fails to start is a log line and starts again on the next request.
+
+### Dashboard
+
+- The page says when history pruning is skipped and why, and keeps every row in view while it is.
+- A saved link with a range huddle cannot show keeps the current range instead of leaving the page blank.
+- A state or history request that gets no answer is given up and the next poll runs, and an older answer never replaces a newer one.
+- A history bucket with no first-token time reads as unknown, not 0 ms.
+- No change badge shows when the last third of the range has no value.
+- The Requests page counts its rows from the page shown, newest first.
+- A project folder named like a built-in name, such as `constructor`, shows like any other.
+
+### Installer and releases
+
+- Setup names a network or disk failure, builds from source only when no release is published, and names a missing `curl`.
+- A failed copy into `bin/` keeps the installed huddle and its link.
+- `/huddle:update` replaces a local build with the published build of the same version.
+- The installer downloads over `https` only, with TLS 1.2 or newer, and refuses a redirect that leaves `https`.
+- A hangup ends the installer with exit code 129.
+- A release is published only from a green commit on `main` whose binaries fit the size limit, each release carries a GitHub build-provenance attestation, and its notes are built in a job that cannot write the release.
+
+### Security
+
+- The session-start hook and the MCP `huddle_providers` tool ask the key store whether a key exists and never read the key.
+- The daemon's output masks a bearer token in compact header shapes and a bare provider key, and a crash line is masked before it is filed.
+- Copies of `settings.json` are written through a fresh private temp file, never at the umask's mode.
+- An existing CA folder that others can read is tightened to 0700.
+
 ## 0.0.11
 
 You pick a provider's models with checkboxes, in a terminal or on the dashboard through your own domain, and what you pick shows in `/model` under a readable name.
