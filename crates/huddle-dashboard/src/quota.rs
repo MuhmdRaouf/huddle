@@ -386,13 +386,17 @@ fn percent(value: &Value) -> Option<u64> {
 }
 
 /// `data.limits[]`: the first TOKENS_LIMIT is the 5 hour window, the second the week;
-/// TIME_LIMIT is the month. A reset of null or 0 is unknown.
+/// TIME_LIMIT is the month. A reset of null or 0 is unknown. An entry with no type or no
+/// usable percentage is left out, and the others still count.
 fn parse_zai(json: &Value) -> Option<Parsed> {
     let limits = json.get("data")?.get("limits")?.as_array()?;
     let mut tokens = 0;
     let mut windows = Vec::new();
     for limit in limits {
-        let name = match limit.get("type")?.as_str()? {
+        let Some(kind) = limit.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = match kind {
             "TOKENS_LIMIT" => {
                 tokens += 1;
                 match tokens {
@@ -404,7 +408,9 @@ fn parse_zai(json: &Value) -> Option<Parsed> {
             "TIME_LIMIT" => "Month",
             _ => continue,
         };
-        let used = percent(limit.get("percentage")?)?;
+        let Some(used) = limit.get("percentage").and_then(percent) else {
+            continue;
+        };
         let reset = limit
             .get("nextResetTime")
             .and_then(Value::as_u64)

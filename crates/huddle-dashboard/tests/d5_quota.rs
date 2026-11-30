@@ -104,6 +104,28 @@ async fn d5_zai_quota_parses_windows_and_resets() {
 }
 
 #[tokio::test]
+async fn s47_one_malformed_limit_entry_keeps_the_windows_that_parsed() {
+    let body = r#"{"data":{"limits":[
+ {"unit":9,"percentage":50},
+ {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":63,"nextResetTime":1794018000000},
+ {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":null,"nextResetTime":1794500000000},
+ {"type":"NEW_LIMIT","percentage":null},
+ {"type":"TIME_LIMIT","unit":5,"number":1,"percentage":4,"nextResetTime":null}]}}"#;
+    let fake = answering(200, body).await;
+    let quota = fetcher(vec![("zai", format!("{}/q", fake.url()))]);
+    quota.refresh(T0, 1, &enabled(&["zai"])).await;
+    let view = quota.view().remove("zai").expect("zai row");
+    assert_eq!(view.error, None);
+    let windows: Vec<_> = view
+        .windows
+        .iter()
+        .map(|w| (w.name.as_str(), w.used_pct))
+        .collect();
+    // The week entry with no percentage is left out; the 5 hour and month windows stay.
+    assert_eq!(windows, vec![("5 hours", Some(63)), ("Month", Some(4))]);
+}
+
+#[tokio::test]
 async fn d5_a_changed_or_failed_answer_is_quota_unknown() {
     let cases = [
         (200, r#"{"data":{"something":"else"}}"#),
