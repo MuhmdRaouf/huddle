@@ -1,4 +1,5 @@
 pub mod capture_boot;
+pub mod config_state;
 pub mod handover;
 pub mod history_sink;
 pub mod history_upkeep;

@@ -18,15 +18,16 @@ use crate::connect::{ConnectCtx, Decrypt, TunnelTracker, Warm, connect_handler};
 use crate::crashlog::is_event;
 use crate::health::FdGauge;
 use crate::keycache::sources_for;
-use crate::lane::{Lane, LaneError, Logger, identity_only};
+use crate::lane::{Lane, LaneError, Logger, identity_only, respond};
 use crate::live::{ByteClock, Finish, HistorySink, LiveState, RequestStart};
 pub use crate::probe::ProbeTiming;
 use crate::probe::{self, ProbeHandle, ProbeTarget};
+use crate::refusal::held_lanes_answer;
 use crate::route_table::RouteTable;
 use crate::router_events::{PathFailing, PathRecovery};
 use crate::server::{
-    BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, STATE_PATH, ServerLimits, TEXT_PATH,
-    cut_response, entry_handler, forget_handler, receive_within,
+    BODY_LIMIT, EntryCtx, HISTORY_PATH, Handler, LIVE_PATH, RespBody, STATE_PATH, ServerLimits,
+    TEXT_PATH, cut_response, entry_handler, forget_handler, receive_within,
 };
 use crate::sse::Usage;
 use crate::telemetry::Telemetry;
@@ -43,7 +44,7 @@ use huddle_pki::leaf::LeafCache;
 use hyper::body::Bytes;
 use hyper::header::HeaderMap;
 use hyper::http::request::Parts;
-use hyper::{Method, Uri};
+use hyper::{Method, Response, Uri};
 use rustls::RootCertStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
@@ -231,6 +232,9 @@ pub struct Router {
     capture_ids: OnceLock<CaptureIds>,
     /// Set once by the daemon at start; without it no request body is tapped.
     capture_sink: OnceLock<Arc<dyn CaptureSink>>,
+    /// The settings file whose fault holds every lane, while one does; read only when a
+    /// provider model finds no lane.
+    held: RwLock<Option<&'static str>>,
 }
 
 impl Router {
@@ -319,8 +323,9 @@ impl Router {
                                 events.track(lane.provider().id, &model);
                                 lane.forward_streamed(parts, body, &model).await
                             }
-                            // The lane left between the decision and this call; the client retries.
-                            None => cut_response(),
+                            None => {
+                                router.no_lane(&RequestEvents::from_parts(&parts), provider, &model)
+                            }
                         }
                     })
                 })
@@ -347,7 +352,7 @@ impl Router {
                                     events.track(provider.id, &model);
                                     lane.forward(parts, body, &model).await
                                 }
-                                None => cut_response(),
+                                None => router.no_lane(&events, provider.id, &model),
                             },
                             Route::Anthropic => {
                                 events.track("anthropic", &model);
@@ -390,6 +395,7 @@ impl Router {
                 capture: Arc::default(),
                 capture_ids: OnceLock::new(),
                 capture_sink: OnceLock::new(),
+                held: RwLock::new(None),
             }
         })
     }
@@ -627,10 +633,39 @@ impl Router {
             .collect()
     }
 
-    /// Swaps the lanes for the given enabled providers. An empty list drops every lane, so each
-    /// model goes to Anthropic. A lane that stays enabled keeps its state, so its key cache
-    /// survives; only lanes for newly enabled providers are built. A request already routed
-    /// keeps its lane.
+    /// Drops every lane because `file` does not parse: a model any provider claims is answered
+    /// with a refusal naming the file, and every other model goes to Anthropic as before. The
+    /// next `reload` ends the hold.
+    pub fn hold_lanes(&self, file: &'static str) {
+        *self.held.write().unwrap_or_else(PoisonError::into_inner) = Some(file);
+        let table = Arc::new(RouteTable::new(provider_ids().to_vec(), Vec::new()));
+        *self.lanes.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Vec::new());
+        *self.routes.write().unwrap_or_else(PoisonError::into_inner) = table;
+    }
+
+    /// The answer for a provider model whose lane is gone: the held-lanes refusal while a file
+    /// holds the lanes, else a cut, since the lane left between the decision and this call and
+    /// the client retries.
+    fn no_lane(
+        &self,
+        events: &RequestEvents,
+        provider: &'static str,
+        model: &str,
+    ) -> Response<RespBody> {
+        let held = *self.held.read().unwrap_or_else(PoisonError::into_inner);
+        let (Some(file), Some(entry)) = (held, provider_by_id(provider)) else {
+            return cut_response();
+        };
+        let answer = held_lanes_answer(entry.display, file);
+        events.track(provider, model);
+        events.emit(answer.status, Some(format!("{file} does not parse")));
+        respond(answer)
+    }
+
+    /// Swaps the lanes for the given enabled providers and ends a hold. An empty list drops every
+    /// lane, so each model goes to Anthropic. A lane that stays enabled keeps its state, so its
+    /// key cache survives; only lanes for newly enabled providers are built. A request already
+    /// routed keeps its lane.
     pub fn reload(self: &Arc<Self>, names: &[String]) {
         let fresh = build_lanes(&self.env, &self.paths, &self.client, &self.log, names);
         let old = self
@@ -654,6 +689,7 @@ impl Router {
         let table = Arc::new(RouteTable::from_lanes(&lanes));
         *self.lanes.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(lanes);
         *self.routes.write().unwrap_or_else(PoisonError::into_inner) = table;
+        *self.held.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 

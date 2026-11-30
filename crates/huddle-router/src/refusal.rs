@@ -165,6 +165,21 @@ pub fn key_timeout_answer(provider: &str, display: &str) -> Replacement {
     }
 }
 
+/// The answer for a provider model while the router holds every lane because `file` does not
+/// parse: the refusal shape, naming the file and never its content.
+pub fn held_lanes_answer(display: &str, file: &str) -> Replacement {
+    Replacement {
+        status: REFUSAL_STATUS,
+        headers: REFUSAL_HEADERS.to_vec(),
+        body: error_body(
+            "invalid_request_error",
+            &format!(
+                "{display} is off while huddle's {file} does not parse: fix {file}, then retry. Claude models are not affected."
+            ),
+        ),
+    }
+}
+
 /// The 400 Claude Code reads as a rejected beta: it drops threading and resends the whole
 /// conversation.
 pub fn threads_beta_answer(provider: &str, tokens: &[String]) -> Replacement {
@@ -406,6 +421,17 @@ mod tests {
             .as_str()
             .expect("message")
             .to_string()
+    }
+
+    #[test]
+    fn s89_a_held_lane_is_a_400_that_names_the_file() {
+        let answer = held_lanes_answer("Kimi", "config.toml");
+        assert_eq!(answer.status, 400);
+        assert_eq!(answer.headers, REFUSAL_HEADERS.to_vec());
+        assert_eq!(
+            message(&answer),
+            "Kimi is off while huddle's config.toml does not parse: fix config.toml, then retry. Claude models are not affected."
+        );
     }
 
     #[test]

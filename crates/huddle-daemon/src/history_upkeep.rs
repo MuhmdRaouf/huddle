@@ -135,17 +135,11 @@ pub enum PruneOutcome {
 /// `[history]` or the key is missing; a skip when the file cannot be read or does not parse,
 /// `history` is not a table, or the key is not a positive whole number.
 pub fn retention_days(config_path: &Path) -> Result<u64, PruneSkip> {
-    let text = match std::fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DEFAULT_KEEP_DAYS);
-        }
-        Err(_) => return Err(PruneSkip::ConfigUnreadable),
-    };
-    let table = text
-        .parse::<toml::Table>()
-        .map_err(|_| PruneSkip::ConfigUnreadable)?;
-    keep_days_in(&table)
+    match huddle_config::fault::read_config(config_path) {
+        Ok(None) => Ok(DEFAULT_KEEP_DAYS),
+        Ok(Some(table)) => keep_days_in(&table),
+        Err(_) => Err(PruneSkip::ConfigUnreadable),
+    }
 }
 
 /// `[history] keep_days` of a parsed config: the default when `history` is absent or is a table

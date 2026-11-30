@@ -635,7 +635,7 @@ fn forwardable(target: &Uri) -> bool {
 }
 
 /// A refusal as the client's answer: its status, its headers, its whole body.
-fn respond(replacement: Replacement) -> Response<RespBody> {
+pub(crate) fn respond(replacement: Replacement) -> Response<RespBody> {
     let mut response = Response::new(full_body(replacement.body));
     *response.status_mut() =
         StatusCode::from_u16(replacement.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

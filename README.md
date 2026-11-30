@@ -429,8 +429,9 @@ key and never adds a provider. A page from another site cannot read the dashboar
 a browser read the router sees as cross-site is refused unless its Origin is
 the loopback or a listed host. Requests with no browser metadata — curl, the
 CLI, the MCP — work as before. The page has no login, so keep the domain on a
-network you trust. A broken `config.toml` leaves the loopback as the only way
-in; the error is in `router.log` and in `huddle router status`.
+network you trust. A `config.toml` that does not parse when the router starts
+leaves the loopback as the only way in; one that breaks while the router runs
+keeps the hosts it had. The error is in `router.log` and in `huddle router status`.
 
 ## Commands
 
@@ -613,6 +614,7 @@ Files huddle writes on your machine:
    byte.
 
 - **The router will not start.** `huddle router status` prints the start command and the log path; `~/.local/state/huddle/router.log` names the failure.
+- **`config.toml` does not parse.** The router still starts and serves Claude models. Started on the broken file, it serves no provider model (each such request gets a 400 naming `config.toml`), captures nothing, trusts no dashboard host and deletes nothing. A file that breaks while the router runs keeps the router's last good settings and stops every prune. `router.log` names the file with the line and column once, never its text. Fix the file: the router takes it within 2 s, with no restart.
 - **The router crashed.** `huddle router status` shows `parent pid`, `worker pid` and `restarts`; a crashed worker comes back on its own within a second (status reads `restarting` until it answers) and `huddle router log` names how it ended (`worker exited (signal 9), restarted in 0 ms`). `huddle router stop` ends both.
 - **Requests fail with 407 or 502.** `huddle router status` names the missing part in its `wiring:` line; run `/huddle:setup` again.
 - **A key is refused.** Setup names the status the provider sent. Check the key at the provider's key page, then run `/huddle:<p>:setup` again; the stored key stays as it was.

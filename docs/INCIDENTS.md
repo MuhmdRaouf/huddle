@@ -1478,3 +1478,23 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   masker, so a crash line is masked the same way as any other output line. No code path files a
   bare key (no header name or `Bearer` before it): lane keys go out as `Bearer <key>`, Z.ai's bare
   `authorization` values are marked sensitive, and `SecretString` prints `***`.
+
+## 2026-11-30, a broken config.toml deleted captured text by the defaults
+
+- **What happened:** a review found that a `config.toml` that did not parse made each reader of
+  the file fall back its own way. The capture reader went back to the defaults, so the start's
+  text prune and the hourly one deleted captured text past 7 days even when the file said to
+  keep it longer. The hosts reader dropped every dashboard host while the router ran, and the
+  provider lanes kept serving as if nothing were wrong. Nothing told the user which file broke.
+- **Cause:** four readers of one file (hosts, capture, history keep time, HTTP/2) each decided
+  alone what a broken file meant, and a prune trusted defaults it had not read.
+- **Guard:** crates/huddle-daemon/tests/s89_broken_config.rs:s89_a_start_with_a_broken_config_serves_anthropic_only,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s89_nothing_is_pruned_while_config_is_broken,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s89_a_running_router_keeps_its_last_good_settings,
+  crates/huddle-daemon/tests/s89_broken_config.rs:s89_fixing_the_file_ends_reduced_mode,
+  crates/huddle-daemon/src/serve.rs:s89_a_prune_pass_deletes_nothing_while_config_is_broken
+- **Rule:** one check (`huddle_config::fault::read_config`) decides whether `config.toml` parses,
+  and every reader in the router goes through it. A router that starts on a broken file serves
+  Claude models only: no provider lane, no capture, no dashboard host. A file that breaks while
+  the router runs keeps the last good settings. In both cases no prune deletes anything until the
+  file parses, and the log names the file and position, never its text.

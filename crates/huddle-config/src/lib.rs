@@ -3,6 +3,7 @@ pub mod capture;
 pub mod clock;
 pub mod dashboard_hosts;
 pub mod env;
+pub mod fault;
 pub mod files;
 pub mod mcp_token;
 pub mod models_file;

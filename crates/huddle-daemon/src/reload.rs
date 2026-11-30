@@ -1,6 +1,6 @@
-//! huddle-daemon: reload. The daemon's providers.toml poll: stat the file each tick, read it
-//! when its fingerprint changed, say when the lanes should change, and log a bad file once per
-//! distinct error.
+//! huddle-daemon: reload. The daemon's polls of providers.toml and config.toml: stat the file
+//! each tick, read it when its fingerprint changed, say what should change, and log a bad file
+//! once per distinct error.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use huddle_config::capture::{self, CaptureSettings};
 use huddle_config::dashboard_hosts;
+use huddle_config::fault::{self, Fault};
 use huddle_config::providers_file::{providers_path, read_enabled};
 
 /// How often the daemon polls providers.toml.
@@ -76,103 +77,70 @@ impl ProvidersWatch {
     }
 }
 
-/// Watches config.toml's dashboard hosts. The poll stats the file first and reads it only when
-/// its fingerprint (mtime, length) changed, so an untouched file costs no read while an added
-/// host still applies within one poll.
-pub struct DashboardHostsWatch {
-    path: PathBuf,
-    /// The fingerprint the last tick saw; `None` until the first read, so the first tick always
-    /// reads and startup gets the file's hosts.
-    last: Option<Fingerprint>,
-    /// The hosts of the last read. A tick whose fingerprint matches the last one answers these
-    /// without reading again.
-    hosts: Vec<String>,
-    last_error: Option<String>,
+/// What one read of config.toml gives the router: the dashboard hosts, the `[capture]` table and
+/// whether the file parses.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigRead {
+    pub hosts: Vec<String>,
+    pub capture: CaptureSettings,
+    /// Set while the file does not parse; the hosts and capture are then those of the last good
+    /// read (none and off when there was none).
+    pub fault: Option<Fault>,
 }
 
-impl DashboardHostsWatch {
-    pub fn new(path: PathBuf) -> DashboardHostsWatch {
-        DashboardHostsWatch {
-            path,
-            last: None,
-            hosts: Vec::new(),
-            last_error: None,
-        }
-    }
-
-    /// One poll: the hosts the file lists now, or while its fingerprint holds, the hosts of the
-    /// last read. A file that cannot be read or parsed lists none, so the router accepts the
-    /// loopback only, and `log` gets the error once per distinct error; a good read resets
-    /// that, so a later break is reported again.
-    pub fn tick(&mut self, log: &dyn Fn(String)) -> Vec<String> {
-        let now = fingerprint(&self.path);
-        if self.last.as_ref() == Some(&now) {
-            return self.hosts.clone();
-        }
-        self.last = Some(now);
-        match dashboard_hosts::read(&self.path) {
-            Ok(hosts) => {
-                self.last_error = None;
-                self.hosts = hosts.clone();
-                hosts
-            }
-            Err(err) => {
-                self.hosts = Vec::new();
-                let line = format!("huddle-router: {err}");
-                if self.last_error.as_deref() != Some(line.as_str()) {
-                    log(line.clone());
-                    self.last_error = Some(line);
-                }
-                Vec::new()
-            }
-        }
-    }
-}
-
-/// Watches config.toml's `[capture]` table with the same fingerprint rule as the hosts: an
-/// untouched file costs no read, and a change applies within one poll.
-pub struct CaptureWatch {
+/// Watches config.toml: the dashboard hosts and the `[capture]` table. The poll stats the file
+/// first and reads it only when its fingerprint (mtime, length) changed, so an untouched file
+/// costs no read while a change applies within one poll.
+pub struct ConfigWatch {
     path: PathBuf,
     /// `None` until the first read, so the first tick always reads.
     last: Option<Fingerprint>,
-    settings: CaptureSettings,
+    /// The answer of the last read; a tick whose fingerprint matches answers it again.
+    read: ConfigRead,
     last_error: Option<String>,
 }
 
-impl CaptureWatch {
-    pub fn new(path: PathBuf) -> CaptureWatch {
-        CaptureWatch {
+impl ConfigWatch {
+    pub fn new(path: PathBuf) -> ConfigWatch {
+        ConfigWatch {
             path,
             last: None,
-            settings: CaptureSettings::default(),
+            read: ConfigRead::default(),
             last_error: None,
         }
     }
 
-    /// One poll: the settings the file holds now, or while its fingerprint holds, those of the
-    /// last read. A file that cannot be read or parsed gives the defaults, so capture stays off,
-    /// and `log` gets the error once per distinct error.
-    pub fn tick(&mut self, log: &dyn Fn(String)) -> CaptureSettings {
+    /// One poll. A file that does not parse keeps the hosts and capture of the last good read
+    /// and answers its fault; the caller logs the fault. A host that is not a bare name lists
+    /// none, and `log` gets that error once per distinct error; a good read resets that, so a
+    /// later error is reported again.
+    pub fn tick(&mut self, log: &dyn Fn(String)) -> ConfigRead {
         let now = fingerprint(&self.path);
         if self.last.as_ref() == Some(&now) {
-            return self.settings;
+            return self.read.clone();
         }
         self.last = Some(now);
-        match capture::read(&self.path) {
-            Ok(settings) => {
-                self.last_error = None;
-                self.settings = settings;
-            }
-            Err(err) => {
-                self.settings = CaptureSettings::default();
-                let line = format!("huddle-router: {err}");
-                if self.last_error.as_deref() != Some(line.as_str()) {
-                    log(line.clone());
-                    self.last_error = Some(line);
-                }
-            }
+        if let Err(fault) = fault::check_config(&self.path) {
+            self.read.fault = Some(fault);
+            return self.read.clone();
         }
-        self.settings
+        self.read.fault = None;
+        let mut error = None;
+        self.read.hosts = dashboard_hosts::read(&self.path).unwrap_or_else(|err| {
+            error = Some(format!("huddle-router: {err}"));
+            Vec::new()
+        });
+        match capture::read(&self.path) {
+            Ok(settings) => self.read.capture = settings,
+            Err(err) => error = Some(format!("huddle-router: {err}")),
+        }
+        if let Some(line) = &error
+            && self.last_error.as_ref() != Some(line)
+        {
+            log(line.clone());
+        }
+        self.last_error = error;
+        self.read.clone()
     }
 }
 
@@ -424,19 +392,18 @@ mod tests {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
-        let mut watch = DashboardHostsWatch::new(path.clone());
+        let mut watch = ConfigWatch::new(path.clone());
         let (lines, log) = logged();
-        assert_eq!(watch.tick(&log), vec!["hub.raouf.me".to_string()]);
+        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
         make_unreadable(&path);
+        let skipped = watch.tick(&log);
         assert_eq!(
-            watch.tick(&log),
+            skipped.hosts,
             vec!["hub.raouf.me".to_string()],
             "the skip keeps the hosts of the last read"
         );
-        assert!(
-            lines.borrow().is_empty(),
-            "the unchanged file was read again: {lines:?}"
-        );
+        assert_eq!(skipped.fault, None, "the unchanged file was read again");
+        assert!(lines.borrow().is_empty(), "{lines:?}");
         make_readable_again(&path);
     }
 
@@ -444,67 +411,109 @@ mod tests {
     fn the_hosts_watch_follows_the_file() {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
-        let mut watch = DashboardHostsWatch::new(path.clone());
+        let mut watch = ConfigWatch::new(path.clone());
         let (_lines, log) = logged();
-        assert_eq!(watch.tick(&log), Vec::<String>::new(), "no file yet");
+        assert_eq!(watch.tick(&log), ConfigRead::default(), "no file yet");
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
-        assert_eq!(watch.tick(&log), vec!["hub.raouf.me".to_string()]);
+        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
         write_config(&path, "[dashboard]\nhosts = []\n");
-        assert_eq!(watch.tick(&log), Vec::<String>::new());
+        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
     }
 
     #[test]
-    fn a_broken_hosts_file_lists_none_and_logs_once_per_distinct_error() {
+    fn a_host_that_is_not_a_bare_name_lists_none_and_logs_once_per_distinct_error() {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
-        let mut watch = DashboardHostsWatch::new(path.clone());
+        let mut watch = ConfigWatch::new(path.clone());
         let (lines, log) = logged();
         write_config(&path, "[dashboard]\nhosts = [\"hub.raouf.me\"]\n");
-        assert_eq!(watch.tick(&log), vec!["hub.raouf.me".to_string()]);
-        write_config(&path, "not = [toml");
-        assert_eq!(watch.tick(&log), Vec::<String>::new());
-        assert_eq!(watch.tick(&log), Vec::<String>::new());
+        assert_eq!(watch.tick(&log).hosts, vec!["hub.raouf.me".to_string()]);
+        write_config(&path, "[dashboard]\nhosts = [\"a b\"]\n");
+        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
+        assert_eq!(watch.tick(&log).hosts, Vec::<String>::new());
         let logged = lines.borrow().clone();
         assert_eq!(logged.len(), 1, "one line, not one per poll: {logged:?}");
         assert!(logged[0].starts_with("huddle-router: "), "{logged:?}");
         assert!(logged[0].contains("config.toml"), "{logged:?}");
         write_config(&path, "[dashboard]\nhosts = []\n");
         watch.tick(&log);
-        write_config(&path, "not = [toml");
+        write_config(&path, "[dashboard]\nhosts = [\"a b\"]\n");
         watch.tick(&log);
         assert_eq!(
             lines.borrow().len(),
             2,
-            "a new break after a good read logs again"
+            "a new error after a good read logs again"
         );
+    }
+
+    #[test]
+    fn s89_a_file_that_breaks_keeps_the_last_good_hosts_and_capture() {
+        let home = TempHome::new();
+        let path = home.root().join("cfg").join("config.toml");
+        let mut watch = ConfigWatch::new(path.clone());
+        let (lines, log) = logged();
+        write_config(
+            &path,
+            "[dashboard]\nhosts = [\"hub.raouf.me\"]\n[capture]\nenabled = true\n",
+        );
+        let good = watch.tick(&log);
+        assert!(good.capture.enabled);
+        write_config(&path, "[capture]\nenabled = true\nFAKE-TOKEN-0000 = = 1\n");
+        let broken = watch.tick(&log);
+        assert_eq!(broken.hosts, good.hosts, "the host stays trusted");
+        assert_eq!(broken.capture, good.capture, "capture stays as it was");
+        let fault = broken.fault.expect("the fault");
+        assert_eq!(fault.position.map(|p| p.line), Some(3));
+        assert!(lines.borrow().is_empty(), "the caller logs the fault");
+        write_config(&path, "[capture]\nenabled = false\n");
+        let fixed = watch.tick(&log);
+        assert_eq!(fixed.fault, None);
+        assert!(!fixed.capture.enabled);
+    }
+
+    #[test]
+    fn s89_a_file_broken_from_the_first_read_trusts_no_host_and_captures_nothing() {
+        let home = TempHome::new();
+        let path = home.root().join("cfg").join("config.toml");
+        write_config(
+            &path,
+            "[dashboard]\nhosts = [\"hub.raouf.me\"]\n[capture]\nenabled = \"yes\"\n",
+        );
+        let mut watch = ConfigWatch::new(path.clone());
+        let (_lines, log) = logged();
+        let first = watch.tick(&log);
+        assert!(first.fault.is_some());
+        assert!(first.hosts.is_empty());
+        assert_eq!(first.capture, CaptureSettings::default());
     }
 
     #[test]
     fn x101_the_capture_watch_follows_the_file_and_skips_an_unchanged_one() {
         let home = TempHome::new();
         let path = home.root().join("cfg").join("config.toml");
-        let mut watch = CaptureWatch::new(path.clone());
+        let mut watch = ConfigWatch::new(path.clone());
         let (lines, log) = logged();
-        assert_eq!(watch.tick(&log), CaptureSettings::default(), "no file yet");
+        assert_eq!(
+            watch.tick(&log).capture,
+            CaptureSettings::default(),
+            "no file yet"
+        );
         write_config(&path, "[capture]\nenabled = true\nkeep_days = 3\n");
-        let on = watch.tick(&log);
+        let on = watch.tick(&log).capture;
         assert!(on.enabled);
         assert_eq!(on.keep_days, 3);
         make_unreadable(&path);
-        assert_eq!(watch.tick(&log), on, "an unchanged file is not read again");
+        assert_eq!(
+            watch.tick(&log).capture,
+            on,
+            "an unchanged file is not read again"
+        );
         assert!(lines.borrow().is_empty(), "{lines:?}");
         make_readable_again(&path);
+        write_config(&path, "[capture]\nenabled = false\n");
+        assert!(!watch.tick(&log).capture.enabled);
         write_config(&path, "[capture]\nenabled = true\n");
-        write_config(&path, "[capture]\nenabled = \"yes\"\n");
-        assert_eq!(
-            watch.tick(&log),
-            CaptureSettings::default(),
-            "a bad file leaves capture off"
-        );
-        assert_eq!(watch.tick(&log), CaptureSettings::default());
-        assert_eq!(lines.borrow().len(), 1, "one line per distinct error");
-        write_config(&path, "[capture]\nenabled = true\n");
-        assert!(watch.tick(&log).enabled);
+        assert!(watch.tick(&log).capture.enabled);
     }
 
     #[test]
