@@ -9,7 +9,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
-use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass, Values};
+use huddle_history::{Filter, GroupBy, History, Page, Range, Row, ScanBudget, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 use rusqlite::Connection;
 
@@ -183,8 +183,10 @@ fn l72_ninety_day_views_on_a_pruned_database() {
     describe("pruned", &pruned_shape);
     assert_eq!(fresh_shape.rows, pruned_shape.rows, "the same live rows");
 
-    let fresh_reader = History::open_read(&db_path(&fresh_home)).expect("open read");
-    let pruned_reader = History::open_read(&db_path(&pruned_home)).expect("open read");
+    let fresh_reader =
+        History::open_read(&db_path(&fresh_home), &ScanBudget::new()).expect("open read");
+    let pruned_reader =
+        History::open_read(&db_path(&pruned_home), &ScanBudget::new()).expect("open read");
     println!("view | fresh median / worst ms | pruned median / worst ms | ratio");
     for (name, view) in views() {
         let (mut fresh_times, mut pruned_times) = (Vec::new(), Vec::new());

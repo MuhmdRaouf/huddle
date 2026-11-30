@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use common::{all, db_path, page, row};
-use huddle_history::{Filter, History, Row};
+use huddle_history::{Filter, History, Row, ScanBudget};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -99,7 +99,7 @@ fn peak_at(path: &std::path::Path, offset: u64) -> usize {
     PEAK.store(rust_base, Ordering::Relaxed);
     let sqlite_base = sqlite_used();
     sqlite_peak(true);
-    let reader = History::open_read(path).expect("open read");
+    let reader = History::open_read(path, &ScanBudget::new()).expect("open read");
     let found = reader
         .search(Filter::new(all()), page(LIMIT, offset))
         .expect("search");
@@ -146,7 +146,7 @@ fn x193_a_deep_page_holds_no_more_than_the_first() {
 fn x193_paging_by_offset_returns_every_row_once_in_order() {
     let _alone = one_at_a_time();
     let (_home, path) = seeded(2_300);
-    let reader = History::open_read(&path).expect("open read");
+    let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
     let unpaged: Vec<Row> = {
         let mut v = Vec::new();
         let mut before = None;

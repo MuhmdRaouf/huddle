@@ -10,6 +10,7 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_daemon::mcp_http::history_permit;
 use huddle_dashboard::history_cache::{CacheKey, HistoryCache, HistoryLimit, MAX_COMPUTING};
+use huddle_history::ScanBudget;
 use huddle_mcp::{HttpService, Machine, RouterSources, Sources};
 use hyper::Request;
 use hyper::body::Bytes;
@@ -53,6 +54,7 @@ fn machine() -> Machine {
         paths: Paths::from_env(&env).expect("paths"),
         env,
         port: 1,
+        scan: ScanBudget::new(),
     }
 }
 

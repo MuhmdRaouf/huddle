@@ -5,6 +5,7 @@ use std::time::Duration;
 use huddle_config::env::Env;
 use huddle_config::mcp_token::{McpToken, token_path};
 use huddle_config::paths::{Paths, router_port};
+use huddle_history::ScanBudget;
 use huddle_mcp::{HuddleServer, Machine, pick, serve_stdio};
 
 use super::version::VERSION;
@@ -56,6 +57,7 @@ fn serve(env: &Env) -> Result<(), String> {
         paths: Paths::from_env(env).map_err(|err| err.to_string())?,
         env: env.clone(),
         port,
+        scan: ScanBudget::new(),
     };
     let sources = Arc::new(move || {
         let up = huddle_daemon::start::health(port, HEALTH_WITHIN).is_some();

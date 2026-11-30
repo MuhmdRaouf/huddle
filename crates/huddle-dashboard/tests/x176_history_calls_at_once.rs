@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use http_body_util::BodyExt;
 use huddle_dashboard::dashboard::{Dashboard, DashboardInputs};
 use huddle_dashboard::live_view::SessionsReading;
-use huddle_history::{History, Row};
+use huddle_history::{History, Row, ScanBudget};
 use huddle_router::live::LiveState;
 use hyper::StatusCode;
 use serde_json::Value;
@@ -155,7 +155,10 @@ fn rig(hold: bool, linger: Duration) -> Rig {
         worktrees: Vec::new(),
     });
     let inputs = DashboardInputs {
-        history: Arc::new(move || History::open_read(&db).ok()),
+        history: {
+            let budget = ScanBudget::new();
+            Arc::new(move || History::open_read(&db, &budget).ok())
+        },
         sessions: {
             let (running, gate) = (Arc::clone(&running), Arc::clone(&gate));
             Arc::new(move || {

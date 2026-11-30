@@ -9,7 +9,7 @@ use huddle_catalog::providers::Provider;
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
 use huddle_config::paths::Paths;
-use huddle_history::{GroupBy, History, ModelUsage, Range};
+use huddle_history::{GroupBy, History, ModelUsage, Range, ScanBudget};
 
 /// One calendar day, in milliseconds.
 const DAY_MS: u64 = 86_400_000;
@@ -61,7 +61,7 @@ pub fn run(provider: &'static Provider, env: &Env) -> i32 {
     };
     let db = paths.state_dir.join("huddle.db");
     if db.exists() {
-        match History::open(&db) {
+        match History::open_scanning(&db, &ScanBudget::new()) {
             Ok(history) => {
                 for window in &mut windows {
                     fill(window, &history, provider.id, (day + 1) * DAY_MS);

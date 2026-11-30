@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
-use huddle_history::{GroupBy, History, Range, Row};
+use huddle_history::{GroupBy, History, Range, Row, ScanBudget};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -62,7 +62,8 @@ fn seed(path: &std::path::Path, rows: u64, make: fn(u64) -> Row) {
 
 /// Ten heavy 90-day calls at once, the resident size sampled every 5 ms.
 fn ten_at_once(label: &str, path: &std::path::Path) {
-    heavy_call(path);
+    let budget = ScanBudget::new();
+    heavy_call(path, &budget);
     let before = rss_kib();
     let peak = AtomicU64::new(before);
     let done = AtomicBool::new(false);
@@ -74,7 +75,9 @@ fn ten_at_once(label: &str, path: &std::path::Path) {
                 thread::sleep(Duration::from_millis(5));
             }
         });
-        let calls: Vec<_> = (0..10).map(|_| scope.spawn(|| heavy_call(path))).collect();
+        let calls: Vec<_> = (0..10)
+            .map(|_| scope.spawn(|| heavy_call(path, &budget)))
+            .collect();
         for call in calls {
             call.join().expect("call");
         }
@@ -119,8 +122,8 @@ fn rss_kib() -> u64 {
 }
 
 /// One dashboard-sized 90-day call: session totals and day buckets on its own read handle.
-fn heavy_call(path: &std::path::Path) {
-    let reader = History::open_read(path).expect("open read");
+fn heavy_call(path: &std::path::Path, budget: &ScanBudget) {
+    let reader = History::open_read(path, budget).expect("open read");
     reader
         .totals(ninety_days(), GroupBy::Session)
         .expect("totals");
@@ -138,12 +141,13 @@ fn p13_measure_the_d1_fixture() {
     ten_at_once("d1 fixture", &path);
 
     // The dashboard's four reads at once, five rounds.
+    let budget = ScanBudget::new();
     for round in 1..=5 {
         let started = Instant::now();
         thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    let reader = History::open_read(&path).expect("open read");
+                    let reader = History::open_read(&path, &budget).expect("open read");
                     reader
                         .totals(ninety_days(), GroupBy::Reason)
                         .expect("totals");
@@ -163,11 +167,11 @@ fn p13_measure_the_d1_fixture() {
     };
     let started = Instant::now();
     for _ in 0..200 {
-        let reader = History::open_read(&path).expect("open read");
+        let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
         reader.totals(minute, GroupBy::Lane).expect("totals");
     }
     let fresh = started.elapsed() / 200;
-    let reader = History::open_read(&path).expect("open read");
+    let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
     let started = Instant::now();
     for _ in 0..200 {
         reader.totals(minute, GroupBy::Lane).expect("totals");
@@ -186,10 +190,11 @@ fn p13_measure_the_writer_beside_long_reads() {
     let mut writer = History::open(&path).expect("open");
     let done = AtomicBool::new(false);
     let mut took = Vec::new();
+    let budget = ScanBudget::new();
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                let reader = History::open_read(&path).expect("open read");
+                let reader = History::open_read(&path, &budget).expect("open read");
                 while !done.load(Ordering::Relaxed) {
                     reader
                         .totals(ninety_days(), GroupBy::Reason)

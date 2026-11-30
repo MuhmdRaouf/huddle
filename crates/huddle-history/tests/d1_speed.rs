@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{DAY, db_path, row};
-use huddle_history::{Filter, GroupBy, History, Page, Range, Row, StatusClass, Values};
+use huddle_history::{Filter, GroupBy, History, Page, Range, Row, ScanBudget, StatusClass, Values};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -66,7 +66,7 @@ fn timed<T>(what: &str, limit: Duration, work: impl FnOnce() -> T) {
 fn d1_every_view_answers_fast_on_ninety_days() {
     let home = TempHome::new();
     drop(seeded(&home));
-    let reader = History::open_read(&db_path(&home)).expect("open read");
+    let reader = History::open_read(&db_path(&home), &ScanBudget::new()).expect("open read");
 
     let spans = [
         ("15m", 15 * 60_000, 30_000, SHORT_LIMIT),
@@ -122,7 +122,7 @@ fn d1_reads_never_wait_on_the_writer() {
     let home = TempHome::new();
     let mut writer = seeded(&home);
     let path = db_path(&home);
-    let reader = History::open_read(&path).expect("open read");
+    let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
 
     let burst = std::thread::spawn(move || {
         let stop = Instant::now() + Duration::from_secs(4);

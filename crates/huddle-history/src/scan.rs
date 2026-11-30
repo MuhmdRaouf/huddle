@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 
 use rusqlite::Row as SqlRow;
@@ -256,42 +256,67 @@ pub(crate) const SLICE_FROM_ROWS: u64 = 200_000;
 /// when ten 90-day calls arrive at once on a million rows.
 const SCAN_THREADS: usize = LONG_SLICES;
 
-/// The scan threads free in this process, shared by every handle. It holds a count, not data:
-/// a call that waits for it holds no other lock and no connection.
+/// The scan threads one process runs at once. The process builds one and hands a clone to
+/// every handle it opens for reading, so all its long calls share the same `SCAN_THREADS`. It
+/// holds a count, not data: a call that waits for it holds no other lock and no connection.
+#[derive(Clone)]
+pub struct ScanBudget(Arc<ThreadBudget>);
+
 struct ThreadBudget {
     free: Mutex<usize>,
     freed: Condvar,
 }
 
-static BUDGET: ThreadBudget = ThreadBudget {
-    free: Mutex::new(SCAN_THREADS),
-    freed: Condvar::new(),
-};
+impl ScanBudget {
+    /// A budget of `SCAN_THREADS` free threads.
+    pub fn new() -> ScanBudget {
+        ScanBudget(Arc::new(ThreadBudget {
+            free: Mutex::new(SCAN_THREADS),
+            freed: Condvar::new(),
+        }))
+    }
 
-/// `n` scan threads taken from the budget; dropping it gives them back, on every path.
-struct Threads(usize);
-
-impl Threads {
     /// Waits until `n` threads are free, then takes them. `n` is at most `SCAN_THREADS`.
-    fn take(n: usize) -> Threads {
+    fn take(&self, n: usize) -> Threads<'_> {
+        debug_assert!(
+            n <= SCAN_THREADS,
+            "{n} slices for {SCAN_THREADS} scan threads"
+        );
         let n = n.min(SCAN_THREADS);
-        let mut free = BUDGET.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let budget = &self.0;
+        let mut free = budget.free.lock().unwrap_or_else(PoisonError::into_inner);
         while *free < n {
-            free = BUDGET
+            free = budget
                 .freed
                 .wait(free)
                 .unwrap_or_else(PoisonError::into_inner);
         }
         *free -= n;
-        Threads(n)
+        Threads { budget, n }
     }
 }
 
-impl Drop for Threads {
+impl Default for ScanBudget {
+    fn default() -> ScanBudget {
+        ScanBudget::new()
+    }
+}
+
+/// `n` scan threads taken from a budget; dropping it gives them back, on every path.
+struct Threads<'b> {
+    budget: &'b ThreadBudget,
+    n: usize,
+}
+
+impl Drop for Threads<'_> {
     fn drop(&mut self) {
-        let mut free = BUDGET.free.lock().unwrap_or_else(PoisonError::into_inner);
-        *free += self.0;
-        BUDGET.freed.notify_all();
+        let mut free = self
+            .budget
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *free += self.n;
+        self.budget.freed.notify_all();
     }
 }
 
@@ -336,8 +361,9 @@ impl History {
     }
 
     /// The slices `sliced_in` reads `range` in. A range of 30 days or more over a file, holding
-    /// about `SLICE_FROM_ROWS` rows or more, is cut into `LONG_SLICES` parts of the rows' time
-    /// span, on the bucket grid of `align_ms` and `offset_ms`; anything else is one slice.
+    /// about `SLICE_FROM_ROWS` rows or more, on a handle with a scan budget, is cut into
+    /// `LONG_SLICES` parts of the rows' time span, on the bucket grid of `align_ms` and
+    /// `offset_ms`; anything else is one slice.
     pub(crate) fn slices_of(
         &self,
         range: Range,
@@ -346,7 +372,7 @@ impl History {
     ) -> Result<Vec<Range>, HistoryError> {
         let whole = vec![range];
         let long = range.to_ms.saturating_sub(range.from_ms) >= LONG_FROM_MS;
-        if self.slices < 2 || !long || self.file().is_none() {
+        if self.slices < 2 || self.budget.is_none() || !long || self.file().is_none() {
             return Ok(whole);
         }
         let Some((first, last)) = self.bounds()? else {
@@ -413,10 +439,12 @@ impl History {
         slices: Vec<Range>,
         work: impl Fn(&History, Range) -> Result<T, HistoryError> + Sync,
     ) -> Result<Vec<T>, HistoryError> {
-        let (Some(path), [_, _, ..]) = (self.file(), slices.as_slice()) else {
+        let (Some(path), Some(budget), [_, _, ..]) =
+            (self.file(), self.budget.as_ref(), slices.as_slice())
+        else {
             return slices.into_iter().map(|slice| work(self, slice)).collect();
         };
-        let _threads = Threads::take(slices.len());
+        let _threads = budget.take(slices.len());
         let work = &work;
         thread::scope(|scope| {
             let jobs: Vec<_> = slices
@@ -425,7 +453,7 @@ impl History {
                     thread::Builder::new()
                         .name("history-scan".into())
                         .spawn_scoped(scope, move || {
-                            let reader = History::open_read(Path::new(path))?;
+                            let reader = History::open_read(Path::new(path), budget)?;
                             work(&reader, slice)
                         })
                 })
@@ -443,8 +471,8 @@ impl History {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
     use std::thread;
     use std::time::Duration;
 
@@ -452,7 +480,7 @@ mod tests {
 
     use crate::history::History;
     use crate::row::{Range, Row};
-    use crate::scan::{LONG_SLICES, SCAN_THREADS, push_digits};
+    use crate::scan::{LONG_SLICES, SCAN_THREADS, ScanBudget, push_digits};
 
     const DAY: u64 = 86_400_000;
 
@@ -493,7 +521,7 @@ mod tests {
         let path = home.root().join("scratch/history/huddle.db");
         let now = 1_800_000_000_000;
         hourly(&path, now);
-        let history = History::open_read(&path)
+        let history = History::open_read(&path, &ScanBudget::new())
             .expect("open read")
             .slicing_from(1);
         let long = threads_for(&history, now, 90);
@@ -521,14 +549,14 @@ mod tests {
         let path = home.root().join("scratch/history/huddle.db");
         let now = 1_800_000_000_000;
         hourly(&path, now);
-        let history = History::open_read(&path).expect("open read");
+        let history = History::open_read(&path, &ScanBudget::new()).expect("open read");
         assert_eq!(threads_for(&history, now, 90), vec![thread::current().id()]);
         let rows = 90 * 24;
-        let at_the_line = History::open_read(&path)
+        let at_the_line = History::open_read(&path, &ScanBudget::new())
             .expect("open read")
             .slicing_from(rows);
         assert_eq!(threads_for(&at_the_line, now, 90).len(), LONG_SLICES);
-        let above = History::open_read(&path)
+        let above = History::open_read(&path, &ScanBudget::new())
             .expect("open read")
             .slicing_from(rows + 1);
         assert_eq!(threads_for(&above, now, 90), vec![thread::current().id()]);
@@ -546,10 +574,11 @@ mod tests {
             from_ms: now - 90 * DAY,
             to_ms: now + 1,
         };
+        let budget = ScanBudget::new();
         thread::scope(|scope| {
             for _ in 0..6 {
                 scope.spawn(|| {
-                    let history = History::open_read(&path)
+                    let history = History::open_read(&path, &budget)
                         .expect("open read")
                         .slicing_from(1);
                     let parts = history
@@ -571,6 +600,103 @@ mod tests {
             most >= LONG_SLICES,
             "no call ran its slices side by side: {most}"
         );
+    }
+
+    #[test]
+    fn p14_two_readers_on_two_budgets_share_no_scan_threads() {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        let now = 1_800_000_000_000;
+        hourly(&path, now);
+        let (first, second) = (ScanBudget::new(), ScanBudget::new());
+        let open = |budget: ScanBudget| {
+            History::open_read(&path, &budget)
+                .expect("open read")
+                .slicing_from(1)
+        };
+        let range = Range {
+            from_ms: now - 90 * DAY,
+            to_ms: now + 1,
+        };
+        let (started, all_started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                open(first)
+                    .sliced_in(range, DAY, 0, |_, slice| {
+                        let _ = started.send(());
+                        let _ = released.lock().expect("lock").recv();
+                        Ok(slice)
+                    })
+                    .expect("sliced")
+            });
+            for _ in 0..LONG_SLICES {
+                all_started
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the holder took every scan thread of its budget");
+            }
+            let (done, finished) = mpsc::channel();
+            scope.spawn(move || {
+                let parts = open(second).sliced_in(range, DAY, 0, |_, slice| Ok(slice));
+                let _ = done.send(parts.map(|parts| parts.len()));
+            });
+            let ran = finished.recv_timeout(Duration::from_secs(5));
+            for _ in 0..LONG_SLICES {
+                let _ = release.send(());
+            }
+            assert!(
+                matches!(ran, Ok(Ok(LONG_SLICES))),
+                "a reader on its own budget waited for another budget's threads: {ran:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn p14_a_file_at_an_older_schema_is_brought_up_to_date_and_read_in_slices() {
+        let home = TempHome::new();
+        let path = home.root().join("scratch/history/huddle.db");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let now: u64 = 1_800_000_000_000;
+        let older: i64 = 1;
+        {
+            let raw = rusqlite::Connection::open(&path).expect("raw");
+            for step in &crate::schema::STEPS[..usize::try_from(older).expect("steps")] {
+                raw.execute_batch(step).expect("step");
+            }
+            raw.pragma_update(None, "user_version", older)
+                .expect("version");
+            let mut insert = raw
+                .prepare(
+                    "INSERT INTO requests (at_ms, model, lane, status, dur_ms, tokens_in, \
+                     tokens_out) VALUES (?1, 'glm-5.3', 'zai', 200, 1, 10, 2)",
+                )
+                .expect("prepare");
+            for h in 0..90 * 24 {
+                let at = i64::try_from(now - 90 * DAY + h * 3_600_000).expect("at");
+                insert.execute([at]).expect("insert");
+            }
+        }
+        let history = History::open_scanning(&path, &ScanBudget::new())
+            .expect("open an older file")
+            .slicing_from(1);
+        let month = Range {
+            from_ms: now - 30 * DAY,
+            to_ms: now + 1,
+        };
+        let totals = history.totals(month, crate::GroupBy::Lane).expect("totals");
+        let zai = totals.iter().find(|t| t.key == "zai").expect("zai");
+        assert_eq!(
+            (zai.n, zai.tok_in, zai.tok_out),
+            (30 * 24, 300 * 24, 60 * 24)
+        );
+        let threads: HashSet<_> = threads_for(&history, now, 90).into_iter().collect();
+        assert_eq!(threads.len(), LONG_SLICES, "90 days read on {threads:?}");
+        let raw = rusqlite::Connection::open(&path).expect("raw");
+        let version: i64 = raw
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(version, crate::schema::VERSION);
     }
 
     #[test]

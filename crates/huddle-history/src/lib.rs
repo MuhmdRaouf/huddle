@@ -22,6 +22,7 @@ pub use query::{
     SearchResult, Sort, SortKey, StatusClass, Total, Values,
 };
 pub use row::{Credit, Range, Row, Shape};
+pub use scan::ScanBudget;
 pub use schema::{COLUMNS, STEPS, VERSION};
 pub use text::{
     BoundedPart, BoundedText, FetchedText, Hash, StoredPart, StoredText, TextStore, Unpack,

@@ -6,7 +6,7 @@ use rusqlite::{Connection, OpenFlags, params};
 
 use crate::error::HistoryError;
 use crate::row::{Credit, Row, Shape};
-use crate::scan::{LONG_SLICES, SLICE_FROM_ROWS};
+use crate::scan::{LONG_SLICES, SLICE_FROM_ROWS, ScanBudget};
 use crate::schema;
 use huddle_config::files::DIR_MODE;
 
@@ -41,6 +41,9 @@ pub struct History {
     pub(crate) slices: usize,
     /// The rows a long range holds at least before it is read in slices.
     pub(crate) slice_from_rows: u64,
+    /// The scan threads a long range takes its slices' threads from; a handle with none reads
+    /// every range on its own connection.
+    pub(crate) budget: Option<ScanBudget>,
 }
 
 pub(crate) fn to_db(value: u64) -> i64 {
@@ -52,7 +55,8 @@ pub(crate) fn from_db(value: i64) -> u64 {
 }
 
 impl History {
-    /// Opens the file, creating its folder, the file (mode 0644) and the schema when missing.
+    /// Opens the file, creating its folder, the file (mode 0644) and the schema when missing. The
+    /// handle reads every range on its own connection.
     pub fn open(path: &Path) -> Result<History, HistoryError> {
         if let Some(parent) = path.parent() {
             huddle_config::files::create_dir(parent, DIR_MODE)?;
@@ -72,7 +76,16 @@ impl History {
             conn,
             slices: LONG_SLICES,
             slice_from_rows: SLICE_FROM_ROWS,
+            budget: None,
         })
+    }
+
+    /// `open`, with a long range read in slices whose threads come from `budget`: for a reader
+    /// that also brings an older file's schema up to date.
+    pub fn open_scanning(path: &Path, budget: &ScanBudget) -> Result<History, HistoryError> {
+        let mut history = History::open(path)?;
+        history.budget = Some(budget.clone());
+        Ok(history)
     }
 
     /// Opens the file for writing only when it exists: no folder, file or schema is created, and
@@ -87,13 +100,14 @@ impl History {
             conn,
             slices: LONG_SLICES,
             slice_from_rows: SLICE_FROM_ROWS,
+            budget: None,
         })
     }
 
     /// Opens an existing file for reading only. Nothing is created, migrated or changed, and a
     /// read never waits for the writer: the file is in WAL mode, so readers and the writer run
-    /// side by side.
-    pub fn open_read(path: &Path) -> Result<History, HistoryError> {
+    /// side by side. A long range takes its slices' threads from `budget`.
+    pub fn open_read(path: &Path, budget: &ScanBudget) -> Result<History, HistoryError> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -104,6 +118,7 @@ impl History {
             conn,
             slices: LONG_SLICES,
             slice_from_rows: SLICE_FROM_ROWS,
+            budget: Some(budget.clone()),
         })
     }
 

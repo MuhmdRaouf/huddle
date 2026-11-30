@@ -2,7 +2,7 @@
 //! also when the row is inserted after the text is closed. With capture off the columns stay NULL.
 
 use huddle_config::{env::Env, paths::Paths};
-use huddle_history::{History, Row, Shape};
+use huddle_history::{History, Row, ScanBudget, Shape};
 use huddle_router::{
     capture::recorder::{Limits, RecorderSink},
     dispatch::{Router, RouterConfig},
@@ -175,7 +175,7 @@ async fn post(rig: &Rig, body: &str) {
 
 /// The shape of the newest captured row; `None` while no row has a capture id.
 fn shape(rig: &Rig) -> Option<Shape> {
-    let history = History::open_read(&rig.db).expect("open");
+    let history = History::open_read(&rig.db, &ScanBudget::new()).expect("open");
     let capture = history.max_capture().expect("max")?;
     history.shape(capture).expect("shape")
 }
@@ -224,7 +224,7 @@ async fn x109_capture_off_leaves_the_columns_null() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let history = History::open_read(&r.db).expect("open");
+    let history = History::open_read(&r.db, &ScanBudget::new()).expect("open");
     assert_eq!(
         history.max_capture().expect("max"),
         None,

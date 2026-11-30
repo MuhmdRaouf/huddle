@@ -4,7 +4,7 @@
 mod e2e_support;
 
 use e2e_support::{Daemon, raw_exchange, request};
-use huddle_history::{History, Shape, StoredText, TextStore, text_path};
+use huddle_history::{History, ScanBudget, Shape, StoredText, TextStore, text_path};
 use huddle_testkit::fake_upstream::{FakeUpstream, Step};
 use huddle_testkit::ports::listen;
 use huddle_testkit::temp_home::TempHome;
@@ -62,7 +62,7 @@ fn router_log(home: &TempHome) -> String {
 }
 
 fn history(home: &TempHome) -> Option<History> {
-    History::open_read(&state_dir(home).join("huddle.db")).ok()
+    History::open_read(&state_dir(home).join("huddle.db"), &ScanBudget::new()).ok()
 }
 
 /// The capture id of the first row newer than `after`.

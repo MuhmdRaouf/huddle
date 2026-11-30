@@ -1,7 +1,7 @@
 mod e2e_support;
 
 use e2e_support::{Daemon, request};
-use huddle_history::History;
+use huddle_history::{History, ScanBudget};
 
 use huddle_testkit::ports::free_port;
 use huddle_testkit::temp_home::TempHome;
@@ -250,7 +250,7 @@ fn capture_one(daemon: &Daemon) {
 }
 
 fn capture_rows(home: &TempHome) -> Option<u64> {
-    History::open_read(&state_dir(home).join("huddle.db"))
+    History::open_read(&state_dir(home).join("huddle.db"), &ScanBudget::new())
         .ok()?
         .max_capture()
         .ok()?

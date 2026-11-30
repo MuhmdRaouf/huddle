@@ -29,7 +29,7 @@ use huddle_dashboard::model_pick_answer::{
     ModelPicker, PickDone, PickPath, PickResult, PickState as AnswerState,
 };
 use huddle_dashboard::quota::{QuotaFetcher, catalog_urls};
-use huddle_history::History;
+use huddle_history::{History, ScanBudget};
 use huddle_mcp::{HistoryPermit, Machine};
 use huddle_procs::fds;
 use huddle_procs::live::start_token;
@@ -504,9 +504,10 @@ async fn engine(
         Arc::new(move || hosts.read().unwrap_or_else(|e| e.into_inner()).clone())
     };
     let history_db = paths.state_dir.join(HISTORY_FILE);
+    let history_limit = history_wiring();
     dashboard.history = {
-        let db = history_db.clone();
-        Arc::new(move || history_upkeep::open_for_read(&db))
+        let (db, scan) = (history_db.clone(), history_limit.scan.clone());
+        Arc::new(move || history_upkeep::open_for_read(&db, &scan))
     };
     dashboard.text_db = huddle_history::text_path(&paths.state_dir);
     dashboard.keep_days = {
@@ -563,7 +564,6 @@ async fn engine(
         )
         .write_shapes_to(history_db.clone()),
     );
-    let history_limit = history_wiring();
     let router = Router::with_tuning(
         RouterConfig {
             env: cleaned.clone(),
@@ -579,7 +579,7 @@ async fn engine(
                 &cleaned,
                 port,
                 executable.clone(),
-                Arc::clone(&history_limit.mcp),
+                &history_limit,
                 &log,
             )),
         },
@@ -909,20 +909,24 @@ pub(crate) fn make_run_dir(run_dir: &Path, log: &Logger) {
 /// shares `dashboard` and the MCP sources' history reads take their permits from `mcp`.
 /// The two ends are built here as one value over one limit: `serve` calls this once, passes
 /// `dashboard` to `admin_handler` and a clone of `mcp` to `mcp_mount`, which hands it to
-/// `mcp_http::service`.
+/// `mcp_http::service`. Both readers' long calls take their scan threads from `scan`.
 pub struct HistoryWiring {
     /// The limit the dashboard's history cache shares.
     pub dashboard: Arc<HistoryLimit>,
     /// The permit an MCP source's history reads take.
     pub mcp: HistoryPermit,
+    /// The process's scan threads, cloned into the dashboard's opener and the MCP machine.
+    pub scan: ScanBudget,
 }
 
-/// Builds the daemon's history wiring: one limit, the two reader ends that share it.
+/// Builds the daemon's history wiring: one limit, the two reader ends that share it, and one
+/// scan budget.
 pub fn history_wiring() -> HistoryWiring {
     let limit = Arc::new(HistoryLimit::default());
     HistoryWiring {
         dashboard: Arc::clone(&limit),
         mcp: mcp_http::history_permit(&limit),
+        scan: ScanBudget::new(),
     }
 }
 
@@ -1013,7 +1017,7 @@ fn mcp_mount(
     env: &Env,
     port: u16,
     executable: Option<PathBuf>,
-    history_permit: HistoryPermit,
+    history: &HistoryWiring,
     log: &Logger,
 ) -> McpMount {
     let token_path = token_path(paths);
@@ -1027,8 +1031,9 @@ fn mcp_mount(
             paths: paths.clone(),
             env: env.clone(),
             port,
+            scan: history.scan.clone(),
         },
-        history_permit,
+        Arc::clone(&history.mcp),
     );
     Arc::new(move |forward| {
         with_mcp(

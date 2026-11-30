@@ -12,7 +12,7 @@ use huddle_config::env::Env;
 use huddle_config::models_file::chosen;
 use huddle_config::paths::Paths;
 use huddle_config::providers_file::read_enabled;
-use huddle_history::History;
+use huddle_history::{History, ScanBudget};
 use huddle_keystore::port::platform_default;
 use serde_json::Value;
 
@@ -29,6 +29,8 @@ pub struct Machine {
     pub paths: Paths,
     pub env: Env,
     pub port: u16,
+    /// The scan threads this process's history reads share.
+    pub scan: ScanBudget,
 }
 
 /// One provider as setup left it. Holds no key.
@@ -50,7 +52,9 @@ impl Machine {
     /// The history database for reading, or none when there is no database yet.
     pub fn open_history(&self) -> Option<History> {
         let db = self.paths.state_dir.join("huddle.db");
-        db.is_file().then(|| History::open_read(&db).ok()).flatten()
+        db.is_file()
+            .then(|| History::open_read(&db, &self.scan).ok())
+            .flatten()
     }
 
     /// The five providers: lane in `providers.toml`, whether a key exists, the chosen models and
@@ -168,6 +172,7 @@ pub(crate) mod fixtures {
             paths: Paths::from_env(&env).unwrap(),
             env,
             port,
+            scan: ScanBudget::new(),
         }
     }
 }

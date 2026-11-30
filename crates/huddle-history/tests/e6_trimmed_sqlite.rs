@@ -3,7 +3,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use huddle_history::{Credit, Filter, GroupBy, History, Narrow, Range, Row, StatusClass, Values};
+use huddle_history::{
+    Credit, Filter, GroupBy, History, Narrow, Range, Row, ScanBudget, StatusClass, Values,
+};
 use huddle_testkit::temp_home::TempHome;
 use rusqlite::Connection;
 
@@ -114,7 +116,7 @@ fn e6_history_queries_run_on_the_trimmed_sqlite() {
     write_0_0_7_db(&path);
 
     let mut history = History::open(&path).expect("open 0.0.7 db");
-    let read = History::open_read(&path).expect("open read");
+    let read = History::open_read(&path, &ScanBudget::new()).expect("open read");
 
     let buckets = read.buckets(all(), 1_000, None, None).expect("buckets");
     assert!(!buckets.is_empty());

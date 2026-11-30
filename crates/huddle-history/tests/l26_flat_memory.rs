@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Instant;
 
 use common::{DAY, db_path, row};
-use huddle_history::{GroupBy, History, Range, Row};
+use huddle_history::{GroupBy, History, Range, Row, ScanBudget};
 use huddle_testkit::temp_home::TempHome;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -108,7 +108,7 @@ fn seeded() -> (TempHome, std::path::PathBuf, Range) {
         from_ms: NOW - 90 * DAY,
         to_ms: NOW + 1,
     };
-    let warm = History::open_read(&path).expect("open read");
+    let warm = History::open_read(&path, &ScanBudget::new()).expect("open read");
     warm.totals(range, GroupBy::Session).expect("totals");
     drop(warm);
     (home, path, range)
@@ -120,7 +120,7 @@ fn one_call(path: &std::path::Path, range: Range) -> usize {
     PEAK.store(rust_base, Ordering::Relaxed);
     let sqlite_base = sqlite_used();
     sqlite_peak(true);
-    let reader = History::open_read(path).expect("open read");
+    let reader = History::open_read(path, &ScanBudget::new()).expect("open read");
     reader.totals(range, GroupBy::Session).expect("totals");
     reader.buckets(range, DAY, None, None).expect("buckets");
     drop(reader);
@@ -138,7 +138,7 @@ fn l26_ten_90_day_calls_in_a_row_stay_flat() {
     let sqlite_base = sqlite_used();
     sqlite_peak(true);
     for _ in 0..CALLS {
-        let reader = History::open_read(&path).expect("open read");
+        let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
         reader.totals(range, GroupBy::Session).expect("totals");
         reader.buckets(range, DAY, None, None).expect("buckets");
     }
@@ -176,12 +176,13 @@ fn x176_four_heavy_90_day_calls_at_once_stay_under_30_mib() {
     let sqlite_base = sqlite_used();
     sqlite_peak(true);
     let start = Barrier::new(CONCURRENT);
+    let budget = ScanBudget::new();
     thread::scope(|scope| {
         let calls: Vec<_> = (0..CONCURRENT)
             .map(|_| {
                 scope.spawn(|| {
                     start.wait();
-                    let reader = History::open_read(&path).expect("open read");
+                    let reader = History::open_read(&path, &budget).expect("open read");
                     reader.totals(range, GroupBy::Session).expect("totals");
                     reader.buckets(range, DAY, None, None).expect("buckets");
                 })
@@ -209,7 +210,7 @@ fn l26_one_90_day_call_time() {
     let _alone = one_at_a_time();
     let (_home, path, range) = seeded();
     let started = Instant::now();
-    let reader = History::open_read(&path).expect("open read");
+    let reader = History::open_read(&path, &ScanBudget::new()).expect("open read");
     reader.totals(range, GroupBy::Session).expect("totals");
     reader.buckets(range, DAY, None, None).expect("buckets");
     println!("one call took {:?}", started.elapsed());

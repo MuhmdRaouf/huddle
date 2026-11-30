@@ -8,6 +8,7 @@ use huddle_testkit::temp_home::TempHome;
 use crate::history::History;
 use crate::query::{Cursor, Filter, GroupBy, Page, Sort, SortKey, StatusClass, Values};
 use crate::row::{Range, Row};
+use crate::scan::ScanBudget;
 
 const DAY: u64 = 86_400_000;
 const NOW: u64 = 1_800_000_000_000;
@@ -151,8 +152,10 @@ fn views(history: &History, range: Range, width_ms: u64) -> Vec<(String, String)
 
 /// Asserts every view over `range` reads the same on four connections as on one.
 fn same_answers(path: &std::path::Path, range: Range, width_ms: u64) {
-    let four = History::open_read(path).expect("open read").slicing_from(1);
-    let one = History::open_read(path)
+    let four = History::open_read(path, &ScanBudget::new())
+        .expect("open read")
+        .slicing_from(1);
+    let one = History::open_read(path, &ScanBudget::new())
         .expect("open read")
         .one_connection();
     let sliced = views(&four, range, width_ms);
@@ -190,7 +193,7 @@ fn p13_the_d1_shape_reads_the_same_on_four_connections() {
 fn p13_the_d1_fixture_reads_the_same_on_four_connections() {
     let rows: Vec<Row> = (0..1_000_000).map(|i| d1_row(i, 1_000_000)).collect();
     let (_home, path) = database(&rows);
-    let slices = History::open_read(&path)
+    let slices = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slices_of(ninety_days(), DAY, 0)
         .expect("slices");
@@ -205,7 +208,7 @@ fn p13_rows_on_each_slice_edge_read_the_same() {
         .map(|i| varied(range.from_ms + i * 864_000, i))
         .collect();
     let (_home, path) = database(&rows);
-    let edges = History::open_read(&path)
+    let edges = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
         .slices_of(range, DAY, 0)
@@ -222,7 +225,7 @@ fn p13_rows_on_each_slice_edge_read_the_same() {
         }
     }
     let (_home, path) = database(&rows);
-    let after = History::open_read(&path)
+    let after = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
         .slices_of(range, DAY, 0)
@@ -246,7 +249,7 @@ fn p13_an_empty_slice_reads_the_same() {
         })
         .collect();
     let (_home, path) = database(&rows);
-    let four = History::open_read(&path)
+    let four = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1);
     let slices = four.slices_of(range, DAY, 0).expect("slices");
@@ -280,7 +283,7 @@ fn p13_a_range_of_exactly_thirty_days_reads_the_same() {
     rows.push(varied(range.to_ms, 3));
     rows.push(varied(range.from_ms - 1, 4));
     let (_home, path) = database(&rows);
-    let slices = History::open_read(&path)
+    let slices = History::open_read(&path, &ScanBudget::new())
         .expect("open read")
         .slicing_from(1)
         .slices_of(range, DAY, 0)

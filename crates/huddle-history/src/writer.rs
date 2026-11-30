@@ -155,12 +155,14 @@ mod tests {
         let deadline = Instant::now() + BATCH_WAIT + Duration::from_millis(300);
         let mut stored = 0i64;
         while Instant::now() < deadline {
-            let read = History::open_read(&path).ok().and_then(|history| {
-                history
-                    .conn
-                    .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get::<_, i64>(0))
-                    .ok()
-            });
+            let read = History::open_read(&path, &crate::ScanBudget::new())
+                .ok()
+                .and_then(|history| {
+                    history
+                        .conn
+                        .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get::<_, i64>(0))
+                        .ok()
+                });
             match read {
                 Some(count) if count > 0 => {
                     stored = count;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use huddle_history::{Credit, History, HistoryError, UnknownCounts};
+use huddle_history::{Credit, History, HistoryError, ScanBudget, UnknownCounts};
 use huddle_sessions::UsageReader;
 
 /// Rows are kept this many days when `config.toml` does not say.
@@ -208,12 +208,13 @@ pub fn fill_report(
 
 /// Opens an existing database for a history request, read-only. None when there is no database
 /// (a read never creates one) or it cannot be opened. A request reads what the rows hold and
-/// never scans the session logs: the background fill credits usage.
-pub fn open_for_read(db_path: &Path) -> Option<History> {
+/// never scans the session logs: the background fill credits usage. A long range takes its scan
+/// threads from `scan`.
+pub fn open_for_read(db_path: &Path, scan: &ScanBudget) -> Option<History> {
     if !db_path.exists() {
         return None;
     }
-    History::open_read(db_path).ok()
+    History::open_read(db_path, scan).ok()
 }
 
 /// Runs fills on a thread of their own, one at a time. A caller never waits for a fill, so the
@@ -415,7 +416,7 @@ mod tests {
     fn t6_open_for_read_answers_none_without_a_database_and_fill_credits_an_existing_one() {
         let home = TempHome::new();
         let db = home.root().join("huddle.db");
-        assert!(open_for_read(&db).is_none());
+        assert!(open_for_read(&db, &ScanBudget::new()).is_none());
         assert_eq!(
             fill(&db, home.root(), NOW, FILL_WINDOW_MS).expect("fill"),
             0
@@ -436,7 +437,7 @@ mod tests {
             1
         );
 
-        let read = open_for_read(&db).expect("open");
+        let read = open_for_read(&db, &ScanBudget::new()).expect("open");
         assert_eq!(rows_of(&read)[0].tokens_out, Some(2));
     }
 
@@ -450,7 +451,7 @@ mod tests {
             .expect("insert");
         write_log(home.root());
 
-        let read = open_for_read(&db).expect("open");
+        let read = open_for_read(&db, &ScanBudget::new()).expect("open");
 
         assert_eq!(
             rows_of(&read)[0].tokens_out,

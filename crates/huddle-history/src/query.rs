@@ -1866,7 +1866,7 @@ mod p13 {
             .expect("open")
             .insert(&rows)
             .expect("insert");
-        let reader = History::open_read(&path)
+        let reader = History::open_read(&path, &crate::ScanBudget::new())
             .expect("open read")
             .slicing_from(1);
         let filter = Filter::new(Range {
@@ -1889,7 +1889,8 @@ mod p13 {
     }
 
     /// Checks the sliced page, read with `counts` in place of the true counts, against the page
-    /// one statement reads: the same rows, and one past the limit, so the cursor survives.
+    /// one statement reads: the same rows, and one past the limit, which `more` and `next` are
+    /// derived from.
     fn same_page(
         reader: &History,
         filter: &Filter,
