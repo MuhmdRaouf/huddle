@@ -37,7 +37,7 @@ const uSort=st=>{if(!st.sort||st.sort===USPEC.sort)return null;
 function uCounts(){const e=LV.usage;if(!e)return null;const rows=modelPriced(),out={};
  USPEC.facets.forEach(f=>{const k=f[0],rest={f:{}};
   for(const kk in e.st.f)if(kk!==k)rest.f[kk]=e.st.f[kk];
-  const c={};lapply(rest,rows,UGET).forEach(x=>{const v=UGET[k](x);if(v!=='')c[v]=(c[v]||0)+1});
+  const c=Object.create(null);lapply(rest,rows,UGET).forEach(x=>{const v=UGET[k](x);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
 function byModel(){const e=LV.usage,st=e?e.st:{f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''};
@@ -52,8 +52,8 @@ const planCell=x=>x.q?quotaBody({console:x.console},x.q)+quotaAge(x.q):x.set?(x.
 const planMeter=x=>{const w=x.q&&arr(x.q.windows).filter(w=>num(w.used_pct)!=null);return w&&w.length?meter(Math.max(...w.map(v=>v.used_pct)),Math.max(...w.map(v=>v.used_pct))>=90?'max':'acc'):''};
 
 /* Cost per day, stacked by provider */
-function dayCost(){const days={},tot={};
- (HU.day||[]).forEach(d=>{const row=days[d.key]||(days[d.key]={});arr(d.models).forEach(m=>{const l=laneOfModel(m.model),c=n0(m.cost_usd);row[l]=(row[l]||0)+c;tot[l]=(tot[l]||0)+c})});
+function dayCost(){const days=Object.create(null),tot=Object.create(null);
+ (HU.day||[]).forEach(d=>{const row=days[d.key]||(days[d.key]=Object.create(null));arr(d.models).forEach(m=>{const l=laneOfModel(m.model),c=n0(m.cost_usd);row[l]=(row[l]||0)+c;tot[l]=(tot[l]||0)+c})});
  const lanes=Object.keys(tot).sort((a,b)=>tot[b]-tot[a]);return {days:Object.keys(days).sort().map(k=>({key:k,by:days[k],sum:sum(Object.values(days[k]))})),lanes,tot}}
 const dayLabel=k=>{const p=k.split('-');return `${MON[+p[1]-1]} ${+p[2]}`};
 const laneColor=(lanes,l)=>`var(--c${lanes.indexOf(l)%6+1})`;
@@ -72,8 +72,8 @@ const cacheSaved=()=>HU.model?usd(sum(HU.model.map(m=>n0(m.cache_saved_usd)))):'
 const MATRIX_MODELS=8,MATRIX_ROWS=20;
 function matrix(){
  if(!HU.proj)return `<div class="allclear">${HU.err?'<span class="badc">Could not load history.</span>':checking()}</div>`;
- const cells={},mt={};
- HU.proj.forEach(p=>{cells[p.key]={};arr(p.models).forEach(m=>{const v=n0(m.tok_in)+n0(m.tok_out);cells[p.key][m.model]=v;mt[m.model]=(mt[m.model]||0)+v})});
+ const cells=Object.create(null),mt=Object.create(null);
+ HU.proj.forEach(p=>{cells[p.key]=Object.create(null);arr(p.models).forEach(m=>{const v=n0(m.tok_in)+n0(m.tok_out);cells[p.key][m.model]=v;mt[m.model]=(mt[m.model]||0)+v})});
  const ps=HU.proj.filter(p=>sum(Object.values(cells[p.key]))>0).sort((a,b)=>sum(Object.values(cells[b.key]))-sum(Object.values(cells[a.key])));
  if(!ps.length)return `<div class="allclear">${ic('info')} No requests matched to a project in ${rangeText()}</div>`;
  const ms=Object.keys(mt).sort((a,b)=>mt[b]-mt[a]),shown=ms.slice(0,MATRIX_MODELS),hid=ms.slice(MATRIX_MODELS),rows=ps.slice(0,MATRIX_ROWS);

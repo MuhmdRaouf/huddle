@@ -8,9 +8,9 @@ function whoCell(r){const last=x=>String(x).split(':').pop(),ag=r.a?(r.a.type===
  const s=r.s?`${esc(r.s.project||r.s.name)} <span class="mono faint">${esc(String(r.s.sid).slice(0,8))}</span>`:unk('session not in the live list');
  return `<div>${s}</div><div class="cs sans">${esc(ag)}${r.up?` · <span class="mono">${esc(r.up)}</span>`:''}</div>`}
 /* live rows carry no price; the last 15 minutes of history do, keyed by upstream id */
-const RC={map:{},at:0,busy:false};
+const RC={map:Object.create(null),at:0,busy:false};
 function loadReqCost(){if(RC.busy||rfFresh(RC.at))return;RC.busy=true;RC.at=Date.now();
- hget(HQ+'search&range=15m&limit=500').then(d=>{const m={};arr(d.rows).forEach(x=>{if(x.upstream_id&&num(x.cost_usd)!=null)m[x.upstream_id]=x.cost_usd});RC.map=m;RC.busy=false;paint()},()=>{RC.busy=false})}
+ hget(HQ+'search&range=15m&limit=500').then(d=>{const m=Object.create(null);arr(d.rows).forEach(x=>{if(x.upstream_id&&num(x.cost_usd)!=null)m[x.upstream_id]=x.cost_usd});RC.map=m;RC.busy=false;paint()},()=>{RC.busy=false})}
 const reqCost=r=>r.cost!=null?r.cost:r.up&&RC.map[r.up]!=null?RC.map[r.up]:null;
 /* one token cell for the requests page: the count, else why it is missing, else what a live
    200 still waits for, else a dash; a history row carries its reason in tokens_note */

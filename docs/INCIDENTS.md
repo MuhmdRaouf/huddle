@@ -1184,3 +1184,22 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Guard:** crates/huddle-procs/tests/stream_base.rs:s23_a_descendant_that_keeps_writing_does_not_hold_the_wait
 - **Rule:** `pump` checks the drop flag on every pass; once it is set the reader stops, whatever
   is still being written.
+
+## 2026-11-30, a project called constructor stopped the dashboard
+
+- **What happened:** a session whose project folder is named `constructor`, `toString`,
+  `valueOf`, `hasOwnProperty` or `__proto__` stopped every page from updating, and so did a
+  request whose session header carried one of those names. A link with `#constructor`,
+  `#__proto__` or a list filter such as `#requests?-constructor=x` threw inside render before
+  the page started polling.
+- **Cause:** the page kept projects, sessions, list filters and other groups in plain objects
+  keyed by names from outside the page, and picked the page with `PAGES[hash]`. A plain object
+  answers those names with what it inherits from `Object.prototype`, so a lookup got a function
+  or a page that does not exist, and the next line threw.
+- **Guard:** crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_project_named_like_an_object_method_is_listed,
+  crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_hash_naming_an_object_method_opens_the_overview,
+  crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_list_link_naming_an_object_method_is_ignored,
+  crates/huddle-dashboard/tests/s36_untrusted_keys.rs:s36_a_session_header_named_like_an_object_method_is_counted
+- **Rule:** a map keyed by a name from outside the page (a folder, a repository, a session, a
+  model, a lane, a hash key) has no inherited keys (`Object.create(null)`), and a page is opened
+  only when `PAGES` has it as its own key.

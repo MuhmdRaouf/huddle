@@ -128,7 +128,7 @@ const ICONS={
 const ic=(n,c)=>`<svg class="i${c?' '+c:''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]||''}</svg>`;
 
 /* ---------- the world, read from the snapshot ---------- */
-let SESS=[],AGENTS=[],REQS=[],MODELS=[],MN=[],COLOR={},LANES=[],JOBS=[],JOBS_DONE=[],WT=[],HARN=[],INST=[],NOTI=[],BK=[],PS=[],BW=3e4,PLAN=null,PL={state:'checking',rows:[],checks:[]},WIRE={state:'checking'},RT={},ST=null;
+let SESS=[],AGENTS=[],REQS=[],MODELS=[],MN=[],COLOR=Object.create(null),LANES=[],JOBS=[],JOBS_DONE=[],WT=[],HARN=[],INST=[],NOTI=[],BK=[],PS=[],BW=3e4,PLAN=null,PL={state:'checking',rows:[],checks:[]},WIRE={state:'checking'},RT={},ST=null;
 const col=m=>COLOR[m]||HCOLOR[m]||'var(--faint)';
 const sstate=s=>({needs_you:'waiting',your_turn:'waiting',working:'working',background:'working'})[s.state]||'idle';
 /* one wording for a session state, on every page; waitWord is the read that needs the idle fallback */
@@ -164,7 +164,7 @@ function buildSessions(){
  AGENTS=SESS.flatMap(s=>s.agents.concat(s.bg));
 }
 function buildRequests(){
- const byId={};SESS.forEach(s=>{byId[s.id]=s});
+ const byId=Object.create(null);SESS.forEach(s=>{byId[s.id]=s});
  const mk=(id,x,t)=>({id,t,sess:x.session||null,agentId:x.agent||null,m:x.model||'',lane:x.lane||''});
  REQS=arr(SNAP.recent).map(x=>Object.assign(mk('r'+x.id,x,num(x.at_ms)),{status:num(x.status),reason:x.reason||null,ttft:num(x.ttft_ms),dur:num(x.dur_ms),rt:num(x.router_ms),cn:x.conn==='fresh'||x.conn==='reused'?x.conn:null,dl:num(x.dial_ms),in:num(x.tokens_in)==null?null:tokSplit(x.tokens_in,x.cache_read,x.cache_write).fresh,cr:num(x.cache_read),cw:num(x.cache_write),out:num(x.tokens_out),stop:x.stop||null,up:x.upstream_id||null}));
  REQS=REQS.filter(r=>r.t!=null);
@@ -176,7 +176,7 @@ const tokIn=r=>n0(r.in)+n0(r.cw)+n0(r.cr);
 function stats(){
  if(ST)return ST;
  const t0=NOW-15*MIN,done=REQS.filter(r=>r.status!=null&&r.t>=t0);
- const group=(a,f)=>{const o={};a.forEach(r=>{const k=f(r);if(k!=null)(o[k]=o[k]||[]).push(r)});return o};
+ const group=(a,f)=>{const o=Object.create(null);a.forEach(r=>{const k=f(r);if(k!=null)(o[k]=o[k]||[]).push(r)});return o};
  ST={done,flights:REQS.filter(r=>r.status==null),bySess:group(REQS,r=>r.sess),byAgent:group(REQS,r=>r.s&&r.a?r.s.id+':'+r.a.id:null),byLane:group(done,r=>r.lane)};
  return ST;
 }
@@ -192,7 +192,7 @@ const cacheLeft=s=>s.ttl!=null&&s.lastReq!=null?s.ttl-(NOW-s.lastReq):null;
 function buildModels(){
  const rows=Array.isArray(SNAP.models)?SNAP.models:null;
  if(rows){MODELS=rows.map(x=>({id:x.model||'',lane:x.lane||'',n:n0(x.requests),err:n0(x.errors),p50:num(x.ttft_p50),p95:num(x.ttft_p95),speed:num(x.out_tps_p50),...tokSplit(x.tokens_in,x.cache_read,x.cache_write),out:n0(x.tokens_out),sess:num(x.sessions),last:num(x.last_ms)}))}
- else{const g={};stats().done.forEach(r=>{(g[r.m]=g[r.m]||[]).push(r)});
+ else{const g=Object.create(null);stats().done.forEach(r=>{(g[r.m]=g[r.m]||[]).push(r)});
   MODELS=Object.entries(g).map(([id,rs])=>{const tt=rs.filter(r=>r.ttft!=null).map(r=>r.ttft);return {id,lane:rs[0].lane,n:rs.length,err:rs.filter(isErr).length,p50:pct(tt,.5),p95:pct(tt,.95),speed:null,tin:tokInOf(rs),fresh:sum(rs.map(r=>n0(r.in))),cw:sum(rs.map(r=>n0(r.cw))),cr:sum(rs.map(r=>n0(r.cr))),out:tokOutOf(rs),sess:new Set(rs.map(r=>r.sess).filter(Boolean)).size,last:rs[rs.length-1].t}})}
  const b=SNAP.buckets&&typeof SNAP.buckets==='object'?SNAP.buckets:{};
  BW=num(b.width_ms)||3e4;const end=num(b.end_ms)||NOW;
@@ -204,7 +204,7 @@ function buildModels(){
  }
  /* p50 stays null when no request in the bucket had a first token: unknown is never 0 */
  BK.forEach(k=>{k.p50=k.tw?k.w/k.tw:null});
- MN=[...names].filter(Boolean).sort();COLOR={};MN.forEach((m,i)=>{COLOR[m]='var(--c'+(i%6+1)+')'});
+ MN=[...names].filter(Boolean).sort();COLOR=Object.create(null);MN.forEach((m,i)=>{COLOR[m]='var(--c'+(i%6+1)+')'});
 }
 function buildLanes(){
   LANES=arr(SNAP.lanes).map(l=>{const last=l.last&&num(l.last.at_ms)!=null?{status:num(l.last.status),t:l.last.at_ms}:null;
@@ -237,11 +237,12 @@ const OPEN_STATES=['needs_you','working','background','your_turn'];const openSes
 function jobsInRange(){const{from,to}=curRange(NOW);
  return JOBS.concat(JOBS_DONE.filter(j=>{const e=j.end||j.started||0;return e>=from&&e<=to}))}
 /* one project per git repository: sessions, worktrees and jobs roll up under the repo key */
+/* maps keyed by a name from outside the page (a folder, a session, a model, the hash) have no inherited keys, so a project called constructor is a project */
 function projects(){
- const P={},get=(k,n)=>P[k]||(P[k]={key:k,name:n,ss:[],wts:[],jobs:[]});
+ const P=Object.create(null),get=(k,n)=>P[k]||(P[k]={key:k,name:n,ss:[],wts:[],jobs:[]});
  SESS.forEach(s=>{if(s.project)get(s.repo||s.project,s.project).ss.push(s)});
  WT.forEach(w=>{if(w.project)get(w.repo||w.project,w.project).wts.push(w)});
- const byName={};Object.values(P).forEach(p=>{byName[p.name]=byName[p.name]||p});
+ const byName=Object.create(null);Object.values(P).forEach(p=>{byName[p.name]=byName[p.name]||p});
  jobsInRange().forEach(j=>{if(j.repo)(byName[j.repo]||get(j.repo,j.repo)).jobs.push(j)});
  return Object.values(P).map(({key,name,ss,wts,jobs})=>{const cs=ss.map(sCount);
   const home=wts.find(w=>w.kind==='checkout')||wts[0];
@@ -348,7 +349,7 @@ const RANGES=[['15m','15 min','last 15 minutes'],['1h','1 hour','last hour'],['2
 /* pages that never read HIST.range: renderRangeBar hides the picker there */
 const RANGELESS=['router','harnesses','worktrees','needs-you'];
 const FLAT='Claude plan usage is flat-rate; this is what the same tokens cost on the API';
-const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:null,err:false},HCOLOR={};
+const HIST={range:'15m',from:0,to:0,keep:90,picking:false,bk:null,tot:null,ser:null,err:false},HCOLOR=Object.create(null);
 try{const r=localStorage.getItem('huddle-range');if(r==='custom'){const c=JSON.parse(localStorage.getItem('huddle-range-custom')||'null');if(c&&c.from<c.to){HIST.range='custom';HIST.from=c.from;HIST.to=c.to}}else if(RANGES.some(x=>x[0]===r))HIST.range=r}catch(e){}
 const liveRange=()=>HIST.range==='15m';
 /* only pages reading live memory say a restart clears them */
@@ -535,7 +536,7 @@ const priceNote=()=>liveRange()?'':pricesLine(HIST.bk);
 /* ---------- 30-day history of sessions and projects ---------- */
 const HT={ses:null,prj:null,meta:null,trend:{},mod:{},err:false,at:0},HZERO={n:0,err:0,tok_in:0,cache_read:0,cache_write:0,tok_out:0,cost_usd:0,models:[]};
 const HQ='/huddle-router/history?view=';
-const hmap=d=>{const m={};arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
+const hmap=d=>{const m=Object.create(null);arr(d&&d.totals).forEach(t=>{m[t.key]=t});return m};
 const hOf=(m,k)=>m?m[k]||HZERO:null;
 /* a project's totals over every key its rows were filed under: the repository name and the worktree folder names rows carry; percentiles cannot merge across keys */
 const hOfProject=(rows,p)=>{const hit=(p.keys||[]).map(k=>rows&&rows[k]).filter(Boolean);
@@ -613,7 +614,7 @@ function routeHash(){let h=(location.hash||'#overview').slice(1),q='';const at=h
  if(h==='models'){h='usage';const old=lpairs(q).filter(p=>p[0]==='range'||p[0]==='from'||p[0]==='to').map(p=>p[0]+'='+p[1]).join('&');q='view=model'+(old?'&'+old:'');history.replaceState(null,'','#usage?'+q)}
  return h
 }
-function render(){menuDrop();REG={};const h=routeHash();page=PAGES[h]?h:'overview';const p=PAGES[page];
+function render(){menuDrop();REG={};const h=routeHash();page=Object.prototype.hasOwnProperty.call(PAGES,h)?h:'overview';const p=PAGES[page];
  const grp=NAV.find(([,its])=>its.some(([k])=>k===page))[0];
  patch($('#crumbs'),`<span class="c0">Huddle</span>${ic('chev')}<span>${grp}</span>${ic('chev')}<b>${p.title}</b>`);
  setHtml($('#content'),p.body()+(readsMemory()?`<div class="foot">${dot('ok',true)} Memory only. Restarting the router clears this page.</div>`:''));

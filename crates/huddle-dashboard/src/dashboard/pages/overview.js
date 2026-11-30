@@ -35,7 +35,7 @@ function ovRows(){
  const fly=REQS.filter(r=>r.status==null).length;
  const reqRate=rateNow();
  const today=arr(OV.cost&&OV.cost.totals),inrange=liveRange()?[]:arr(HIST.tot&&HIST.tot.totals);
- const noPrice={};today.concat(inrange).forEach(t=>{if(t.priced===false)noPrice[t.key]=1});
+ const noPrice=Object.create(null);today.concat(inrange).forEach(t=>{if(t.priced===false)noPrice[t.key]=1});
  const un=Object.keys(noPrice).length;
  let cost;
  if(!OV.cost)cost=OV.costBad?'<span title="History could not be read">—</span>':'Checking…';
@@ -63,7 +63,7 @@ function mtabs(){const b=ser().b,t=Math.floor(b.length/3);return `<div class="mt
  return `<button class="mtab" role="tab" data-metric="${k}" aria-selected="${k===CH.metric}"><div class="k">${c.label}</div><div class="v">${c.f(v)}${d}</div></button>`}).join('')}</div>`}
 function provBucket(x,p){const o={n:0,tok:0,err:0,cost:0,w:0,tw:0};ser().mn.forEach(m=>{if(provOf(m)!==p)return;const k=x.byM[m];if(!k)return;o.n+=k.n;o.tok+=k.tok;o.err+=k.err;o.cost+=k.cost||0;if(num(k.p50)!=null){o.w+=k.p50*k.n;o.tw+=k.n}});o.p50=o.tw?o.w/o.tw:null;return o}
 const serProvs=()=>[...new Set(ser().mn.map(provOf))].sort((a,b)=>(PORDER.indexOf(a)<0?9:PORDER.indexOf(a))-(PORDER.indexOf(b)<0?9:PORDER.indexOf(b)));
-function provTotals(metric){const t={},S=ser();serProvs().forEach(p=>{const mb=S.b.map(x=>provBucket(x,p));t[p]=metric==='lat'?CM.lat.agg(mb):sum(mb.map(x=>CM[metric].val(x)))});return t}
+function provTotals(metric){const t=Object.create(null),S=ser();serProvs().forEach(p=>{const mb=S.b.map(x=>provBucket(x,p));t[p]=metric==='lat'?CM.lat.agg(mb):sum(mb.map(x=>CM[metric].val(x)))});return t}
 function bars(){const t=provTotals(CH.metric),max=Math.max(1,...Object.values(t)),ps=serProvs();
  return `<div class="k"><span>By provider</span><span class="faint">${CH.focus?'click again for all':'click to focus'}</span></div><div class="bars">${ps.length?ps.slice().sort((a,b)=>t[b]-t[a]).map(p=>`<button class="bar${CH.focus&&CH.focus!==p?' off':''}${CH.focus===p?' on':''}" data-focus="${esc(p)}"><i data-css="width:${((t[p]||0)/max*100).toFixed(1)}%;background:color-mix(in srgb,${provCol(p)} 24%,transparent)"></i><span>${swp(p)}<span>${esc(provName(p))}</span></span><span class="n">${CH.metric==='lat'?(num(t[p])!=null?Math.round(t[p])+' ms':'—'):CH.metric==='cost'?usd(t[p]):fmt(t[p])}</span></button>`).join(''):'<div class="faint pad-s">No traffic</div>'}</div>`}
 function smooth(p){if(p.length<2)return '';let d=`M${p[0][0].toFixed(1)},${p[0][1].toFixed(1)}`;for(let i=0;i<p.length-1;i++){const[x0,y0]=p[i],[x1,y1]=p[i+1],cx=((x0+x1)/2).toFixed(1);d+=` C${cx},${y0.toFixed(1)} ${cx},${y1.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`}return d}

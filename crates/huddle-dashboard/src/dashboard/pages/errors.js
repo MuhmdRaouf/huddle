@@ -22,7 +22,7 @@ function fixText(g){
  if(g.code===499)return {head:'',tail:'You stopped the stream. Not an error.'};
  return {head:'',tail:errDef(g.code,g.reason)[2]}}
 /* one group per provider and reason */
-function errGroups(rows){const o={};
+function errGroups(rows){const o=Object.create(null);
  rows.forEach(r=>{const k=r.lane+'|'+(r.reason||r.status);(o[k]=o[k]||[]).push(r)});
  return Object.values(o).map(rs=>{const code=rs[0].status,reason=rs.find(r=>r.reason)?rs.find(r=>r.reason).reason:null,ts=rs.map(r=>r.t);
   return {lane:rs[0].lane,code,reason,n:rs.length,first:Math.min(...ts),last:Math.max(...ts),sessions:new Set(rs.map(errSess).filter(Boolean)).size,models:[...new Set(rs.map(r=>r.m))]}})}
@@ -34,12 +34,12 @@ const errGroupRows=()=>errGroupsHist();
 const errLink=g=>'#requests?lane='+lenc(g.lane)+(g.reason?'&reason='+lenc(g.reason):'')+'&status=error';
 /* error rate per provider over time, from the history buckets the view loaded */
 function errSeries(){
- const laneOf={};
+ const laneOf=Object.create(null);
  Object.values(HP.lane||{}).forEach(t=>arr(t.models).forEach(m=>{laneOf[m.model]=t.key}));
  const cols=[],at={};
- arr(EG.bk&&EG.bk.buckets).forEach(b=>{const l=laneOf[b.model];if(!l)return;const c=at[b.start_ms]=at[b.start_ms]||{t:b.start_ms,by:{}};const x=c.by[l]=c.by[l]||{n:0,err:0};x.n+=n0(b.n);x.err+=n0(b.err)});
+ arr(EG.bk&&EG.bk.buckets).forEach(b=>{const l=laneOf[b.model];if(!l)return;const c=at[b.start_ms]=at[b.start_ms]||{t:b.start_ms,by:Object.create(null)};const x=c.by[l]=c.by[l]||{n:0,err:0};x.n+=n0(b.n);x.err+=n0(b.err)});
  Object.values(at).sort((a,b)=>a.t-b.t).forEach(c=>cols.push(c));
- const tot={};cols.forEach(c=>Object.entries(c.by).forEach(([l,x])=>{const y=tot[l]=tot[l]||{n:0,err:0};y.n+=x.n;y.err+=x.err}));
+ const tot=Object.create(null);cols.forEach(c=>Object.entries(c.by).forEach(([l,x])=>{const y=tot[l]=tot[l]||{n:0,err:0};y.n+=x.n;y.err+=x.err}));
  const lanes=Object.keys(tot).filter(l=>tot[l].n>0).sort();
  return {cols,lanes,tot,rate:l=>cols.map(c=>c.by[l]&&c.by[l].n?c.by[l].err/c.by[l].n:0)}}
 /* a small rate keeps two decimals so 7 errors in 20,000 requests does not read 0.0% */

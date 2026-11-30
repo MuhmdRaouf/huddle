@@ -10,7 +10,7 @@ const snapLane=id=>arr(SNAP.lanes).find(x=>x.id===id)||null;
 const lastIsQuota=id=>{const l=snapLane(id);return !!l&&l.quota_out===true};
 /* the finished requests of a lane that failed, grouped by the router's reason */
 /* the failures of a provider in a longer range, from the history's reason totals */
-function histCauses(id){const g={};HP.reason.filter(r=>r.lane===id).forEach(r=>{const k=r.reason||String(r.status);g[k]=(g[k]||0)+n0(r.n)});return Object.entries(g).sort((a,b)=>b[1]-a[1])}
+function histCauses(id){const g=Object.create(null);HP.reason.filter(r=>r.lane===id).forEach(r=>{const k=r.reason||String(r.status);g[k]=(g[k]||0)+n0(r.n)});return Object.entries(g).sort((a,b)=>b[1]-a[1])}
 function causes(id){if(!liveRange())return histCauses(id);const l=snapLane(id);return arr(l&&l.causes).map(c=>[String(c.cause),n0(c.count)])}
 /* every range counts the window's model rows; the snapshot's lane stats count since start */
 function laneNumbers(id){

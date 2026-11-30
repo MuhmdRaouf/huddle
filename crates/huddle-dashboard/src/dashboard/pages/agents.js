@@ -52,7 +52,7 @@ const agSort=st=>{if(!st.sort||st.sort===ASPEC.sort)return null;
 function agCounts(){const e=LV.agents;if(!e)return null;const out={};
  ASPEC.facets.forEach(f=>{const k=f[0],rest={f:{}};
   for(const kk in e.st.f)if(kk!==k)rest.f[kk]=e.st.f[kk];
-  const c={};lapply(rest,AGENTS,AGET).forEach(a=>{const v=AGET[k](a);if(v!=='')c[v]=(c[v]||0)+1});
+  const c=Object.create(null);lapply(rest,AGENTS,AGET).forEach(a=>{const v=AGET[k](a);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
 const agTable=rows=>table('agents',AG_PAGE_COLS,rows,{key:a=>a.s.id+':'+a.id,row:a=>'session:'+a.s.id,sort:{k:'state',d:1},stack:1,noun:'agents',why:`No agents in ${rangeText()}.`,state:HA.err?'error':AGENTS.length?'ready':'loading',at:HA.ok});

@@ -13,7 +13,7 @@ const WT_COLS=[
  {k:'rm',label:'Remove with',h:wtRemove,sm:1}
 ];
 const wtTable=rows=>table('wt',WT_COLS,rows,{sort:{k:'branch',d:1},stack:1,empty:'No worktrees match'});
-function wtByRepo(rows){if(!rows.length)return wtTable(rows);const g={};rows.forEach(w=>{(g[w.repo||w.project]=g[w.repo||w.project]||[]).push(w)});
+function wtByRepo(rows){if(!rows.length)return wtTable(rows);const g=Object.create(null);rows.forEach(w=>{(g[w.repo||w.project]=g[w.repo||w.project]||[]).push(w)});
  return Object.entries(g).sort((a,b)=>a[1][0].project.localeCompare(b[1][0].project)).map(([k,ws])=>`<div class="rgrp"><div class="rgh"><b>${esc(ws[0].project)}</b><span class="mono faint">${esc(tilde(k))}</span><span class="n">${ws.length}</span></div>${wtTable(ws)}</div>`).join('')}
 PAGES.worktrees={title:'Worktrees',body:()=>{const c=k=>WT.filter(WT_FILTERS[k]).length;
  return head('Worktrees','Every checkout and worktree of the repositories in use, read from git worktree list. Read only: huddle never changes them here. Unused means an agent worktree with no session and no uncommitted changes, last committed 5 days ago or more.',reg('wt-f',()=>seg('wt',[['all','All',c('all')],['stale','Unused',c('stale')],['dirty','Uncommitted',c('dirty')],['checkout','Checkouts',c('checkout')],['agent','Agent',c('agent')],['job','Job',c('job')]],F.wt)))+

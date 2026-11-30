@@ -33,7 +33,7 @@ const sessSort=st=>{if(!st.sort||st.sort===SSPEC.sort)return null;
 function sessCounts(){const e=LV.sessions;if(!e)return null;const rows=sessShown(),out={};
  SSPEC.facets.forEach(f=>{const k=f[0],rest={f:{}};
   for(const kk in e.st.f)if(kk!==k)rest.f[kk]=e.st.f[kk];
-  const c={};lapply(rest,rows,SGET).forEach(s=>{const v=SGET[k](s);if(v!=='')c[v]=(c[v]||0)+1});
+  const c=Object.create(null);lapply(rest,rows,SGET).forEach(s=>{const v=SGET[k](s);if(v!=='')c[v]=(c[v]||0)+1});
   out[k]=Object.keys(c).map(v=>({v:v,n:c[v]})).sort((a,b)=>b.n-a.n||a.v.localeCompare(b.v))});
  return out}
 const sessTable=rows=>table('sess',SESS_TBL_COLS,rows,{key:s=>s.id,row:s=>'session:'+s.id,sort:{k:'state',d:1},stack:1,noun:'sessions',why:`No sessions in ${rangeText()}.`,state:HT.err?'error':SESS.length?'ready':'loading',at:HT.at});

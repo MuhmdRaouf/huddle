@@ -14,7 +14,7 @@ const lrng=v=>{const s=String(v),i=s.indexOf('..');if(i<0)return null;const lo=l
 const lpairs=q=>String(q||'').split('&').filter(Boolean).map(p=>{const i=p.indexOf('=');
  return [i<0?ldec(p):ldec(p.slice(0,i)),i<0?'':p.slice(i+1)]});
 function lparse(qs,spec){
- const st={f:{},r:{},q:'',sort:'',range:'',from:0,to:0,cols:[],view:''},fac={},rng={};
+ const st={f:Object.create(null),r:Object.create(null),q:'',sort:'',range:'',from:0,to:0,cols:[],view:''},fac=Object.create(null),rng=Object.create(null);
  (spec.facets||[]).forEach(x=>fac[x[0]]=1);
  (spec.ranges||[]).forEach(x=>rng[x[0]]=1);
  lpairs(qs).forEach(([k,raw])=>{
@@ -55,7 +55,7 @@ function lremove(st,key,val){const s=st.f[key];if(!s)return st;
  ['in','out'].forEach(m=>{const at=s[m].indexOf(val);if(at>=0)s[m].splice(at,1)});
  if(!s.in.length&&!s.out.length)delete st.f[key];
  return st}
-function lclear(st){st.f={};st.r={};return st}
+function lclear(st){st.f=Object.create(null);st.r=Object.create(null);return st}
 function lcount(st){let n=0;
  for(const k in st.f)n+=st.f[k].in.length+st.f[k].out.length;
  for(const k in st.r)if(st.r[k][0]!=null||st.r[k][1]!=null)n++;
