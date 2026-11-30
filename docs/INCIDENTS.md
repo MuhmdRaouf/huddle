@@ -985,3 +985,16 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
   crates/huddle/tests/p8_refused_post_answer.rs:p8_a_connection_closed_before_any_answer_returns_none
 - **Rule:** an e2e client writes a request in one write and keeps an answer that arrived before a
   reset. Only a connection that sent no answer is a failed request.
+
+## 2026-11-30, a slow runner let a credit reading in while requests flowed
+
+- **What happened:** `l28_no_reading_is_taken_while_requests_keep_flowing` failed once on a macOS
+  CI runner with one sessions reading where it expects none. The credit code was unchanged.
+- **Cause:** the test finished a request every 10 ms on tokio's real clock and expected the
+  200 ms quiet wait never to end. A runner that stalls the test process for more than 200 ms
+  while both tasks wait ends that wait before the next finish is sent, and the pass reads once,
+  as it should after a real quiet spell. The test raced the clock; the code was right.
+- **Guard:** crates/huddle-dashboard/src/dashboard.rs:l28_no_reading_is_taken_while_requests_keep_flowing
+- **Rule:** a test that proves a timer does not fire runs on a paused clock
+  (`#[tokio::test(start_paused = true)]`), so time moves only when every task waits and a stall
+  cannot open a gap the test did not ask for.

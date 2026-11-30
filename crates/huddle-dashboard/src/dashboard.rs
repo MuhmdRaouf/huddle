@@ -1588,7 +1588,9 @@ mod l28_tests {
         (dashboard, live, asks)
     }
 
-    #[tokio::test]
+    /// The clock is paused, so it moves only when every task waits: a slow runner that stalls
+    /// the process cannot open a 200 ms gap between two finishes.
+    #[tokio::test(start_paused = true)]
     async fn l28_no_reading_is_taken_while_requests_keep_flowing() {
         let (_dashboard, live, asks) = counting();
         // A finish every 10 ms for 800 ms: never quiet for 200 ms.

@@ -29,3 +29,4 @@ flate2.workspace = true
 huddle-testkit.workspace = true
 libc.workspace = true
 rustls.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
