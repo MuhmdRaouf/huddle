@@ -116,3 +116,27 @@ fn x110_the_file_shrinks_after_a_prune() {
     assert!(after < before / 10, "before {before}, after {after}");
     assert!(report.bytes_freed >= before - after - 65_536);
 }
+
+#[test]
+fn s58_a_prune_that_deletes_no_text_reads_no_hash_lists() {
+    let home = TempHome::new();
+    let (mut store, _) = open(&home);
+    store.put(&text(1, 5_000, &[1, 2], 10)).expect("put");
+    store.put(&text(2, 6_000, &[2, 3], 10)).expect("put");
+    let report = store.prune(1_000, NO_CAP).expect("prune");
+    assert_eq!(report.texts, 0);
+    assert_eq!(report.orphan_scans, 0, "nothing expired: {report:?}");
+}
+
+#[test]
+fn s58_the_size_cap_reads_the_hash_lists_once_per_step_that_deleted() {
+    let home = TempHome::new();
+    let (mut store, _) = open(&home);
+    store.put(&text(1, 5_000, &[1], 10)).expect("put");
+    store.put(&text(2, 6_000, &[2], 10)).expect("put");
+    // No age cutoff hits; a cap of 0 bytes empties the store in one step, then a step deletes none.
+    let report = store.prune(1_000, 0).expect("prune");
+    assert_eq!(report.texts, 2);
+    assert_eq!(report.parts, 2);
+    assert_eq!(report.orphan_scans, 1, "{report:?}");
+}

@@ -137,12 +137,14 @@ struct TextRow {
     flags: i64,
 }
 
-/// What one prune removed. `bytes_freed` is how much the file shrank.
+/// What one prune removed. `bytes_freed` is how much the file shrank; `orphan_scans` is how
+/// many times the prune read every text's hash lists to find the parts no text uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PruneReport {
     pub texts: usize,
     pub parts: usize,
     pub bytes_freed: u64,
+    pub orphan_scans: usize,
 }
 
 /// How many of the oldest texts one step of the size cap deletes.
@@ -457,24 +459,32 @@ impl TextStore {
 
     /// Deletes the texts older than `cutoff_ms`, then every part no remaining text references,
     /// then the oldest texts (with the parts they leave unused) until the data fits `max_bytes`.
-    /// Each step is one transaction. The freed pages go back to the disk at the end.
+    /// Each step is one transaction. Only a delete that removed a text is followed by the
+    /// orphan scan, since `put` never leaves a part unreferenced. The freed pages go back to the
+    /// disk at the end.
     pub fn prune(&mut self, cutoff_ms: i64, max_bytes: u64) -> Result<PruneReport, HistoryError> {
         let start = self.used_bytes()?;
         let mut report = PruneReport::default();
-        report.texts +=
+        let expired =
             self.delete_texts("DELETE FROM texts WHERE at_ms < ?1", params![cutoff_ms])?;
-        report.parts += self.delete_orphans()?;
+        report.texts += expired;
+        if expired > 0 {
+            report.parts += self.delete_orphans()?;
+            report.orphan_scans += 1;
+        }
         while self.used_bytes()? > max_bytes {
             let step = self.delete_texts(
                 "DELETE FROM texts WHERE capture IN
                  (SELECT capture FROM texts ORDER BY at_ms, capture LIMIT ?1)",
                 params![SIZE_STEP],
             )?;
-            report.parts += self.delete_orphans()?;
-            report.texts += step;
             if step == 0 {
                 break;
             }
+            // The parts hold the bytes: each step frees its orphans before the size is read again.
+            report.parts += self.delete_orphans()?;
+            report.orphan_scans += 1;
+            report.texts += step;
         }
         // Each freed page is one step of the pragma, so the rows are drained to free them all.
         let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum")?;
