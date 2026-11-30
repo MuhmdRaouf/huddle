@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use rusqlite::Row as SqlRow;
 use rusqlite::types::ValueRef;
@@ -63,10 +64,49 @@ pub(crate) fn push_digits(n: i64, out: &mut Vec<u8>) {
     }
 }
 
+/// A hasher for the names a scan looks up once per row, eight bytes per step. The names come
+/// from this machine's own history file, so the scan needs speed, not the flood resistance of
+/// the default SipHash, which takes a few percent of a 90-day totals call.
+#[derive(Default)]
+struct NameHasher(u64);
+
+impl NameHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut eight = [0u8; 8];
+            if let Some(front) = eight.get_mut(..rest.len()) {
+                front.copy_from_slice(rest);
+            }
+            self.add(u64::from_le_bytes(eight));
+        }
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table picks a bucket from the low bits; the multiply leaves its best bits high.
+        self.0.rotate_left(26)
+    }
+}
+
+type NameMap<K> = HashMap<K, usize, BuildHasherDefault<NameHasher>>;
+
 /// Numbers each distinct byte string once, in first-seen order.
 #[derive(Default)]
 pub(crate) struct BytesInterner {
-    ids: HashMap<Vec<u8>, usize>,
+    ids: NameMap<Vec<u8>>,
     pub(crate) names: Vec<Vec<u8>>,
 }
 
@@ -93,7 +133,7 @@ impl BytesInterner {
 /// Numbers each distinct name once, in first-seen order.
 #[derive(Default)]
 pub(crate) struct Interner {
-    ids: HashMap<String, usize>,
+    ids: NameMap<String>,
     pub(crate) names: Vec<String>,
 }
 

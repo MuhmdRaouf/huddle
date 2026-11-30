@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::scan::{BytesInterner, Interner, Sums, push_bytes, push_digits, text_at, value_text};
@@ -436,13 +437,33 @@ fn bucket_start(at_ms: u64, width_ms: u64, offset_ms: i64) -> u64 {
     (shifted.div_euclid(width) * width - offset_ms).max(0) as u64
 }
 
-/// Nearest-rank percentile of an ascending slice; `pct` in 1..=100.
-fn nearest_rank(sorted: &[u64], pct: usize) -> Option<u64> {
-    if sorted.is_empty() {
-        return None;
+/// Adds `times` to the list of `key`. The first list for a key is moved in, not copied: a
+/// 90-day scan holds about a million first-token times.
+fn gather(lists: &mut HashMap<String, Vec<u64>>, key: String, mut times: Vec<u64>) {
+    match lists.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(times);
+        }
+        Entry::Occupied(mut slot) => slot.get_mut().append(&mut times),
     }
-    let rank = (pct * sorted.len()).div_ceil(100).max(1);
-    sorted.get(rank - 1).copied()
+}
+
+/// The nearest-rank p50 and p95 of `times`, in any order. Each is one selection, not a sort:
+/// the p95 selection leaves the values at or below it in front, and p50 is picked among them.
+fn percentiles(times: &mut [u64]) -> (Option<u64>, Option<u64>) {
+    let at = |pct: usize| (pct * times.len()).div_ceil(100).max(1) - 1;
+    if times.is_empty() {
+        return (None, None);
+    }
+    let (p50_at, p95_at) = (at(50), at(95));
+    let (below, p95, _) = times.select_nth_unstable(p95_at);
+    let p95 = *p95;
+    let p50 = if p50_at < p95_at {
+        *below.select_nth_unstable(p50_at).1
+    } else {
+        p95
+    };
+    (Some(p50), Some(p95))
 }
 
 impl History {
@@ -539,7 +560,7 @@ impl History {
         let mut buckets: Vec<Bucket> = cells
             .into_iter()
             .map(|((start_ms, model), (sums, mut ttft))| {
-                ttft.sort_unstable();
+                let (ttft_p50, ttft_p95) = percentiles(&mut ttft);
                 Bucket {
                     start_ms,
                     model: models.names.get(model).cloned().unwrap_or_default(),
@@ -551,8 +572,8 @@ impl History {
                     cache_write_1h: sums.cache_write_1h,
                     unsplit_n: sums.unsplit_n,
                     tok_out: sums.tok_out,
-                    ttft_p50: nearest_rank(&ttft, 50),
-                    ttft_p95: nearest_rank(&ttft, 95),
+                    ttft_p50,
+                    ttft_p95,
                 }
             })
             .collect();
@@ -603,18 +624,18 @@ impl History {
                     .or_default()
                     .merge(&sums);
             }
-            for (key, mut times) in times {
-                ttft.entry(key).or_default().append(&mut times);
+            for (key, times) in times {
+                gather(&mut ttft, key, times);
             }
         }
         Ok(merged
             .into_iter()
             .map(|(key, per_model)| {
                 let mut times = ttft.remove(&key).unwrap_or_default();
-                times.sort_unstable();
+                let (ttft_p50, ttft_p95) = percentiles(&mut times);
                 let mut total = Total {
-                    ttft_p50: nearest_rank(&times, 50),
-                    ttft_p95: nearest_rank(&times, 95),
+                    ttft_p50,
+                    ttft_p95,
                     key,
                     n: 0,
                     err: 0,
@@ -734,8 +755,8 @@ impl History {
             merged.entry((name, model)).or_default().merge(&sums);
         }
         let mut merged_times: HashMap<String, Vec<u64>> = HashMap::new();
-        for (name, mut times) in names.into_iter().zip(times) {
-            merged_times.entry(name).or_default().append(&mut times);
+        for (name, times) in names.into_iter().zip(times) {
+            gather(&mut merged_times, name, times);
         }
         Ok((merged, merged_times))
     }
@@ -758,8 +779,7 @@ impl History {
             Ok(times)
         })?;
         let mut times: Vec<u64> = parts.into_iter().flatten().collect();
-        times.sort_unstable();
-        Ok((nearest_rank(&times, 50), nearest_rank(&times, 95)))
+        Ok(percentiles(&mut times))
     }
 
     /// The `YYYY-MM-DD` name of each day number in `numbers` (decimal text), in the same order.
@@ -1698,5 +1718,37 @@ mod x133 {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod p11 {
+    use super::percentiles;
+
+    /// The nearest-rank percentiles of `times`, read from a sorted copy.
+    fn sorted_ranks(times: &[u64]) -> (Option<u64>, Option<u64>) {
+        let mut sorted = times.to_vec();
+        sorted.sort_unstable();
+        let rank = |pct: usize| {
+            let at = (pct * sorted.len()).div_ceil(100).max(1);
+            sorted.get(at - 1).copied()
+        };
+        (rank(50), rank(95))
+    }
+
+    #[test]
+    fn p11_percentiles_read_a_list_in_any_order() {
+        let lists: [Vec<u64>; 6] = [
+            vec![],
+            vec![7],
+            vec![9, 1],
+            vec![5, 5, 5, 1, 9],
+            (0..1000).rev().collect(),
+            (0..997).map(|i| (i * 7919) % 4000).collect(),
+        ];
+        for list in lists {
+            let mut times = list.clone();
+            assert_eq!(percentiles(&mut times), sorted_ranks(&list), "{list:?}");
+        }
     }
 }
