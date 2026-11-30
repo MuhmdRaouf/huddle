@@ -325,11 +325,7 @@ fn run_with_stop_watch(
     let slot: Mutex<Option<StopHandle>> = Mutex::new(None);
     let done = AtomicBool::new(false);
     let on_spawn = |pid: u32, stop: StopHandle| {
-        let record = ProcessRecord {
-            pid,
-            start_token: start_token(pid).unwrap_or_default(),
-        };
-        let _ = liveness::write_record(&liveness::harness_record_path(job_dir), &record);
+        record_harness(job_dir, pid);
         *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(stop);
     };
     let mut ctx = RunCtx::new(env, cwd.to_path_buf(), log_dir.to_path_buf());
@@ -342,6 +338,16 @@ fn run_with_stop_watch(
         run
     })
     .map_err(|err| err.to_string())
+}
+
+/// Records the process group a cancel or the sweep must end if this driver dies: the harness while it runs, then
+/// each setup or gate command of its checks.
+fn record_harness(job_dir: &Path, pid: u32) {
+    let record = ProcessRecord {
+        pid,
+        start_token: start_token(pid).unwrap_or_default(),
+    };
+    let _ = liveness::write_record(&liveness::harness_record_path(job_dir), &record);
 }
 
 /// Watches the job's stop file until it appears (the harness group is interrupted once) or the
@@ -419,6 +425,7 @@ fn run_checks(job: &Job, index: usize, dir: &Path, env: &Env) -> Result<(), Stri
         Path::new(&job.dir),
         &job.base_sha,
         &harness_env(env, &[]),
+        &|pid| record_harness(dir, pid),
     )
     .map_err(|error| error.to_string())?;
     checks::write_verification(dir, job.attempts[index].n, &verification)

@@ -18,10 +18,10 @@ fn list(items: &[&str]) -> Vec<String> {
 #[test]
 fn a_command_reports_its_exit_code_and_tail() {
     let r = rig();
-    let ok = run_command("echo hello", &r.repo, &env());
+    let ok = run_command("echo hello", &r.repo, &env(), &|_| {});
     assert_eq!(ok.exit_code, Some(0));
     assert!(ok.tail.contains("hello"), "{}", ok.tail);
-    let bad = run_command("echo oops 1>&2; exit 3", &r.repo, &env());
+    let bad = run_command("echo oops 1>&2; exit 3", &r.repo, &env(), &|_| {});
     assert_eq!(bad.exit_code, Some(3));
     assert!(bad.tail.contains("oops"));
     assert!(bad.failed());
@@ -35,12 +35,12 @@ fn a_failed_setup_stops_everything_but_a_failed_gate_does_not() {
         gates: list(&["echo gate"]),
         ..Default::default()
     };
-    assert_eq!(run_commands(&stopped, &r.repo, &env()).len(), 1);
+    assert_eq!(run_commands(&stopped, &r.repo, &env(), &|_| {}).len(), 1);
     let all = Checks {
         gates: list(&["exit 1", "exit 0"]),
         ..Default::default()
     };
-    let results = run_commands(&all, &r.repo, &env());
+    let results = run_commands(&all, &r.repo, &env(), &|_| {});
     assert_eq!(results.len(), 2);
     assert!(results[0].failed() && !results[1].failed());
 }
@@ -55,7 +55,7 @@ fn the_verdict_and_changed_paths_come_from_the_harness_not_the_gates() {
         gates: list(&[": > gate-output.txt"]),
         ..Default::default()
     };
-    let v = verify_folder(&checks, Access::Write, &r.repo, &base, &env()).unwrap();
+    let v = verify_folder(&checks, Access::Write, &r.repo, &base, &env(), &|_| {}).unwrap();
     assert_eq!(v.verdict, Verdict::Pass);
     assert_eq!(
         v.changed.iter().collect::<BTreeSet<_>>(),
@@ -73,7 +73,7 @@ fn a_change_outside_scope_is_a_violation_and_a_failed_gate_is_gate_fail() {
         scope: list(&["src/**"]),
         ..Default::default()
     };
-    let v = verify_folder(&scoped, Access::Write, &r.repo, &base, &env()).unwrap();
+    let v = verify_folder(&scoped, Access::Write, &r.repo, &base, &env(), &|_| {}).unwrap();
     assert_eq!(v.verdict, Verdict::ScopeViolation);
     assert_eq!(v.scope.out_of_scope, list(&["docs/x.md"]));
 
@@ -81,7 +81,7 @@ fn a_change_outside_scope_is_a_violation_and_a_failed_gate_is_gate_fail() {
         gates: list(&["exit 2"]),
         ..Default::default()
     };
-    let v = verify_folder(&gated, Access::Write, &r.repo, &base, &env()).unwrap();
+    let v = verify_folder(&gated, Access::Write, &r.repo, &base, &env(), &|_| {}).unwrap();
     assert_eq!(v.verdict, Verdict::GateFail);
 }
 
@@ -90,7 +90,15 @@ fn a_readonly_job_that_changed_a_file_is_a_violation() {
     let r = rig();
     let base = git::head_sha(&r.repo).unwrap();
     write(&r.repo, "x.txt", "x\n");
-    let v = verify_folder(&Checks::default(), Access::Readonly, &r.repo, &base, &env()).unwrap();
+    let v = verify_folder(
+        &Checks::default(),
+        Access::Readonly,
+        &r.repo,
+        &base,
+        &env(),
+        &|_| {},
+    )
+    .unwrap();
     assert!(v.scope.repo_changed);
     assert_eq!(v.verdict, Verdict::ScopeViolation);
 }

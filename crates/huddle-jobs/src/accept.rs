@@ -119,7 +119,7 @@ fn prove(store: &JobStore, job: &Job) -> Result<(), AcceptError> {
         return Ok(());
     }
     let env = huddle_harness::env::harness_env(&huddle_config::env::Env::from_process(), &[]);
-    match verify::run_commands(&checks, Path::new(&job.dir), &env)
+    match verify::run_commands(&checks, Path::new(&job.dir), &env, &|_| {})
         .into_iter()
         .find(|gate| gate.failed())
     {

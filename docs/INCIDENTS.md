@@ -1017,3 +1017,14 @@ Each incident, its cause, and the test that now stops it. A guard named here mus
 - **Rule:** a test that proves a timer does not fire runs on a paused clock
   (`#[tokio::test(start_paused = true)]`), so time moves only when every task waits and a stall
   cannot open a gap the test did not ask for.
+
+## 2026-11-30, a gate outlived its cancelled driver
+
+- **What happened:** the read-only sweep found that a job's gate command (`--gate "cargo test"`)
+  kept running in the user's folder after a cancel or the sweep had ended its driver.
+- **Cause:** a gate runs as `/bin/sh -c` in its own process group, and `harness.toml` named only
+  the harness. A cancel terminated the driver's group and reaped the harness, so nothing ended
+  the gate, and its 600 s timeout died with the driver.
+- **Guard:** crates/huddle-jobs/tests/driver_checks.rs:s01_a_gate_running_when_its_driver_is_reaped_is_ended_with_it
+- **Rule:** every child a driver starts in its own process group is recorded in `harness.toml`
+  the moment it starts, so a cancel or the sweep ends whichever one runs.

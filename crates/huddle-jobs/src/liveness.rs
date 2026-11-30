@@ -23,7 +23,7 @@ pub fn driver_record_path(job_dir: &Path) -> PathBuf {
     job_dir.join("driver.toml")
 }
 
-/// `<job dir>/harness.toml`: the harness process group leader, while it runs.
+/// `<job dir>/harness.toml`: the leader of the process group the driver runs now: the harness, then each check command.
 pub fn harness_record_path(job_dir: &Path) -> PathBuf {
     job_dir.join("harness.toml")
 }

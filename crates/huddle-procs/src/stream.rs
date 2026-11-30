@@ -745,6 +745,12 @@ impl OutputBudget {
 /// output budget that SIGKILLs the child once stdout plus stderr pass it. A tool that cannot start (not on PATH, not
 /// executable, a bad cwd) is an error value.
 pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
+    run_tool_watched(spec, &|_| {})
+}
+
+/// As `run_tool`, and `on_spawn` gets the child's pid, which is also its process group, the
+/// moment it starts, so a caller can record the group and end it if the caller itself dies.
+pub fn run_tool_watched(spec: ToolSpec, on_spawn: &dyn Fn(u32)) -> io::Result<ToolOutput> {
     let mut command = Command::new(&spec.program);
     command.args(&spec.args);
     if let Some(cwd) = &spec.cwd {
@@ -760,6 +766,7 @@ pub fn run_tool(spec: ToolSpec) -> io::Result<ToolOutput> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
+    on_spawn(child.id());
     let pid = child.id() as i32;
 
     // One guard for the two killers: the budget kill and the timeout kill each fire once, and
