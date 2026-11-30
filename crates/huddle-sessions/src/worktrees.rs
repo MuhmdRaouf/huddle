@@ -2,13 +2,20 @@
 //! commit time. Blocking; callers run it on a blocking thread.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use crate::model::{Worktree, WorktreeKind};
 use crate::repo::Repos;
 
 const AGENT_DIR: &str = "/.agents/worktrees/";
+
+/// How long one git run may take: a stalled mount or a hung fsmonitor must not hold the reader.
+const GIT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The git spawns, handed over so tests count the calls with a fake.
 type RunGit<'a> = &'a mut dyn FnMut(&Path, &[&str]) -> Option<String>;
@@ -118,18 +125,40 @@ fn describe(entry: &Entry, project: &str, repo: &str, run: RunGit<'_>) -> Worktr
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    git_with(Path::new("git"), dir, args, GIT_DEADLINE)
+}
+
+/// One `git` run by `program`, its stdout when it exits 0 within `deadline`. Past the deadline
+/// it is killed and the answer is none.
+fn git_with(program: &Path, dir: &Path, args: &[&str], deadline: Duration) -> Option<String> {
+    let mut child = Command::new(program)
         .arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    output
-        .status
+    let mut stdout = child.stdout.take()?;
+    let (told, answer) = mpsc::channel();
+    // The reader ends at EOF; one left behind by a killed git ends when its pipe closes.
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.read_to_end(&mut out);
+        let _ = told.send(read.map(|_| out));
+    });
+    let Ok(Ok(out)) = answer.recv_timeout(deadline) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let status = child.wait().ok()?;
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 fn file_name(path: &str) -> String {
@@ -142,6 +171,26 @@ fn file_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    #[test]
+    fn s20_a_git_that_never_returns_is_given_up_past_its_deadline() {
+        let home = huddle_testkit::temp_home::TempHome::new();
+        let hung = home.root().join("git");
+        huddle_testkit::script::write_executable(&hung, "#!/bin/sh\nexec sleep 30\n")
+            .expect("script");
+        let dir = home.root().to_path_buf();
+        let (told, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = told.send(super::git_with(
+                &hung,
+                &dir,
+                &["status"],
+                std::time::Duration::from_millis(200),
+            ));
+        });
+        let out = answer.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(out.expect("git_with returns past its deadline"), None);
+    }
 
     use super::*;
     use huddle_testkit::temp_home::TempHome;

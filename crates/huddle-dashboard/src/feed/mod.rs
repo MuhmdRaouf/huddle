@@ -17,7 +17,7 @@ use huddle_config::env::Env;
 use huddle_config::paths::Paths;
 use huddle_jobs::overview::{finished, overview};
 use huddle_keystore::port::{Keystore, platform_default};
-use huddle_sessions::{Limits, Session, SessionScanner, worktrees};
+use huddle_sessions::{Limits, Session, SessionScanner, Worktree, worktrees};
 use tokio::runtime::Handle;
 
 use self::checks::harnesses::{self};
@@ -117,10 +117,7 @@ pub fn start(
     let sessions = Cache::new(
         Arc::new({
             let (paths, scanner) = (paths.clone(), Arc::clone(&scanner));
-            move || {
-                let mut scanner = scanner.lock().unwrap_or_else(PoisonError::into_inner);
-                read_machine(&paths, &mut scanner)
-            }
+            move || read_machine(&paths, &scanner, worktrees)
         }),
         SESSIONS_WINDOW,
         runtime.clone(),
@@ -264,15 +261,25 @@ fn read_sessions(paths: &Paths, scanner: &mut SessionScanner) -> Vec<Session> {
     scanner.scan(&paths.claude_dir, now_ms(), Limits::default())
 }
 
-/// The sessions, as `read_sessions` reads them, and the worktrees of their folders.
-fn read_machine(paths: &Paths, scanner: &mut SessionScanner) -> SessionsReading {
-    let sessions = read_sessions(paths, scanner);
+/// The sessions, as `read_sessions` reads them, and the worktrees of their folders, which `list`
+/// reads.
+fn read_machine(
+    paths: &Paths,
+    scanner: &Mutex<SessionScanner>,
+    list: impl FnOnce(&[PathBuf]) -> Vec<Worktree>,
+) -> SessionsReading {
+    // The credit pass shares the scanner; `git` runs after it is free, so a slow git never holds
+    // the credit pass.
+    let sessions = read_sessions(
+        paths,
+        &mut scanner.lock().unwrap_or_else(PoisonError::into_inner),
+    );
     let cwds: Vec<PathBuf> = sessions
         .iter()
         .filter_map(|session| session.cwd.as_deref().map(PathBuf::from))
         .collect();
     SessionsReading {
-        worktrees: worktrees(&cwds),
+        worktrees: list(&cwds),
         sessions,
     }
 }
@@ -330,6 +337,24 @@ mod tests {
     use super::*;
     use huddle_keystore::port::{KeystoreError, SecretString};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn s20_the_worktrees_are_read_with_the_scanner_free() {
+        let home = huddle_testkit::temp_home::TempHome::new();
+        let root = home.root().display().to_string();
+        let paths = Paths::from_env(&Env::with(&[("HOME", root.as_str())])).expect("paths");
+        let scanner = Mutex::new(SessionScanner::default());
+        let mut free = None;
+        read_machine(&paths, &scanner, |_| {
+            free = Some(scanner.try_lock().is_ok());
+            Vec::new()
+        });
+        assert_eq!(
+            free,
+            Some(true),
+            "git ran while the credit pass's scanner was held"
+        );
+    }
 
     /// Counts `has` calls; `get` is never expected.
     struct Counting(Arc<AtomicUsize>);
@@ -459,7 +484,7 @@ mod tests {
         ];
         std::fs::write(logs.join("s1.jsonl"), lines.join("\n") + "\n").expect("the log");
         let sessions = read_sessions(&paths, &mut SessionScanner::default());
-        let machine = read_machine(&paths, &mut SessionScanner::default());
+        let machine = read_machine(&paths, &Mutex::new(SessionScanner::default()), worktrees);
         assert_eq!(sessions.len(), 1, "{sessions:?}");
         assert_eq!(sessions, machine.sessions);
     }
