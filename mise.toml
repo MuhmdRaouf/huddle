@@ -153,7 +153,7 @@ console.log(`dashboard script ok: ${file}`);
 ]
 
 [tasks."pins:check"]
-description = "Fail when a tool pin is a range, a branch or latest, or when a workflow, the Dockerfile or a hook names another version than mise.toml and package.json (PINS_ROOT=<dir> checks another tree)"
+description = "Fail when a tool pin is a range, a branch or latest, or when a workflow, the Dockerfile or a hook names another version than mise.toml and package.json, or when the plugin, its marketplace entry or the installer carries another version than VERSION (PINS_ROOT=<dir> checks another tree)"
 dir = "{{config_root}}"
 run = "bun scripts/pins-check.js"
 

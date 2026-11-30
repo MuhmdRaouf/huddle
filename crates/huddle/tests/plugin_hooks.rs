@@ -72,10 +72,14 @@ fn hooks_json_wires_session_start_and_the_prompt_probe() {
 }
 
 #[test]
-fn the_plugin_manifest_names_huddle_and_carries_no_version() {
+fn the_plugin_manifest_names_huddle_and_carries_the_release_version() {
     let manifest = read_json(".claude-plugin/plugin.json");
     assert_eq!(manifest["name"], "huddle");
-    assert!(manifest.get("version").is_none());
+    let version = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../VERSION"),
+    )
+    .expect("read VERSION");
+    assert_eq!(manifest["version"].as_str(), Some(version.trim()));
     assert_eq!(manifest["license"], "GPL-3.0-or-later");
     let description = manifest["description"].as_str().expect("description");
     assert!(description.contains("providers"));

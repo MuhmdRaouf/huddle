@@ -153,8 +153,8 @@ jobs:
           bun-version: 1.4.4
       - name: Validate the marketplace and the plugin
         run: |
-          bunx @anthropic-ai/claude-code@2.1.325 plugin validate .
-          bunx @anthropic-ai/claude-code@2.1.325 plugin validate ./plugin
+          bunx @anthropic-ai/claude-code@2.1.325 plugin validate --strict .
+          bunx @anthropic-ai/claude-code@2.1.325 plugin validate --strict ./plugin
 
   # 3. Tests
 

@@ -15,7 +15,7 @@ Commands:
 ```sh
 mise run setup                                  # pinned tools, the dev dependencies (bun install) and the pre-commit hook, once per clone
 mise run dashboard:check                        # parse the joined dashboard script; fails on a syntax error or a duplicate top-level name
-mise run pins:check                             # every tool pin is exact; workflows, Dockerfile and hooks match mise.toml and package.json
+mise run pins:check                             # every tool pin is exact; workflows, Dockerfile and hooks match mise.toml and package.json; the plugin, marketplace entry and installer carry VERSION
 mise run check                                  # every gate: lint, fmt, clippy, tests
 mise run test:unit                              # the unit suite only: everything the e2e suite does not run
 mise run test:e2e                               # the e2e suite only: tests that start the real binary or a server
@@ -132,3 +132,4 @@ attribution off; `cargo run -q -p huddle-testkit --bin huddle-check-attribution`
 - No release and no tag without Raouf's yes. While none exists, `/huddle:setup` builds from the marketplace checkout with `cargo`.
 - A pushed tag `v<VERSION>` (root `VERSION` file) runs `release.yml`: four static-binary assets `huddle-<os>-<arch>` and `SHA256SUMS`.
 - `plugin/dist/run` carries the version it downloads; it equals `VERSION`.
+- `plugin/.claude-plugin/plugin.json` and the `huddle` entry of `.claude-plugin/marketplace.json` carry `"version"`, equal to `VERSION`; `mise run pins:check` fails when any of the three differs. The release commit bumps `VERSION`, `plugin/dist/run`, `plugin.json` and the marketplace entry together.

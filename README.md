@@ -81,7 +81,8 @@ gh attestation verify ~/.local/share/huddle/bin/huddle-<version> --repo MuhmdRao
 ### Update
 
 1. Update the plugin: `/plugin marketplace update muhmdraouf`, then
-   `/reload-plugins`.
+   `/reload-plugins`. Claude Code updates the installed plugin when its version
+   changes, so plugin changes reach you with a release, not with every push.
 2. Run `/huddle:update`. It asks GitHub for the latest published release. When that
    release is newer than the installed binary, or is the version of an installed local
    build, it downloads it, checks it against
@@ -725,6 +726,10 @@ part of a release:
 
 - `release.yml` refuses a tag that does not match `VERSION`.
 - `plugin/dist/run` carries the version it downloads, and it equals `VERSION`.
+- `plugin/.claude-plugin/plugin.json` and the `huddle` entry of
+  `.claude-plugin/marketplace.json` carry `"version"`, equal to `VERSION`.
+  `mise run pins:check` fails when any of them differs. The release commit
+  bumps all four together.
   `/huddle:setup` installs exactly that version; `/huddle:update` installs the latest published one.
 - `CHANGELOG.md` has one `## <version>` section per release.
   `huddle-release section <version> CHANGELOG.md` prints it for the tag

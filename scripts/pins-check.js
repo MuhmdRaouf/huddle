@@ -1,5 +1,6 @@
-// Fails when a tool pin is a range, a branch or latest, or when a workflow, the Dockerfile or a hook names
-// another version than mise.toml and package.json. PINS_ROOT=<dir> checks another tree.
+// Fails when a tool pin is a range, a branch or latest, when a workflow, the Dockerfile or a hook names
+// another version than mise.toml and package.json, or when the plugin, its marketplace entry or the
+// installer carries another version than VERSION. PINS_ROOT=<dir> checks another tree.
 // Run: bun scripts/pins-check.js   (mise run pins:check, and the pins job in CI)
 const fs = require("fs");
 const path = require("path");
@@ -66,6 +67,15 @@ for (const m of files[docker].matchAll(/cargo install --locked \S+@(\S+)/g)) nee
 need(exact.test((/^ARG ZIG_VERSION=(\S+)/m.exec(files[docker]) || [])[1] || ""), "Dockerfile: ZIG_VERSION is not exact");
 for (const [file, text] of Object.entries(files))
   need(!/\blatest\b/.test(text.replace(/^\s*#.*$/gm, "")), `${file}: the word latest appears outside a comment`);
+
+// The plugin, its marketplace entry and the installer carry the release version, so Claude Code
+// updates the plugin with a release.
+const release = read("VERSION").trim();
+need(JSON.parse(read("plugin/.claude-plugin/plugin.json")).version === release,
+  `plugin/.claude-plugin/plugin.json: version is not VERSION (${release})`);
+const entry = JSON.parse(read(".claude-plugin/marketplace.json")).plugins.find((p) => p.name === "huddle");
+need(entry && entry.version === release, `.claude-plugin/marketplace.json: the huddle entry's version is not VERSION (${release})`);
+need((/^version=(\S+)$/m.exec(read("plugin/dist/run")) || [])[1] === release, `plugin/dist/run: version is not VERSION (${release})`);
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
 console.log("pins ok");

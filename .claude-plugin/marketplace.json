@@ -10,6 +10,7 @@
   "plugins": [
     {
       "name": "huddle",
+      "version": "0.0.11",
       "description": "Routes Claude Code requests to zai, kimi, deepseek, minimax and qwen through one local router, and delegates work to other CLI harnesses in their own worktrees.",
       "author": {
         "name": "Raouf"
