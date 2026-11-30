@@ -1,7 +1,7 @@
 //! The status word: run the liveness sweep, then print the job table for this repository or one
 //! job in full with the last lines of its attempt log.
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use huddle_config::clock::now_ms;
 use huddle_config::env::Env;
@@ -22,6 +22,8 @@ const USAGE: &str = "usage: huddle status [<id>] [--json]";
 const LOG_LINES: usize = 4;
 /// Chars of a log line the detail keeps.
 const LOG_LINE_CHARS: usize = 160;
+/// Bytes read from the end of a log for its last lines: a long run's log is tens of MB.
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
 
 pub fn run(args: &[String], env: &Env) -> i32 {
     let parsed = match parse_args(args, &["json", "help"], &[]) {
@@ -135,11 +137,30 @@ fn log_tail(store: &JobStore, paths: &Paths, job: &Job) -> Vec<String> {
     } else {
         "stdout.log"
     };
-    let Ok(bytes) = std::fs::read(dir.join(file)) else {
+    match std::fs::File::open(dir.join(file)) {
+        Ok(log) => last_lines(log),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The last LOG_LINES non-empty lines of a log, each cut to LOG_LINE_CHARS, read from its last
+/// LOG_TAIL_BYTES only; a line cut by that start is dropped. A read error is no lines.
+fn last_lines(mut log: impl Read + Seek) -> Vec<String> {
+    let Ok(size) = log.seek(SeekFrom::End(0)) else {
         return Vec::new();
     };
+    let start = size.saturating_sub(LOG_TAIL_BYTES);
+    let mut bytes = Vec::new();
+    if log.seek(SeekFrom::Start(start)).is_err() || log.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text
+    let whole = if start > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let lines: Vec<&str> = whole
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
@@ -159,5 +180,61 @@ fn is_rpc_harness(paths: &Paths, harness: &str) -> bool {
     match entries.iter().find(|entry| entry.id == harness) {
         Some(entry) => matches!(entry.wire, Wire::OmpRpc { .. } | Wire::PiRpc { .. }),
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// A reader that counts the bytes it hands out.
+    struct Counting {
+        inner: Cursor<Vec<u8>>,
+        read: u64,
+    }
+
+    impl Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Counting {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn s14_the_log_tail_reads_only_the_end_of_a_long_log() {
+        let mut log = Vec::new();
+        for n in 0..40_000 {
+            log.extend_from_slice(
+                format!("{{\"event\":{n},\"text\":\"some streamed output\"}}\n").as_bytes(),
+            );
+        }
+        let size = log.len() as u64;
+        assert!(size > 1_000_000);
+        let mut counting = Counting {
+            inner: Cursor::new(log),
+            read: 0,
+        };
+        let lines = last_lines(&mut counting);
+        assert_eq!(lines.len(), LOG_LINES);
+        assert!(lines[3].contains("\"event\":39999"), "{lines:?}");
+        assert!(
+            counting.read <= 64 * 1024,
+            "read {} of {size} bytes",
+            counting.read
+        );
+    }
+
+    #[test]
+    fn s14_a_short_log_keeps_its_first_line() {
+        let lines = last_lines(Cursor::new(b"one\ntwo\n".to_vec()));
+        assert_eq!(lines, vec!["one".to_string(), "two".to_string()]);
     }
 }
