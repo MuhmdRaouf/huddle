@@ -13,17 +13,41 @@ use crate::zone::Zone;
 
 const MAX_PAGE: u64 = 500;
 
-/// A request counts as an error on status 0 or 4xx/5xx, except 499 (the client left).
-const IS_ERROR: &str = "(status = 0 OR (status >= 400 AND status != 499))";
+/// The reason word of a request the router refused for its message-threads beta. The client
+/// resends without the beta, so the refusal is a request and never an error.
+macro_rules! threads_beta {
+    () => {
+        "threads beta"
+    };
+}
+pub const THREADS_BETA: &str = threads_beta!();
+
+/// A request counts as an error on status 0 or 4xx/5xx, except 499 (the client left) and a
+/// message-threads refusal.
+const IS_ERROR: &str = concat!(
+    "((status = 0 OR (status >= 400 AND status != 499)) AND reason IS NOT '",
+    threads_beta!(),
+    "')"
+);
 
 /// The first and last request time. One MIN or MAX alone is a single seek to an end of the time
 /// index; both in one SELECT walk the whole index.
 const BOUNDS: &str = "SELECT (SELECT MIN(at_ms) FROM requests), (SELECT MAX(at_ms) FROM requests)";
 
-/// `IS_ERROR` for the status in column `i`, decided in Rust so a scan steps plain columns only.
-fn is_error(r: &SqlRow<'_>, i: usize) -> rusqlite::Result<bool> {
-    let status: i64 = r.get(i)?;
-    Ok(status == 0 || (status >= 400 && status != 499))
+/// `IS_ERROR` for the status in column `status_at` and the reason in column `reason_at`,
+/// decided in Rust so a scan steps plain columns only. The reason is read for an error status only.
+fn is_error(r: &SqlRow<'_>, status_at: usize, reason_at: usize) -> rusqlite::Result<bool> {
+    let status: i64 = r.get(status_at)?;
+    if !error_status(status) {
+        return Ok(false);
+    }
+    let reason = r.get_ref(reason_at)?;
+    Ok(reason.as_str().ok() != Some(THREADS_BETA))
+}
+
+/// An error by status alone: 0, or 4xx/5xx except 499 (the client left).
+fn error_status(status: i64) -> bool {
+    status == 0 || (status >= 400 && status != 499)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -549,7 +573,7 @@ impl History {
         }
         let sql = format!(
             "SELECT model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out, ttft_ms,
-                    cache_write_1h
+                    cache_write_1h, reason
              FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{narrow}",
             table = self.scanned(range, session.is_some())?
         );
@@ -575,7 +599,7 @@ impl History {
             let (sums, ttft) = cells
                 .entry((zone.bucket_start(at, width_ms), model))
                 .or_default();
-            sums.add(at, is_error(r, 2)?, r, 3, 8)?;
+            sums.add(at, is_error(r, 2, 9)?, r, 3, 8)?;
             if let Some(ms) = opt_count(r, 7)? {
                 ttft.push(ms);
             }
@@ -747,7 +771,7 @@ impl History {
         args.extend(extra);
         let sql = format!(
             "SELECT {key}model, at_ms, status, tokens_in, cache_read, cache_write, tokens_out,
-                    ttft_ms, cache_write_1h
+                    ttft_ms, cache_write_1h, reason
              FROM {table} WHERE at_ms >= ?1 AND at_ms < ?2{kept}",
             key = by.key_columns(),
             table = self.scanned(range, narrow.by_session())?
@@ -795,7 +819,7 @@ impl History {
                 let at = count(r, model_at + 1)?;
                 sums.add(
                     at,
-                    is_error(r, model_at + 2)?,
+                    is_error(r, model_at + 2, model_at + 9)?,
                     r,
                     model_at + 3,
                     model_at + 8,
@@ -1223,6 +1247,11 @@ impl History {
             ok_expression = bits.join(" | ");
             columns.push(&ok_expression);
         }
+        // The status facet's value needs the reason too: a message-threads refusal is `ok`.
+        let reason_at = columns.len();
+        if names.contains(&Facet::Status) {
+            columns.push("reason");
+        }
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM requests WHERE {}",
             columns.join(", "),
@@ -1241,7 +1270,10 @@ impl History {
                 let ok: i64 = if owned.is_empty() { 0 } else { r.get(ok_at)? };
                 for (i, facet) in names.iter().enumerate() {
                     let id = match facet {
-                        Facet::Status => names_seen[i].id(status_class(r.get(i)?)),
+                        Facet::Status => {
+                            let reason = r.get_ref(reason_at)?;
+                            names_seen[i].id(status_class(r.get(i)?, reason.as_str().ok()))
+                        }
                         _ => names_seen[i].id(&text_at(r, i)?),
                     };
                     *counted[i].entry((id, ok)).or_default() += 1;
@@ -1285,9 +1317,9 @@ impl History {
     }
 }
 
-/// The facet value of a status code, the class `Facet::Status` expresses in SQL.
-fn status_class(status: i64) -> &'static str {
-    if status == 0 || (status >= 400 && status != 499) {
+/// The facet value of a status code and reason, the class `Facet::Status` expresses in SQL.
+fn status_class(status: i64, reason: Option<&str>) -> &'static str {
+    if error_status(status) && reason != Some(THREADS_BETA) {
         "error"
     } else if status == 499 {
         "left"
@@ -1300,7 +1332,11 @@ fn status_class(status: i64) -> &'static str {
 fn status_test(class: &StatusClass) -> Option<&'static str> {
     match class {
         StatusClass::Any => None,
-        StatusClass::Ok => Some("(status > 0 AND status < 400)"),
+        StatusClass::Ok => Some(concat!(
+            "((status > 0 AND status < 400) OR reason IS '",
+            threads_beta!(),
+            "')"
+        )),
         StatusClass::Error => Some(IS_ERROR),
         StatusClass::ClientLeft => Some("status = 499"),
     }
@@ -2074,5 +2110,89 @@ mod s41 {
             steps.iter().all(|step| step.starts_with("SCAN requests")),
             "{steps:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod n02 {
+    use huddle_testkit::temp_home::TempHome;
+
+    use super::{Facet, Filter, GroupBy, Page, StatusClass, Values};
+    use crate::history::History;
+    use crate::row::{Range, Row};
+
+    fn all() -> Range {
+        Range {
+            from_ms: 0,
+            to_ms: u64::MAX / 2,
+        }
+    }
+
+    fn row(at_ms: u64, status: u16, reason: Option<&str>) -> Row {
+        Row {
+            at_ms,
+            model: "glm-5.3-flash".into(),
+            lane: "zai".into(),
+            status,
+            reason: reason.map(str::to_owned),
+            dur_ms: 10,
+            ..Row::default()
+        }
+    }
+
+    fn history() -> (TempHome, History) {
+        let home = TempHome::new();
+        let mut history =
+            History::open(&home.root().join("scratch/history/huddle.db")).expect("open");
+        history
+            .insert(&[
+                row(1_000, 200, None),
+                row(2_000, 400, Some("threads beta")),
+                row(3_000, 400, Some("upstream")),
+            ])
+            .expect("insert");
+        (home, history)
+    }
+
+    #[test]
+    fn n02_usage_and_the_error_filter_skip_a_threads_refusal() {
+        let (_home, history) = history();
+
+        let totals = history.totals(all(), GroupBy::Lane).expect("totals");
+        assert_eq!(totals.len(), 1);
+        assert_eq!((totals[0].n, totals[0].err), (3, 1), "{totals:?}");
+        let buckets = history.buckets(all(), 60_000, None, None).expect("buckets");
+        let n: u64 = buckets.iter().map(|b| b.n).sum();
+        let err: u64 = buckets.iter().map(|b| b.err).sum();
+        assert_eq!((n, err), (3, 1), "{buckets:?}");
+
+        let page = Page {
+            limit: 10,
+            offset: 0,
+        };
+        let mut errors = Filter::new(all());
+        errors.status = Values::is(StatusClass::Error);
+        let found = history.search(errors.clone(), page).expect("search");
+        assert_eq!(found.total, 1);
+        assert_eq!(found.rows[0].reason.as_deref(), Some("upstream"));
+        let mut ok = Filter::new(all());
+        ok.status = Values::is(StatusClass::Ok);
+        let found = history.search(ok, page).expect("search");
+        assert_eq!(found.total, 2, "the refusal is an ok row");
+        let mut not_errors = Filter::new(all());
+        not_errors.status.exclude = vec![StatusClass::Error];
+        let found = history.search(not_errors, page).expect("search");
+        assert_eq!(found.total, 2);
+
+        let facets = history
+            .facets(&Filter::new(all()), &[Facet::Status])
+            .expect("facets");
+        let mut status = facets[0].values.clone();
+        status.sort();
+        assert_eq!(status, vec![("error".into(), 1), ("ok".into(), 2)]);
+        let narrowed = history
+            .facets(&errors, &[Facet::Status, Facet::Reason])
+            .expect("facets");
+        assert_eq!(narrowed[1].values, vec![("upstream".into(), 1)]);
     }
 }

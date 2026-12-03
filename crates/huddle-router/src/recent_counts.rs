@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use huddle_history::THREADS_BETA;
+
 use crate::rows::{LaneRow, RecentRow};
 use crate::stats::{ModelSeries, WINDOW_MS, window_ttft};
 
@@ -41,8 +43,10 @@ pub struct CauseCount {
     pub count: u32,
 }
 
-fn is_error(status: u16) -> bool {
-    status >= 400 && status != CLIENT_LEFT
+/// A failure on the lane's side: an error status, but not a client that left and not a
+/// message-threads refusal, which the client resends without the beta.
+fn is_error(row: &RecentRow) -> bool {
+    row.status >= 400 && row.status != CLIENT_LEFT && row.reason.as_deref() != Some(THREADS_BETA)
 }
 
 /// The window's counts from every model's samples, so they cover the whole 15 minutes however
@@ -98,7 +102,7 @@ pub fn mark_lanes(lanes: &mut [LaneRow], recent: &[RecentRow], now_ms: u64) {
         let mut causes: Vec<CauseCount> = Vec::new();
         // Oldest first, so equal counts keep the order the causes first appeared in.
         for row in rows.into_iter().rev() {
-            if !is_error(row.status) {
+            if !is_error(row) {
                 continue;
             }
             let cause = row.reason.clone().unwrap_or_else(|| row.status.to_string());

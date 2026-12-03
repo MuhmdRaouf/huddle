@@ -7,6 +7,9 @@ use serde_json::Value;
 /// The status every refusal is answered with: a 400 is neither a login failure nor retried.
 pub const REFUSAL_STATUS: u16 = 400;
 
+/// The error a message-threads refusal finishes with; its history reason is `threads beta`.
+pub const THREADS_BETA_ERROR: &str = "message threads beta";
+
 /// The most of an upstream answer an inspection holds back before deciding.
 pub const INSPECT_LIMIT: usize = 64 * 1024;
 

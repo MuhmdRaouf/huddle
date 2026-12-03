@@ -20,7 +20,7 @@ pub use error::HistoryError;
 pub use history::{History, missing_usage_sql};
 pub use query::{
     Bounds, Bucket, Cursor, Facet, FacetCounts, Filter, GroupBy, ModelUsage, Narrow, Page,
-    Percentiles, SearchResult, Sort, SortKey, StatusClass, Total, Values,
+    Percentiles, SearchResult, Sort, SortKey, StatusClass, THREADS_BETA, Total, Values,
 };
 pub use row::{Credit, Range, Row, Shape};
 pub use scan::ScanBudget;

@@ -318,3 +318,24 @@ fn m4_log_matches_the_cli_word() {
     );
     session.finish();
 }
+
+#[test]
+fn n02_errors_leave_out_a_threads_refusal() {
+    let home = TempHome::new();
+    let paths = paths_of(&home);
+    std::fs::create_dir_all(&paths.state_dir).unwrap();
+    let mut history = History::open(&paths.state_dir.join("huddle.db")).unwrap();
+    let now = now_ms();
+    history
+        .insert(&[
+            err_row(now - 30_000, "zai", "glm-5.3-flash", 400, "threads beta"),
+            err_row(now - 20_000, "zai", "glm-5.3-flash", 200, "fine"),
+        ])
+        .unwrap();
+    drop(history);
+    let mut session = Session::start(&home, &[]);
+    let answer = session.tool("huddle_errors", json!({"range": "24h"}));
+    assert_eq!(answer["total"], 0, "{answer}");
+    assert_eq!(answer["groups"].as_array().unwrap().len(), 0, "{answer}");
+    session.finish();
+}

@@ -11,7 +11,9 @@ use tokio::sync::watch;
 
 use crate::answer_facts::PlanUsage;
 use crate::answer_stats::AnswerStats;
-use crate::finished::{CLIENT_LEFT, history_row, is_error, non_negative, prompt_tokens, reason};
+use crate::finished::{
+    CLIENT_LEFT, history_row, is_error, is_failure, non_negative, prompt_tokens, reason,
+};
 pub use crate::live_copy::LiveCopy;
 use crate::live_copy::Taken;
 use crate::router_events::{PathFailing, PathRecovery, RouterEvents};
@@ -586,8 +588,8 @@ fn trim_errors(times: &mut VecDeque<u64>, now_ms: u64) {
 /// Files the finished request in the ring, the series and the lane counters, and returns its
 /// ring row.
 fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentRow {
-    let failed = is_error(finish.status);
     let reason = reason(finish.status, finish.error.as_deref());
+    let failed = is_failure(finish.status, reason.as_deref());
     let tokens_in = finish.usage.as_ref().map(prompt_tokens);
     let tokens_out = finish
         .usage
@@ -614,7 +616,7 @@ fn record(inner: &mut Inner, id: u64, active: Active, finish: Finish) -> RecentR
         .as_ref()
         .and_then(|usage| usage.stop_reason.clone());
     // An error answer costs no tokens: zero marks it as known, so it never waits for a log.
-    let none_spent = failed && finish.usage.is_none();
+    let none_spent = is_error(finish.status) && finish.usage.is_none();
     let known_none = |count: Option<u64>| if none_spent { Some(0) } else { count };
     let (tokens_in, tokens_out, cache_read, cache_write) = (
         known_none(tokens_in),

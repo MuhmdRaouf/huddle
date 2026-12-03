@@ -111,7 +111,7 @@ async fn until(port: u16, what: &str, done: impl Fn(&Value) -> bool) -> Value {
 }
 
 #[tokio::test]
-async fn a_refused_request_is_listed_as_an_error_and_not_left_in_flight() {
+async fn a_threads_refusal_is_listed_and_not_left_in_flight() {
     let anthropic = FakeUpstream::start(|_, _| Step::answer(200, "x")).await;
     let r = rig(anthropic).await;
     let mut stream = send(
@@ -137,7 +137,10 @@ async fn a_refused_request_is_listed_as_an_error_and_not_left_in_flight() {
             .expect("in_flight")
             .is_empty()
     );
-    assert_eq!(snapshot["errors_5m"], 1);
+    assert_eq!(
+        snapshot["errors_5m"], 0,
+        "a threads refusal is not an error"
+    );
     let _ = r.stop.send(true);
 }
 

@@ -26,9 +26,9 @@ use crate::anthropic::{
 use crate::dispatch::{RequestEvents, model_or_dash};
 use crate::keycache::{KEY_BUDGET, KeyAnswer, KeyCache, KeySources, STORE_SHARE};
 use crate::refusal::{
-    INSPECT_LIMIT, Refusal, RefusalNames, Replacement, error_reason, key_timeout_answer,
-    may_refuse, no_key_answer, redact_key, refusal_answer, refusal_of, threads_beta_answer,
-    threads_beta_tokens, unusable_key_answer,
+    INSPECT_LIMIT, Refusal, RefusalNames, Replacement, THREADS_BETA_ERROR, error_reason,
+    key_timeout_answer, may_refuse, no_key_answer, redact_key, refusal_answer, refusal_of,
+    threads_beta_answer, threads_beta_tokens, unusable_key_answer,
 };
 use crate::server::{RespBody, anthropic_error, cut_response, full_body};
 use crate::sse::{JsonUsageTracker, SseUsageTracker, Usage};
@@ -171,7 +171,7 @@ impl Lane {
         if !tokens.is_empty() {
             self.note(method, path, model, "-> refused: message threads");
             let answer = threads_beta_answer(self.provider.id, &tokens);
-            events.emit(answer.status, Some("message threads beta".to_owned()));
+            events.emit(answer.status, Some(THREADS_BETA_ERROR.to_owned()));
             return respond(answer);
         }
         // The destination is settled before the key is read: a request that will be refused reads no key.
