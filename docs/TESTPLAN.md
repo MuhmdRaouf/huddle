@@ -122,6 +122,7 @@ the owner's `~/.claude`, `~/.agents` or the network.
 | Overview lists five Needs you items, then Show all | crates/huddle-dashboard/tests/dashboard_page.rs:d7_needs_you_shows_five_then_show_all |
 | The Needs you page groups items by kind | crates/huddle-dashboard/tests/dashboard_page.rs:d7_needs_you_page_groups_items |
 | A turn that ended is not a Needs you item | crates/huddle-dashboard/tests/dashboard_page.rs:d7_turn_ended_sessions_are_not_needs_you |
+| A session whose turn ended adds nothing to the Needs you count and has no group there, while a question still counts, and rows without a time sort last | crates/huddle-dashboard/tests/n01_your_turn_is_not_needs_you.rs:n01_a_your_turn_session_adds_no_needs_you_item; crates/huddle-dashboard/tests/n01_your_turn_is_not_needs_you.rs:n01_a_question_still_counts; crates/huddle-dashboard/tests/n01_your_turn_is_not_needs_you.rs:n01_there_is_no_your_turn_group; crates/huddle-dashboard/tests/n01_your_turn_is_not_needs_you.rs:n01_rows_without_a_time_sort_last |
 | The Overview's Providers panel uses the Providers page's status helper | crates/huddle-dashboard/tests/dashboard_page.rs:d7_overview_providers_use_the_providers_page_status |
 | Agent rows match requests by `<session>:<agent id>` | crates/huddle-dashboard/tests/dashboard_page.rs:d6_agent_rows_count_their_requests |
 | Provider status follows live traffic, quota and error rate | crates/huddle-dashboard/tests/dashboard_page.rs:d8_status_follows_live_traffic |
