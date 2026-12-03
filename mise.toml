@@ -15,7 +15,7 @@
 [tools]
 # mr_boxington wraps cargo with mbx: one shared build cache across every worktree.
 rust         = { version = "1.100.0", components = ["clippy", "rustfmt"], mr_boxington = true }
-mr-boxington = "1.30.0"
+mr-boxington = "1.31.0"
 python       = "3.15.2"
 pre-commit   = "4.7.0"
 gitleaks     = "8.30.1"
