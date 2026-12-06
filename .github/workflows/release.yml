@@ -71,8 +71,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, image: "rust:1.100.0-bookworm", target: x86_64-unknown-linux-musl, asset: huddle-linux-amd64 }
-          - { runner: ubuntu-24.04-arm, image: "rust:1.100.0-bookworm", target: aarch64-unknown-linux-musl, asset: huddle-linux-arm64 }
+          - { runner: ubuntu-26.04, image: "rust:1.100.1-bookworm", target: x86_64-unknown-linux-musl, asset: huddle-linux-amd64 }
+          - { runner: ubuntu-24.04-arm, image: "rust:1.100.1-bookworm", target: aarch64-unknown-linux-musl, asset: huddle-linux-arm64 }
           - { runner: macos-26-intel, image: "", target: x86_64-apple-darwin, asset: huddle-darwin-amd64 }
           - { runner: macos-26, image: "", target: aarch64-apple-darwin, asset: huddle-darwin-arm64 }
     env:
@@ -82,8 +82,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # cargo runs here: no token in .git/config
-      - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # 1.100.1 through the toolchain input, at master
         with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - name: The musl C compiler ring builds with
         if: runner.os == 'Linux'
@@ -93,7 +94,7 @@ jobs:
           echo "CC_$(echo "$TARGET" | tr - _)=musl-gcc" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - name: The pinned esbuild minifies the dashboard page
         run: |
           bun install --frozen-lockfile
@@ -157,7 +158,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # cargo runs here: no token in .git/config
-      - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # 1.100.1 through the toolchain input, at master
+        with:
+          toolchain: 1.100.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*

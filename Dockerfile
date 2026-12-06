@@ -4,9 +4,9 @@
 # bind-mounts the live checkout.
 # =============================================================================
 
-# ┌ Tag-pinned only; the tag mirrors mise.toml's rust = "1.100.0"
+# ┌ Tag-pinned only; the tag mirrors mise.toml's rust = "1.100.1"
 # └ — bump both together.
-FROM rust:1.100.0-bookworm
+FROM rust:1.100.1-bookworm
 
 # ┌ The gates need fmt and clippy, and the Linux builds need both musl targets
 # └ for cargo zigbuild to cross-compile into.
@@ -85,11 +85,11 @@ RUN set -eux; \
 # │ so the host's node_modules is never touched; ESBUILD points the build at it. The image is
 # │ rebuilt when package.json or bun.lock changes. HUDDLE_REQUIRE_MINIFY makes a build without
 # └ esbuild fail. The bun version matches mise.toml.
-ARG BUN_VERSION=1.4.4
+ARG BUN_VERSION=1.4.5
 RUN set -eux; \
     case "$(dpkg --print-architecture)" in \
-        amd64) arch=x64; sha=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c ;; \
-        arm64) arch=aarch64; sha=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e ;; \
+        amd64) arch=x64; sha=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb ;; \
+        arm64) arch=aarch64; sha=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84 ;; \
         *) echo "unsupported architecture" >&2; exit 1 ;; \
     esac; \
     apt-get update -qq; \
