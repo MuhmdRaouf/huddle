@@ -1,6 +1,6 @@
 {
   "name": "huddle",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "description": "Route Claude Code to other providers through huddle-router, and delegate work to other CLI agents and take their reports back.",
   "author": {
     "name": "Raouf"

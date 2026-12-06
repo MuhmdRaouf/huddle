@@ -17,7 +17,7 @@
 # a failed verification installs nothing. HUDDLE_GH_TIMEOUT shortens that verify for tests: a
 # whole number of seconds from 1 to 30, else 30.
 
-version=0.0.12
+version=0.0.13
 repo=MuhmdRaouf/huddle
 gh_timeout=${HUDDLE_GH_TIMEOUT:-30}
 case "$gh_timeout" in

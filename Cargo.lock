@@ -536,7 +536,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "huddle"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "http-body-util",
  "huddle-catalog",
@@ -565,14 +565,14 @@ dependencies = [
 
 [[package]]
 name = "huddle-catalog"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-testkit",
 ]
 
 [[package]]
 name = "huddle-config"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-testkit",
  "serde",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-daemon"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "http-body-util",
  "huddle-catalog",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-dashboard"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "flate2",
  "http-body-util",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-harness"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-procs",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-history"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-testkit",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-jobs"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-harness",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-keystore"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-testkit",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-mcp"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-catalog",
  "huddle-config",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-pki"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-testkit",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-procs"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-testkit",
@@ -714,11 +714,11 @@ dependencies = [
 
 [[package]]
 name = "huddle-release"
-version = "0.0.12"
+version = "0.0.13"
 
 [[package]]
 name = "huddle-router"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "flate2",
  "h2",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-sessions"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-config",
  "huddle-testkit",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-setup"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "huddle-catalog",
  "huddle-config",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "huddle-testkit"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "h2",
  "http-body-util",
