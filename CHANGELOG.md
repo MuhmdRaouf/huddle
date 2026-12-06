@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.13
+
+The dashboard's "Needs you" count and the error counts stop naming things that need nothing from you, and the tool pins move.
+
+### Dashboard
+
+- A session whose turn ended is no longer in "Needs you": the count and the list hold only what waits for an action.
+
+### Router and history
+
+- On a provider lane, the request huddle refuses for its `message-threads` beta token, which Claude Code then sends again without it, counts as a request and no longer as an error: in the dashboard, the history search, the totals and the `huddle_errors` tool. Its row carries the reason `threads beta`. Rows stored by an earlier huddle keep their reason and still count as errors.
+
+### Tools
+
+- Rust 1.100.1, mr-boxington 1.32.0 and bun 1.4.5 in `mise.toml`, the Docker toolchain image and CI; `mise.lock` is tracked.
+
 ## 0.0.12
 
 Every model list shows the models huddle knows, by name, and `/huddle:<provider>:models` stays inside Claude Code and asks in Claude's dialog. Delegation, setup and uninstall, the router, history, the dashboard and the installer each get a round of fixes.
